@@ -91,6 +91,50 @@ else
   bad "kepler-csv missing row field rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 fi
 
+echo "== upgrade_snapshot.py txt =="
+cat >"$FIX/views-snapshot.json" <<'EOF'
+{
+  "container": "dev-box",
+  "stamp": "s",
+  "counts": {"kepler": 1, "hc": 1, "other": 1, "shells": 1},
+  "live_agents": 3,
+  "agents": [
+    {"source": "hc", "pid": 101, "address": "t1", "name": "agent-a", "kepler_id": "k-overlap",
+     "cwd": "/config/a", "argv": ["claude", "--resume", "s1"],
+     "labels": {"herdr.space": "spAgent", "herdr.tab": "tbAgent"},
+     "resume_id": "s1", "mode": "tui", "status": "idle", "created_ms": 1},
+    {"source": "hc_shell", "pid": 102, "address": "t2", "name": null, "kepler_id": "k-shell",
+     "cwd": "/config/shell", "argv": ["bash"], "labels": {"herdr.space": "spShell"},
+     "resume_id": null, "mode": "shell", "status": "idle", "created_ms": 2},
+    {"source": "kepler", "pid": 201, "kepler_id": "k1", "name": "grok", "cwd": "/config/k",
+     "argv": ["grok", "--resume", "k1"], "labels": {}, "resume_id": "k1", "mode": "tui",
+     "kepler_label": "first message"},
+    {"source": "other", "pid": 301, "host_pid": 301, "name": "claude", "cwd": "/config/b",
+     "argv": ["claude"], "labels": {}, "resume_id": "b1", "mode": "tui"}
+  ]
+}
+EOF
+cat >"$FIX/expected-views-agents.txt" <<'EOF'
+t1	agent-a	pid=101	mode=tui	resume=s1	herdr.space=spAgent	herdr.tab=tbAgent	cwd=/config/a	argv=claude --resume s1
+t2	None	pid=102	mode=shell	resume=-	herdr.space=spShell	herdr.tab=-	cwd=/config/shell	argv=bash
+-	grok	pid=201	mode=tui	resume=k1	herdr.space=-	herdr.tab=-	cwd=/config/k	argv=grok --resume k1
+-	claude	pid=301	mode=tui	resume=b1	herdr.space=-	herdr.tab=-	cwd=/config/b	argv=claude
+EOF
+rc=0
+python3 "$SNAP" txt "$FIX/out-agents.txt" <"$FIX/views-snapshot.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -eq 0 ] && [ ! -s "$FIX/out" ] && cmp -s "$FIX/expected-views-agents.txt" "$FIX/out-agents.txt"; then
+  ok "txt emits agents.txt from the snapshot"
+else
+  bad "txt rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err") agents=$(cat "$FIX/out-agents.txt" 2>/dev/null)"
+fi
+rc=0
+python3 "$SNAP" txt "$FIX/txt-bad.txt" <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py txt' "$FIX/err" && [ ! -e "$FIX/txt-bad.txt" ]; then
+  ok "txt fails malformed JSON with the subcommand named and writes no file"
+else
+  bad "txt malformed rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err") file=$([ -e "$FIX/txt-bad.txt" ] && echo yes)"
+fi
+
 echo "== upgrade_snapshot.py validate-hc-get =="
 cat >"$FIX/hcget.json" <<'EOF'
 {"address": "t1", "foreground": {"pid": 101}}
@@ -275,6 +319,39 @@ python3 "$SNAP" pairs-map /config/a >"$FIX/out" 2>"$FIX/err" || rc=$?
 [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py pairs-map' "$FIX/err" \
   && ok "pairs-map fails an odd argument list naming the subcommand" \
   || bad "pairs-map odd rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+
+echo "== upgrade_write_snapshot_files derives both views from one snapshot =="
+mkdir -p "$FIX/views-ok"
+rc=0
+bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_write_snapshot_files "$2" "$(cat "$3")" "$(cat "$4")"
+' _ "$DIR" "$FIX/views-ok" "$FIX/views-snapshot.json" "$FIX/kepler.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/views-snapshot.json" "$FIX/views-ok/agents.json" \
+  && cmp -s "$FIX/expected-kepler.csv" "$FIX/views-ok/live-sessions.csv" \
+  && cmp -s "$FIX/expected-views-agents.txt" "$FIX/views-ok/agents.txt"; then
+  ok "upgrade_write_snapshot_files writes agents.json, live-sessions.csv and agents.txt"
+else
+  bad "write snapshot files rc=$rc err=$(cat "$FIX/err") files=$(ls "$FIX/views-ok" 2>/dev/null | tr '\n' ' ')"
+fi
+mkdir -p "$FIX/views-unknown"
+printf '{"container":"dev-box","agents":[]}\n' >"$FIX/views-unknown/agents.json"
+printf 'id,adapter,state,label\n' >"$FIX/views-unknown/live-sessions.csv"
+printf 'hc\tdown\n' >"$FIX/unknown.tsv"
+rc=0
+bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_write_snapshot_files "$2" "$(cat "$3")" "$(cat "$4")" "$5"
+' _ "$DIR" "$FIX/views-unknown" "$FIX/views-snapshot.json" "$FIX/kepler.json" "$FIX/unknown.tsv" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$FIX/views-unknown/agents.json" ] \
+  && [ ! -e "$FIX/views-unknown/live-sessions.csv" ] \
+  && cmp -s "$FIX/expected-views-agents.txt" "$FIX/views-unknown/agents.txt"; then
+  ok "upgrade_write_snapshot_files removes trusted files under unknown and still writes agents.txt"
+else
+  bad "write snapshot unknown rc=$rc err=$(cat "$FIX/err") files=$(ls "$FIX/views-unknown" 2>/dev/null | tr '\n' ' ')"
+fi
 
 echo "== bash lib surfaces subcommand failures =="
 mkdir -p "$FIX/bin"

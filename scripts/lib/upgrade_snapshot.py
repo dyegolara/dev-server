@@ -636,19 +636,26 @@ def snapshot_line(bk: str, snap: dict[str, Any]) -> str:
     )
 
 
+def agents_txt(snap: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for a in snapshot_agents(snap):
+        labels = a.get(ROW_LABELS) or {}
+        sp = labels.get("herdr.space", "-")
+        tab = labels.get("herdr.tab", "-")
+        argv = " ".join(a.get(ROW_ARGV) or [])
+        lines.append(
+            f"{a.get(ROW_ADDRESS, '-')}\t{a.get(ROW_NAME, '-')}\tpid={a.get(ROW_PID)}\t"
+            f"mode={a.get(ROW_MODE)}\tresume={a.get(ROW_RESUME_ID) or '-'}\t"
+            f"herdr.space={sp}\therdr.tab={tab}\t"
+            f"cwd={a.get(ROW_CWD, '')}\targv={argv}\n"
+        )
+    return "".join(lines)
+
+
 def write_agents_txt(path: str, snap: dict[str, Any]) -> None:
+    text = agents_txt(snap)
     with open(path, "w", encoding="utf-8") as f:
-        for a in snapshot_agents(snap):
-            labels = a.get(ROW_LABELS) or {}
-            sp = labels.get("herdr.space", "-")
-            tab = labels.get("herdr.tab", "-")
-            argv = " ".join(a.get(ROW_ARGV) or [])
-            f.write(
-                f"{a.get(ROW_ADDRESS, '-')}\t{a.get(ROW_NAME, '-')}\tpid={a.get(ROW_PID)}\t"
-                f"mode={a.get(ROW_MODE)}\tresume={a.get(ROW_RESUME_ID) or '-'}\t"
-                f"herdr.space={sp}\therdr.tab={tab}\t"
-                f"cwd={a.get(ROW_CWD, '')}\targv={argv}\n"
-            )
+        f.write(text)
 
 
 def relaunch_cmd(container: str, user: str, a: dict[str, Any], snap_agents: list[dict[str, Any]]) -> str:
@@ -849,6 +856,13 @@ def _read_json_file(path: str, command: str, *, stdin_dash: bool = False) -> Any
         sys.exit(f"upgrade_snapshot.py {command}: {e}")
 
 
+def _read_json_stdin(command: str) -> Any:
+    try:
+        return json.load(sys.stdin)
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
+        sys.exit(f"upgrade_snapshot.py {command}: {e}")
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         sys.exit(
@@ -870,9 +884,14 @@ def main() -> None:
         snap = json.load(sys.stdin)
         print(snapshot_line(bk, snap))
     elif cmd == "txt":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py txt <out-file>")
         path = sys.argv[2]
-        snap = json.load(sys.stdin)
-        write_agents_txt(path, snap)
+        snap = _read_json_stdin(cmd)
+        try:
+            write_agents_txt(path, snap)
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as e:
+            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
     elif cmd == "argv-tmp":
         snap = json.load(sys.stdin)
         for p in argv_tmp_paths(snap):
@@ -942,7 +961,7 @@ def main() -> None:
                 label = (s.get("label") or "").replace(",", " ")
                 if str(sid) not in excluded:
                     rows.append((sid, adapter, state, label))
-        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
             sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
         print("id,adapter,state,label")
         for row in rows:
