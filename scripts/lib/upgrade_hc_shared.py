@@ -825,7 +825,7 @@ class RowSpecificity(NamedTuple):
 
 
 def row_specificity(row: dict[str, Any]) -> RowSpecificity:
-    """Claim order for live-terminal matching: resume id, Herdr labels, unchanged launch argv.
+    """Compute the row's claim order as defined on `RowSpecificity`.
 
     Takes one row in the agent shape `launch_argv` expects: a snapshot row as
     it is, or a resume-record row through `resume_row_as_agent(row)`. The
@@ -900,6 +900,16 @@ def prepare_hc_run_argv(
     return parts
 
 
+def terminal_mode(argv: list[str], agent: str) -> str:
+    """print/tui/shell for a terminal: wrapper inner first, then shell, then print/tui by argv."""
+    inner = resume_wrapper_argv(argv)
+    if inner is not None:
+        return "print" if is_print_job(inner) else "tui"
+    if agent == "shell":
+        return "shell"
+    return "print" if is_print_job(argv) else "tui"
+
+
 def resume_row_as_agent(row: dict[str, Any]) -> dict[str, Any]:
     argv = list(row.get("argv") or [])
     inner = resume_wrapper_argv(argv)
@@ -908,18 +918,11 @@ def resume_row_as_agent(row: dict[str, Any]) -> dict[str, Any]:
     if inner is not None:
         agent_name = basename_cmd(inner)
         session_id = session_id or parse_resume(inner)
-        mode = "print" if is_print_job(inner) else "tui"
-    elif agent_name == "shell":
-        mode = "shell"
-    elif is_print_job(argv):
-        mode = "print"
-    else:
-        mode = "tui"
     return {
         "cwd": row.get("cwd") or "",
         "labels": dict(row.get("labels") or {}),
         "argv": argv,
-        "mode": mode,
+        "mode": terminal_mode(argv, agent_name),
         "agent": agent_name,
         "session_id": session_id,
         "resume_id": session_id,
