@@ -7,7 +7,15 @@ _AGENT_UPGRADE_LIB_LOADED=1
 UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Contract values that must match python (launch result codes and phase names).
-eval "$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" shell-vars)"
+if ! _agent_upgrade_contract_vars="$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" shell-vars)"; then
+  echo "agent-upgrade.sh: upgrade_contract.py shell-vars failed" >&2
+  exit 1
+fi
+eval "$_agent_upgrade_contract_vars" || {
+  echo "agent-upgrade.sh: upgrade_contract.py shell-vars emitted invalid shell" >&2
+  exit 1
+}
+unset _agent_upgrade_contract_vars
 readonly UPGRADE_LAUNCH_NO_FALLBACK UPGRADE_PHASE_REPO_SPACE UPGRADE_PHASE_REST UPGRADE_PHASE_ATTACH
 
 readonly UPGRADE_RC_WAIT=10
