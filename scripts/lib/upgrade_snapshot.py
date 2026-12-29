@@ -439,6 +439,13 @@ def load_live_gets(var: str) -> dict[str, dict[str, Any]]:
     return json.loads(raw) if raw.strip() else {}
 
 
+def status_state(value: Any) -> str:
+    """hc's status state string from a status object (or a legacy string); empty when absent."""
+    if isinstance(value, dict):
+        value = value.get("state")
+    return "" if value is None else str(value)
+
+
 def _pid_int(value: Any) -> int | None:
     try:
         return int(value) if value is not None else None
@@ -462,7 +469,7 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         labels = labels_from_terminal(t)
         mode, resume = classify_argv(argv, program)
         pid = fg.get("pid") or t.get("pid")
-        status = str(t.get("status") or fg.get("status") or "")
+        status = status_state(t.get("status") or fg.get("status"))
         # Every hc terminal is an hc entry, whatever program it runs.
         source = "hc_shell" if mode == "shell" else "hc"
         merge(
