@@ -436,7 +436,7 @@ upgrade_write_live_gets "$C" "$U" "$LIVE"
 UPGRADE_LIVE_GETS_FILE="$LIVE" UPGRADE_LAYOUT_FILE="$BK/herdr-layout.json" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" assign-labels <"$SNAP" >"$SNAP.new" \
   && mv "$SNAP.new" "$SNAP"
 : >"$BK/revive-errors.jsonl"
-upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" repo-space
+upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" "$UPGRADE_PHASE_REPO_SPACE"
 
 repo_created=0
 outlive=""
@@ -460,7 +460,7 @@ while IFS=$'\t' read -r main space; do
 done < <(UPGRADE_LIVE_GETS_FILE="$LIVE" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-spaces <"$SNAP")
 log "repo spaces created $repo_created"
 
-upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" rest
+upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" "$UPGRADE_PHASE_REST"
 
 # Attach rows point at other terminals' addresses; they launch last, at their targets' live addresses.
 upgrade_revive_attach_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl"
@@ -482,8 +482,8 @@ if [ "$kepler_n" -gt 0 ]; then
   kepler_revived_line="$(tail -n 1 "$BK/revive.log")"
   if [ "$APPROVED_PLAN_SET" != 1 ]; then
     kepler_ok=0
-    if [[ "$kepler_revived_line" =~ revived\ ([0-9]+)/([0-9]+) ]]; then
-      [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && kepler_ok=1
+    if python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" revived-ok "$kepler_revived_line"; then
+      kepler_ok=1
     fi
   fi
 fi
