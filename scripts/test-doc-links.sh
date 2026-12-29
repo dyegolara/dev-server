@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # test-doc-links.sh - every relative link (inline or reference-style) and
 # heading anchor in README.md, CONTRIBUTING.md and docs/**/*.md resolves, and
-# every scripts/*.sh file those documents name exists. Runs the real tree check
-# and proves the check fails on a broken inline link, a broken reference-style
-# link, a broken anchor and a missing script in synthetic fixtures.
+# every scripts/*.sh file those documents name exists. Runs the real
+# documentation tree check and proves the check fails on a broken inline link,
+# a broken reference-style link, a broken anchor and a missing script in
+# synthetic fixtures.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 pass=0; fail=0
@@ -16,7 +17,7 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
-check_root() { # <repo-root>
+check_doc_tree() { # <repo-root>
   python3 - "$1" <<'PY'
 import re
 import sys
@@ -175,13 +176,29 @@ if errors:
 PY
 }
 
-out="$(check_root "$DIR" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ]; then
-  ok "README.md, CONTRIBUTING.md and docs/**/*.md have valid relative links, anchors and scripts"
-else
-  bad "documentation link, anchor or script check"
-  printf '%s\n' "$out"
-fi
+expect_pass() { # <label> <root>
+  local label="$1" root="$2" out rc
+  out="$(check_doc_tree "$root" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    ok "$label"
+  else
+    bad "$label"
+    printf '%s\n' "$out"
+  fi
+}
+
+expect_failure() { # <label> <root> <expected message>
+  local label="$1" root="$2" want="$3" out rc
+  out="$(check_doc_tree "$root" 2>&1)"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$want"; then
+    ok "$label"
+  else
+    bad "$label"
+    printf '%s\n' "$out"
+  fi
+}
+
+expect_pass "README.md, CONTRIBUTING.md and docs/**/*.md have valid relative links, anchors and scripts" "$DIR"
 
 FIX="$(mktemp -d /tmp/test-doc-links.XXXXXX)"
 trap 'rm -rf "$FIX"' EXIT
@@ -220,47 +237,21 @@ EOF
   printf '#!/usr/bin/env bash\n' > "$dest/scripts/present.sh"
 }
 
-expect_failure() { # <label> <root> <expected message>
-  local label="$1" root="$2" want="$3" out rc
-  out="$(check_root "$root" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$want"; then
-    ok "$label"
-  else
-    bad "$label"
-    printf '%s\n' "$out"
-  fi
-}
-
 base="$FIX/base"
 new_fixture "$base"
-out="$(check_root "$base" 2>&1)"; rc=$?
-if [ "$rc" -eq 0 ]; then
-  ok "synthetic fixture baseline passes"
-else
-  bad "synthetic fixture baseline passes"
-  printf '%s\n' "$out"
-fi
+expect_pass "synthetic fixture baseline passes" "$base"
 
-cp -R "$base" "$FIX/broken-inline"
-printf '\n[broken link](docs/missing-target.md)\n' >> "$FIX/broken-inline/README.md"
-expect_failure "check fails on a broken inline link" "$FIX/broken-inline" \
-  'broken link docs/missing-target.md'
-
-cp -R "$base" "$FIX/broken-reference"
-printf '\n[broken reference][missing]\n\n[missing]: docs/missing-ref.md\n' \
-  >> "$FIX/broken-reference/CONTRIBUTING.md"
-expect_failure "check fails on a broken reference-style link" "$FIX/broken-reference" \
-  'broken link docs/missing-ref.md'
-
-cp -R "$base" "$FIX/broken-anchor"
-printf '\n[broken anchor](docs/install.md#no-such-heading)\n' >> "$FIX/broken-anchor/CONTRIBUTING.md"
-expect_failure "check fails on a broken heading anchor" "$FIX/broken-anchor" \
-  'broken anchor docs/install.md#no-such-heading'
-
-cp -R "$base" "$FIX/missing-script"
-printf '\nRun `./scripts/no-such-doc-check.sh` now.\n' >> "$FIX/missing-script/CONTRIBUTING.md"
-expect_failure "check fails on a missing scripts/*.sh file" "$FIX/missing-script" \
-  'missing script scripts/no-such-doc-check.sh'
+while IFS='|' read -r name file label want append; do
+  [ -n "$name" ] || continue
+  cp -R "$base" "$FIX/$name"
+  printf '%b' "$append" >> "$FIX/$name/$file"
+  expect_failure "$label" "$FIX/$name" "$want"
+done <<'EOF'
+broken-inline|README.md|check fails on a broken inline link|broken link docs/missing-target.md|\n[broken link](docs/missing-target.md)\n
+broken-reference|CONTRIBUTING.md|check fails on a broken reference-style link|broken link docs/missing-ref.md|\n[broken reference][missing]\n\n[missing]: docs/missing-ref.md\n
+broken-anchor|CONTRIBUTING.md|check fails on a broken heading anchor|broken anchor docs/install.md#no-such-heading|\n[broken anchor](docs/install.md#no-such-heading)\n
+missing-script|CONTRIBUTING.md|check fails on a missing scripts/*.sh file|missing script scripts/no-such-doc-check.sh|\nRun `./scripts/no-such-doc-check.sh` now.\n
+EOF
 
 echo
 echo "PASS=$pass FAIL=$fail"
