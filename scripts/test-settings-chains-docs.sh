@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-settings-chains-docs.sh - README, GLOSSARY, VERSION and CHANGELOG docs
+# test-settings-chains-docs.sh - docs/api.md, GLOSSARY, VERSION and CHANGELOG docs
 # for GET /v1/chains.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,7 +22,7 @@ bad() { echo "FAIL: $1"; fail=$((fail+1)); }
 . "$DIR/scripts/lib/settings-test-helpers.sh"
 settings_test_cleanup_on_exit "$FIX"
 
-readme="$DIR/README.md"
+api="$DIR/docs/api.md"
 glossary="$DIR/GLOSSARY.md"
 changelog="$DIR/CHANGELOG.md"
 
@@ -42,18 +42,18 @@ expect() { # <label> <text> <literal>
   fi
 }
 
-# ---- README endpoint table and GET /v1/chains section ---------------------
-if grep -qF '| `GET /v1/chains` |' "$readme"; then
-  ok "README endpoint table lists GET /v1/chains"
+# ---- docs/api.md endpoint table and GET /v1/chains section ----------------
+if grep -qF '| `GET /v1/chains` |' "$api"; then
+  ok "docs/api.md endpoint table lists GET /v1/chains"
 else
-  bad "README endpoint table lacks GET /v1/chains"
+  bad "docs/api.md endpoint table lacks GET /v1/chains"
 fi
 
-chains="$(section_of "$readme" '### Chains')"
+chains="$(section_of "$api" '### Chains')"
 if [ -n "$chains" ]; then
-  ok "README has a Chains API section"
+  ok "docs/api.md has a Chains API section"
 else
-  bad "README lacks a Chains API section"
+  bad "docs/api.md lacks a Chains API section"
 fi
 
 expect "Chains section documents bearer auth and 401 with no detail" "$chains" '401'
@@ -102,8 +102,8 @@ expect "Chains section documents hc get only for Stage terminals" "$chains" 'onl
 expect "Chains section documents the hc refresh lock" "$chains" 'hc refresh lock'
 expect "Chains section documents the cached snapshot while locked" "$chains" 'cached snapshot'
 
-# ---- README internal/test overrides chain flags ----------------------------
-overrides="$(awk '/^### Internal and test overrides/{inside=1; next} /^##/{inside=0} inside' "$readme")"
+# ---- docs/api.md internal/test overrides chain flags -----------------------
+overrides="$(awk '/^### Internal and test overrides/{inside=1; next} /^##/{inside=0} inside' "$api")"
 for flag in --chains-proc-root --chains-cache-ttl-ms --chains-hc-timeout-ms; do
   if printf '%s\n' "$overrides" | grep -qF -- "\`$flag\`"; then
     ok "Internal and test overrides documents $flag"

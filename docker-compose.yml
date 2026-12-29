@@ -31,7 +31,7 @@ services:
       DEVSERVER_PATH_MIRROR_TARGET: ${DEVSERVER_PATH_MIRROR_TARGET:-}
       DEVSERVER_API_TOKEN: ${DEVSERVER_API_TOKEN:-}
       # local postgres: installed in the image, cluster in the volume, stopped
-      # by default; no deploy-time variables (start it with pg_ctl, see README)
+      # by default; no deploy-time variables (start it with pg_ctl, see docs/tools.md)
       # per-instance keys and agent identity: supplied from outside at deploy
       # time and bridged into SSH sessions at boot. Unmanaged injected keys
       # (GH_TOKEN, GEMINI_API_KEY, PI_*, COPILOT_PROVIDER_*) are never written

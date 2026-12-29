@@ -997,7 +997,7 @@ if [ "$MODE" = quick ]; then
   echo "  SKIP  browser smokes (--quick)"
 else
   smoke "smoke: playwright screenshots a blank page" playwright_smoke
-  # the headless chromium command mirrors the README and the baked skill (keep in sync)
+  # the headless chromium command mirrors docs/tools.md and the baked skill (keep in sync)
   smoke "smoke: chromium dumps a blank page" bash -lc 'set -o pipefail; chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank | grep -qi "<html"'
   smoke "smoke: agent-browser opens a blank page" agent_browser_smoke
   smoke "smoke: maestro validates a flow" maestro_smoke
