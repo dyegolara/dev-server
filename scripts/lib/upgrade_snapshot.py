@@ -1,5 +1,28 @@
 #!/usr/bin/env python3
-"""Build agents.json from hc, kepler, and docker top inputs."""
+"""Build the upgrade snapshot and serve its view, validation and deploy commands.
+
+Snapshot build: `build` writes agents.json from hc live gets, Kepler sessions,
+`docker top` process ancestry and ownership, merging sources into the contract
+row schema and counting live agents and shells. Live-read helpers (`ls-addresses`,
+`gets-map`), process ancestry (`top-pids`) and the Herdr layout document
+(`layout-doc`) are shared from here.
+
+Views: `line` prints the snapshot summary, `txt` writes agents.txt, `kepler-csv`
+emits Kepler sessions that hc does not win, `snapshot-cwds` lists snapshot cwds,
+`argv-tmp` lists /tmp paths in argv, `snapshot-stamp` reads or defaults the
+snapshot stamp, and `cwd-main-map` maps cwd/main argument pairs.
+
+Validation and issues: `validate-hc-get`, `validate-kepler`,
+`validate-snapshot` and `validate-issues` check JSON payload shapes,
+`snapshot-matches-container` checks the snapshot belongs to the container,
+`cwd-ok-json` converts cwd availability lines, and `issues`/`copy-issue-rows`
+report unrevivable rows and emit rows to copy into the preupgrade handoff.
+
+Deploy report: `deploy-report` counts labeled hc terminals, live agents, bare
+agents, Kepler sessions and chain stages; `deploy-report-needs-guard` reports
+whether the deploy must refuse recreate without a fresh snapshot, and
+`deploy-report-block` prints its block text.
+"""
 from __future__ import annotations
 
 import json
