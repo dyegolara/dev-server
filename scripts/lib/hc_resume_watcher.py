@@ -88,6 +88,27 @@ def order_rows(rows: list[dict[str, Any]], git_map: dict[str, str]) -> list[dict
     return repo_shells + agents + other_shells
 
 
+def git_map_for_rows(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """{cwd: repo main checkout} for each unique row cwd that is inside git."""
+    out: dict[str, str] = {}
+    for row in rows:
+        cwd = row.get(RECORD_CWD) or ""
+        if not cwd or cwd in out:
+            continue
+        gitd = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+        )
+        if gitd.returncode != 0:
+            continue
+        main = gitd.stdout.strip()
+        if main.endswith("/.git"):
+            main = main[:-5]
+        out[cwd] = main
+    return out
+
+
 def foreground_agent(term: dict[str, Any]) -> dict[str, Any] | None:
     """Resumable agent in the foreground, else launch argv when foreground is not sampled yet.
 
@@ -164,8 +185,8 @@ def match_live_address(row: dict[str, Any], live_gets: dict[str, dict[str, Any]]
     want_cwd = record[RECORD_CWD]
     want_argv = record[RECORD_ARGV]
     normalized = resume_row_as_agent(record)
-    want_session = normalized.get("session_id")
-    want_agent = normalized.get("agent")
+    want_session = normalized.get(RECORD_SESSION_ID)
+    want_agent = normalized.get(RECORD_AGENT)
 
     if want_agent == RECORD_SHELL:
         for addr, t in live_gets.items():
@@ -363,6 +384,8 @@ def main() -> None:
         rows = json.load(sys.stdin)
         git_map = json.loads(os.environ.get("HC_RESUME_GIT_MAP", "{}"))
         print(json.dumps(order_rows(rows, git_map)))
+    elif cmd == "git-map":
+        print(json.dumps(git_map_for_rows(json.load(sys.stdin))))
     elif cmd == "plan":
         rows = json.load(sys.stdin)
         with open(os.environ["HC_RESUME_LIVE_GETS_FILE"], encoding="utf-8") as f:
@@ -438,7 +461,7 @@ def main() -> None:
             sys.exit(1)
         print(shlex.join(launch_argv_plan(row).argv))
     else:
-        print("usage: hc_resume_watcher.py order-rows|plan|live-gets|preassign-labels|hc-run-parts|typed-command|read-layout|write-layout|is-shell|foreground-agent|foreground-matches-row", file=sys.stderr)
+        print("usage: hc_resume_watcher.py order-rows|git-map|plan|live-gets|preassign-labels|hc-run-parts|typed-command|read-layout|write-layout|is-shell|foreground-agent|foreground-matches-row", file=sys.stderr)
         sys.exit(2)
 
 

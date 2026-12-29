@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.2
+
+Upgrade data contracts now live in one Python module: the snapshot row schema,
+the resume-record row schema, the source enum, revive phase names, the
+`revived N/M` line, the no-fallback exit code and the live-read mode
+vocabulary. The snapshot row status stores the state string hc reports, the
+derived `live-sessions.csv` and `agents.txt` views are emitted from one
+snapshot, and `.scratch/` is ignored by git.
+
 ## 2.4.1
 
 dev-server is a Dockerized, replicable SSH development server for one user. It
