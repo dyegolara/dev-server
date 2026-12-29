@@ -354,6 +354,13 @@ def labels_from_terminal(t: dict[str, Any]) -> dict[str, str]:
     return labels
 
 
+def status_state(value: Any) -> str:
+    """hc's status state string from a status object (or a legacy string); empty when absent."""
+    if isinstance(value, dict):
+        value = value.get("state")
+    return "" if value is None else str(value)
+
+
 def is_shell_name(name: str | None) -> bool:
     return os.path.basename(name or "") in SHELLS
 

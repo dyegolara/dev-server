@@ -23,7 +23,6 @@ HC_SOURCES = frozenset((SOURCE_HC, SOURCE_HC_SHELL))
 LIVE_READ_LENIENT = "lenient"
 LIVE_READ_STRICT = "strict"
 LIVE_READ_STRICT_SKIP_ENDED = "strict-skip-ended"
-LIVE_READ_MODES = (LIVE_READ_LENIENT, LIVE_READ_STRICT, LIVE_READ_STRICT_SKIP_ENDED)
 
 
 class LiveReadMode(NamedTuple):
@@ -41,6 +40,7 @@ _LIVE_READ_MODE_TABLE = {
     LIVE_READ_STRICT: LiveReadMode(LIVE_READ_STRICT, True, False),
     LIVE_READ_STRICT_SKIP_ENDED: LiveReadMode(LIVE_READ_STRICT_SKIP_ENDED, True, True),
 }
+LIVE_READ_MODES = tuple(_LIVE_READ_MODE_TABLE)
 
 
 def parse_live_read_mode(mode: str) -> LiveReadMode:
@@ -156,21 +156,16 @@ ROW_MERGE_ADDED_FIELDS = (ROW_SOURCES,)
 
 # Additions a later snapshot pass or the revive may put on a row. A row need
 # not carry all its fields: tests hand-build minimal snapshot rows.
+_HC_OPTIONAL_FIELDS = (
+    ROW_SOURCES,
+    ROW_KEPLER_ID,
+    ROW_CHAIN_STAGE,
+    ROW_CHAIN_LAUNCH_CHILD,
+    ROW_LIVE_ADDRESS,
+)
 ROW_OPTIONAL_FIELDS: dict[str, tuple[str, ...]] = {
-    SOURCE_HC: (
-        ROW_SOURCES,
-        ROW_KEPLER_ID,
-        ROW_CHAIN_STAGE,
-        ROW_CHAIN_LAUNCH_CHILD,
-        ROW_LIVE_ADDRESS,
-    ),
-    SOURCE_HC_SHELL: (
-        ROW_SOURCES,
-        ROW_KEPLER_ID,
-        ROW_CHAIN_STAGE,
-        ROW_CHAIN_LAUNCH_CHILD,
-        ROW_LIVE_ADDRESS,
-    ),
+    SOURCE_HC: _HC_OPTIONAL_FIELDS,
+    SOURCE_HC_SHELL: _HC_OPTIONAL_FIELDS,
     SOURCE_KEPLER: (ROW_SOURCES,),
     SOURCE_OTHER: (ROW_SOURCES,),
 }
@@ -328,20 +323,20 @@ def other_row(
 # Resume-record row schema (ADR-0019). The jq writer emits address, agent,
 # cwd and argv, plus session_id for agent rows and optional labels/name.
 # Shell rows carry no session_id; legacy rows may omit labels.
-RECORD_ADDRESS = "address"
+RECORD_ADDRESS = ROW_ADDRESS
 RECORD_AGENT = "agent"
 RECORD_SESSION_ID = "session_id"
-RECORD_CWD = "cwd"
-RECORD_ARGV = "argv"
-RECORD_LABELS = "labels"
-RECORD_NAME = "name"
+RECORD_CWD = ROW_CWD
+RECORD_ARGV = ROW_ARGV
+RECORD_LABELS = ROW_LABELS
+RECORD_NAME = ROW_NAME
 RECORD_SHELL = "shell"
 
 RECORD_REQUIRED_FIELDS = (RECORD_ADDRESS, RECORD_AGENT, RECORD_CWD, RECORD_ARGV)
 RECORD_OPTIONAL_FIELDS = (RECORD_SESSION_ID, RECORD_LABELS, RECORD_NAME)
 RECORD_SHELL_OPTIONAL_FIELDS = (RECORD_LABELS, RECORD_NAME)
 RECORD_FIELDS: dict[str, tuple[str, ...]] = {
-    "agent": RECORD_REQUIRED_FIELDS + RECORD_OPTIONAL_FIELDS,
+    RECORD_AGENT: RECORD_REQUIRED_FIELDS + RECORD_OPTIONAL_FIELDS,
     RECORD_SHELL: RECORD_REQUIRED_FIELDS + RECORD_SHELL_OPTIONAL_FIELDS,
 }
 RECORD_LABEL_FIELDS = ("herdr.space", "herdr.tab")

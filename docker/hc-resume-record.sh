@@ -362,19 +362,7 @@ hc_resume_watcher_tick() {
   rows_raw="$(hc_resume_read_rows)"
   git_map="${HC_RESUME_GIT_MAP:-}"
   if [ -z "$git_map" ] || [ "$git_map" = "{}" ]; then
-    git_map="$(printf '%s' "$rows_raw" | python3 -c 'import json,sys,subprocess
-rows=json.load(sys.stdin)
-out={}
-for r in rows:
-    cwd=r.get("cwd") or ""
-    if not cwd or cwd in out: continue
-    gitd=subprocess.run(["git","-C",cwd,"rev-parse","--path-format=absolute","--git-common-dir"],
-        capture_output=True,text=True)
-    if gitd.returncode!=0: continue
-    main=gitd.stdout.strip()
-    if main.endswith("/.git"): main=main[:-5]
-    out[cwd]=main
-print(json.dumps(out))' 2>/dev/null || echo '{}')"
+    git_map="$(printf '%s' "$rows_raw" | python3 "$py" git-map 2>/dev/null || echo '{}')"
   fi
   # Labels a launch in this tick would get; never applied to a live terminal.
   all_rows_file="$(mktemp)"

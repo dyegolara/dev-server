@@ -36,7 +36,6 @@ from typing import Any, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (  # noqa: E402
     COUNT_SHELLS,
-    DOC_AGENTS,
     DOC_CONTAINER,
     DOC_COUNTS,
     DOC_LIVE_AGENTS,
@@ -95,6 +94,7 @@ from upgrade_hc_shared import (  # noqa: E402
     parse_resume,
     prepare_hc_run_argv,
     resume_wrapper_argv,
+    status_state,
     terminal_argv,
     terminal_cwd,
 )
@@ -508,13 +508,6 @@ def load_live_gets(var: str) -> dict[str, dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     return json.loads(raw) if raw.strip() else {}
-
-
-def status_state(value: Any) -> str:
-    """hc's status state string from a status object (or a legacy string); empty when absent."""
-    if isinstance(value, dict):
-        value = value.get("state")
-    return "" if value is None else str(value)
 
 
 def _pid_int(value: Any) -> int | None:
@@ -1136,7 +1129,9 @@ def main() -> None:
         if len(sys.argv) != 4:
             sys.exit("usage: upgrade_snapshot.py snapshot-matches-container <file> <container>")
         snap = _json_object(cmd, _read_json(cmd, sys.argv[2]))
-        sys.exit(0 if snap.get(DOC_CONTAINER) == sys.argv[3] and snap.get(DOC_AGENTS) else 1)
+        if not validate_snapshot_document(snap):
+            sys.exit(1)
+        sys.exit(0 if snap.get(DOC_CONTAINER) == sys.argv[3] and snapshot_agents(snap) else 1)
     elif cmd == "snapshot-stamp":
         if len(sys.argv) != 4:
             sys.exit("usage: upgrade_snapshot.py snapshot-stamp <file> <default>")
@@ -1145,11 +1140,16 @@ def main() -> None:
     elif cmd == "deploy-report-needs-guard":
         path = _one_arg(cmd, "<report-file>")
         try:
-            report = _read_json(cmd, path)
-        except SystemExit:
-            # A missing or malformed report is the silent unevaluable code (2).
+            report = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
             sys.exit(2)
-        sys.exit(0 if deploy_report_needs_guard(_json_object(cmd, report)) else 1)
+        if not isinstance(report, dict):
+            sys.exit(2)
+        try:
+            needed = deploy_report_needs_guard(report)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            sys.exit(2)
+        sys.exit(0 if needed else 1)
     elif cmd == "deploy-report-block":
         report = _json_object(cmd, _read_json(cmd, _one_arg(cmd, "<report-file>")))
         for line in deploy_report_block_lines(report):

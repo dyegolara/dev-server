@@ -337,6 +337,12 @@ python3 "$SNAP" snapshot-matches-container "$FIX/agents-empty.json" dev-box >"$F
 [ "$rc" -ne 0 ] && [ ! -s "$FIX/out" ] \
   && ok "snapshot-matches-container rejects an empty agents list" \
   || bad "snapshot-matches-container empty rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '{"container":"dev-box","agents":"x"}' >"$FIX/agents-nonlist.json"
+rc=0
+python3 "$SNAP" snapshot-matches-container "$FIX/agents-nonlist.json" dev-box >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "snapshot-matches-container rejects a non-list agents value silently" \
+  || bad "snapshot-matches-container non-list rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 rc=0
 python3 "$SNAP" snapshot-matches-container "$FIX/bad.json" dev-box >"$FIX/out" 2>"$FIX/err" || rc=$?
 [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-matches-container' "$FIX/err" \
@@ -371,12 +377,26 @@ python3 "$SNAP" deploy-report-needs-guard "$FIX/report-chain.json" >"$FIX/out" 2
   || bad "report needs guard chain rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 rc=0
 python3 "$SNAP" deploy-report-needs-guard "$FIX/missing-report.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
-[ "$rc" -eq 2 ] && ok "deploy-report-needs-guard returns 2 for a missing report" \
+[ "$rc" -eq 2 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "deploy-report-needs-guard returns 2 silently for a missing report" \
   || bad "report needs guard missing rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 rc=0
 python3 "$SNAP" deploy-report-needs-guard "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
-[ "$rc" -eq 2 ] && ok "deploy-report-needs-guard returns 2 for invalid report JSON" \
+[ "$rc" -eq 2 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "deploy-report-needs-guard returns 2 silently for invalid report JSON" \
   || bad "report needs guard invalid rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '[]' >"$FIX/report-nonobject.json"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/report-nonobject.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 2 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "deploy-report-needs-guard returns 2 silently for a non-object report" \
+  || bad "report needs guard non-object rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '{"live_agents":"many"}' >"$FIX/report-wrongtype.json"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/report-wrongtype.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 2 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "deploy-report-needs-guard returns 2 silently for a wrong-typed report" \
+  || bad "report needs guard wrong type rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 printf '%s' '{"terminals":[
   {"address":"t1","name":"a1","labels":{"herdr.space":"sp1","x":"y"},"cwd":"/wt","argv":["claude","--resume","s1"]},
   {"address":"t2","labels":{},"argv":[]}
