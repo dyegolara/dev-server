@@ -21,9 +21,7 @@ from upgrade_hc_shared import (  # noqa: E402
     assign_herdr_labels,
     basename_cmd,
     effective_agent_name,
-    effective_argv,
     is_chain_stage_entry,
-    is_print_job,
     labels_from_terminal,
     labels_match,
     launch_argv,
@@ -37,6 +35,7 @@ from upgrade_hc_shared import (  # noqa: E402
     sp_id,
     terminal_argv,
     terminal_cwd,
+    terminal_mode,
 )
 from upgrade_layout_doc import (  # noqa: E402
     DocRpc,
@@ -60,10 +59,6 @@ def load_layout(path: str | None) -> LayoutDoc | None:
             return written_doc(json.load(f))
     except (OSError, ValueError):
         return None
-
-
-def snapshot_resume_id(snap: dict[str, Any]) -> str | None:
-    return row_resume_id(snap)
 
 
 # Options of `hc attach`, pinned from `hc attach --help`: --json, --observe
@@ -285,7 +280,7 @@ def match_terminal(
     a terminal with the snapshot's own argv wins.
     """
     sargv = snap.get("argv") or []
-    sresume = snapshot_resume_id(snap)
+    sresume = row_resume_id(snap)
     scwd = snap.get("cwd")
     slabels = snap.get("labels") or {}
 
@@ -313,7 +308,7 @@ def match_terminal(
 
 def revive_match(live_gets: dict[str, dict], row: dict[str, Any]) -> str | None:
     """match_terminal as the revive uses it: a resumed terminal that only lacks labels is back."""
-    resumable = bool(snapshot_resume_id(row) and row.get("cwd"))
+    resumable = bool(row_resume_id(row) and row.get("cwd"))
     return match_terminal(live_gets, row, check_labels=not resumable)
 
 
@@ -949,18 +944,14 @@ def load_run_errors(path: str | None) -> dict[str, str]:
 
 def _terminal_agent(t: dict[str, Any]) -> dict[str, Any]:
     argv = terminal_argv(t)
-    effective = effective_argv(argv)
     base = effective_agent_name(argv)
-    if base in AGENTS:
-        mode = "print" if is_print_job(effective) else "tui"
-    else:
-        mode = "shell"
+    agent = base if base in AGENTS else "shell"
     return {
         "cwd": terminal_cwd(t),
         "labels": labels_from_terminal(t),
         "argv": argv,
-        "mode": mode,
-        "agent": base if base in AGENTS else "shell",
+        "mode": terminal_mode(argv, agent),
+        "agent": agent,
         "resume_id": parse_resume(argv),
         "name": t.get("name") or "",
     }
