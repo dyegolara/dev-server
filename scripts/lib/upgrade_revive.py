@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 import shlex
 import sys
 from collections import defaultdict
@@ -15,6 +14,9 @@ from typing import Any, Callable, Literal, NamedTuple, NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (  # noqa: E402
     DOC_AGENTS,
+    NO_FALLBACK_EXIT,
+    PHASE_ATTACH,
+    PHASE_REPO_SPACE,
     ROW_ADDRESS,
     ROW_ARGV,
     ROW_CWD,
@@ -24,6 +26,7 @@ from upgrade_contract import (  # noqa: E402
     ROW_MODE,
     ROW_NAME,
     ROW_PID,
+    parse_revived_line,
     row_is_hc,
     row_is_hc_shell,
     row_is_kepler,
@@ -114,9 +117,6 @@ NOT_LIVE_REASON = "exited right after relaunch"
 NO_ADDRESS_REASON = "hc run exited 0 without a parseable address"
 NO_ARGV_REASON = "launch argv builder produced no argv"
 LIVE_REFRESH_REASON = "live-list refresh failed"
-# fallback-cmd exits this when the row has no snapshot-form fallback; it
-# matches UPGRADE_LAUNCH_NO_FALLBACK in agent-upgrade.sh.
-NO_FALLBACK_EXIT = 4
 
 
 class AttachInfo(NamedTuple):
@@ -695,10 +695,10 @@ def _kepler_fallback_verdict(
 ) -> tuple[bool, set[str]]:
     # Without the id report (a test revive script), counts alone cannot tell an
     # approved loss from a real one: a shortfall with expected sessions stays 40.
-    m = re.search(r"revived\s+(\d+)/(\d+)", line or "")
-    if not m:
+    parsed = parse_revived_line(line or "")
+    if parsed is None:
         return False, set(approved_ids)
-    revived, total = int(m.group(1)), int(m.group(2))
+    revived, total = parsed
     approved_in_csv = approved_ids & csv_ids
     if total >= len(csv_ids) and revived >= len(csv_ids):
         return True, set()
@@ -750,8 +750,8 @@ def verify_final(
             kepler_ok, kepler_not_back = _kepler_fallback_verdict(
                 csv_ids, expected_ids, approved_ids, kepler_revived_line
             )
-            m = re.search(r"revived\s+(\d+)/", kepler_revived_line or "")
-            if m and int(m.group(1)) == 0:
+            parsed = parse_revived_line(kepler_revived_line or "")
+            if parsed and parsed[0] == 0:
                 missing_kepler_ids = set(expected_ids)
     kepler_rows = {
         str(row.get(ROW_KEPLER_ID)): row
@@ -1356,10 +1356,10 @@ def cmd_revive_rows(args: list[str]) -> None:
     # Repo-space rows launch before any repo space is created; the rest launch
     # after; attach rows launch last, in target order from the attach plan.
     phase = args[0]
-    if phase == "attach":
+    if phase == PHASE_ATTACH:
         plan_path = os.environ.get("UPGRADE_ATTACH_PLAN")
         if not plan_path:
-            sys.exit("revive-rows attach needs UPGRADE_ATTACH_PLAN")
+            sys.exit(f"revive-rows {PHASE_ATTACH} needs UPGRADE_ATTACH_PLAN")
         plan = AttachPlan.load(plan_path)
         for i in plan.order:
             print(json.dumps(plan.rows[i]))
@@ -1371,7 +1371,7 @@ def cmd_revive_rows(args: list[str]) -> None:
         for a in snapshot_agents(snap)
         if is_revived_by_hc(a)
         and not is_attach_row(a)
-        and is_repo_space_row(a, wt) == (phase == "repo-space")
+        and is_repo_space_row(a, wt) == (phase == PHASE_REPO_SPACE)
     ]
     for a in rows:
         print(json.dumps(a))

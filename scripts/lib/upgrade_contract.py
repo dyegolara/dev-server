@@ -2,13 +2,16 @@
 """Shared data contract for the upgrade snapshot (agents.json) and hc resume record.
 
 Single owner of the snapshot document shape, the per-source row schema, the
-source enum and the resume-record row schema. Stdlib-only and imports no
-upgrade modules, so every host module and the container-side watcher can
-import it without a cycle.
+source enum, the resume-record row schema and the live-read mode vocabulary.
+Stdlib-only and imports no upgrade modules, so every host module and the
+container-side watcher can import it without a cycle.
 """
 from __future__ import annotations
 
-from typing import Any
+import re
+import shlex
+import sys
+from typing import Any, NamedTuple
 
 SOURCE_HC = "hc"
 SOURCE_HC_SHELL = "hc_shell"
@@ -16,6 +19,37 @@ SOURCE_KEPLER = "kepler"
 SOURCE_OTHER = "other"
 SOURCES = (SOURCE_HC, SOURCE_HC_SHELL, SOURCE_KEPLER, SOURCE_OTHER)
 HC_SOURCES = frozenset((SOURCE_HC, SOURCE_HC_SHELL))
+
+LIVE_READ_LENIENT = "lenient"
+LIVE_READ_STRICT = "strict"
+LIVE_READ_STRICT_SKIP_ENDED = "strict-skip-ended"
+LIVE_READ_MODES = (LIVE_READ_LENIENT, LIVE_READ_STRICT, LIVE_READ_STRICT_SKIP_ENDED)
+
+
+class LiveReadMode(NamedTuple):
+    name: str
+    strict: bool
+    skip_finished: bool
+
+
+class LiveReadModeError(ValueError):
+    """An unknown live-read mode name."""
+
+
+_LIVE_READ_MODE_TABLE = {
+    LIVE_READ_LENIENT: LiveReadMode(LIVE_READ_LENIENT, False, False),
+    LIVE_READ_STRICT: LiveReadMode(LIVE_READ_STRICT, True, False),
+    LIVE_READ_STRICT_SKIP_ENDED: LiveReadMode(LIVE_READ_STRICT_SKIP_ENDED, True, True),
+}
+
+
+def parse_live_read_mode(mode: str) -> LiveReadMode:
+    """Validate a live-read mode name and return its strict/skip-ended flags."""
+    entry = _LIVE_READ_MODE_TABLE.get(mode) if isinstance(mode, str) else None
+    if entry is None:
+        raise LiveReadModeError(f"unknown live read mode: '{mode}'")
+    return entry
+
 
 # Snapshot document: {container, stamp, counts, live_agents, agents}.
 DOC_CONTAINER = "container"
@@ -87,6 +121,18 @@ ROW_FIELDS: dict[str, tuple[str, ...]] = {
         ROW_MODE,
     ),
 }
+
+# Revive phases of the hc revive, in launch order.
+PHASE_REPO_SPACE = "repo-space"
+PHASE_REST = "rest"
+PHASE_ATTACH = "attach"
+PHASES = (PHASE_REPO_SPACE, PHASE_REST, PHASE_ATTACH)
+
+# `revive-sessions.sh` ends its output with the Kepler verdict `revived N/M`.
+REVIVED_LINE_RE = re.compile(r"revived\s+(\d+)/(\d+)")
+REVIVED_LINE_TEMPLATE = "revived {revived}/{total}"
+# fallback-cmd exits this when the row has no snapshot-form fallback.
+NO_FALLBACK_EXIT = 4
 
 # Fields merge() fills on an existing row, and the field it adds to every row.
 ROW_MERGE_FIELDS = (ROW_LABELS, ROW_ARGV, ROW_CWD, ROW_NAME, ROW_ADDRESS, ROW_KEPLER_ID)
@@ -354,3 +400,58 @@ def parse_record_row(row: Any) -> dict[str, Any]:
         RECORD_LABELS: record_labels(row),
         RECORD_NAME: row.get(RECORD_NAME) or "",
     }
+
+
+def format_revived_line(revived: int, total: int) -> str:
+    return REVIVED_LINE_TEMPLATE.format(revived=revived, total=total)
+
+
+def parse_revived_line(line: str) -> tuple[int, int] | None:
+    """(revived, total) from a `revived N/M` line, or None when there is none."""
+    match = REVIVED_LINE_RE.search(line or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _print_shell_vars() -> None:
+    # Values the bash lib reads at load time instead of keeping its own copy.
+    for name, value in (
+        ("UPGRADE_LAUNCH_NO_FALLBACK", str(NO_FALLBACK_EXIT)),
+        ("UPGRADE_PHASE_REPO_SPACE", PHASE_REPO_SPACE),
+        ("UPGRADE_PHASE_REST", PHASE_REST),
+        ("UPGRADE_PHASE_ATTACH", PHASE_ATTACH),
+    ):
+        print(f"{name}={shlex.quote(value)}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI for the bash lib: shell vars, revive lines and live-read mode flags."""
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "shell-vars":
+        _print_shell_vars()
+        return 0
+    if len(args) == 2 and args[0] == "live-read-mode":
+        try:
+            read = parse_live_read_mode(args[1])
+        except LiveReadModeError as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print(f"{int(read.strict)} {int(read.skip_finished)}")
+        return 0
+    if args and args[0] == "revived-line" and len(args) == 3:
+        print(format_revived_line(int(args[1]), int(args[2])))
+        return 0
+    if args and args[0] == "revived-ok" and len(args) >= 2:
+        parsed = parse_revived_line(args[1])
+        return 0 if parsed is not None and parsed[0] == parsed[1] else 1
+    print(
+        "usage: upgrade_contract.py shell-vars | live-read-mode <mode> | "
+        "revived-line <revived> <total> | revived-ok <line>",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

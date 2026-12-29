@@ -139,6 +139,8 @@ UPGRADE_GIT_MAP="$git_map" python3 "$REVIVE" revive-rows repo-space \
   <"$FIX/phase-snap.json" >"$FIX/phase-repo-space.jsonl"
 UPGRADE_GIT_MAP="$git_map" python3 "$REVIVE" revive-rows rest \
   <"$FIX/phase-snap.json" >"$FIX/phase-rest.jsonl"
+UPGRADE_GIT_MAP="$git_map" python3 "$REVIVE" revive-rows other \
+  <"$FIX/phase-snap.json" >"$FIX/phase-unknown.jsonl"
 UPGRADE_LIVE_GETS_FILE="$FIX/phase-live.json" python3 "$REVIVE" attach-plan \
   <"$FIX/phase-snap.json" >"$FIX/phase-plan.json"
 UPGRADE_ATTACH_PLAN="$FIX/phase-plan.json" python3 "$REVIVE" revive-rows attach \
@@ -147,6 +149,8 @@ golden_check "revive-rows repo-space plan golden" \
   "$GOLD_PHASES/repo-space.jsonl" "$FIX/phase-repo-space.jsonl"
 golden_check "revive-rows rest plan golden" \
   "$GOLD_PHASES/rest.jsonl" "$FIX/phase-rest.jsonl"
+golden_check "unknown revive-rows phase behaves as rest" \
+  "$GOLD_PHASES/rest.jsonl" "$FIX/phase-unknown.jsonl"
 golden_check "attach-plan golden" \
   "$GOLD_PHASES/attach-plan.json" "$FIX/phase-plan.json"
 golden_check "revive-rows attach plan golden" \
@@ -187,7 +191,8 @@ jq -n '{agents:[
 ]}' >"$FIX/bk-manual/agents.json"
 rc=0
 run_revive_sessions "$FIX/bk-manual" >"$FIX/manual.raw" 2>&1 || rc=$?
-[ "$rc" -eq 0 ] && ok "revive-sessions hc rows revive end-to-end" \
+[ "$rc" -eq 0 ] && grep -qx 'revived 0/0' "$FIX/manual.raw" \
+  && ok "revive-sessions hc rows revive end-to-end" \
   || bad "revive-sessions manual rc=$rc out=$(cat "$FIX/manual.raw")"
 golden_check "revive-sessions phase invocations golden" \
   "$GOLD_PHASES/phases.txt" "$FIX/revive-invocations.log"

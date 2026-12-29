@@ -162,6 +162,45 @@ elif case == "record":
         "herdr.space": "sp1", "herdr.tab": "tb1"
     }
     assert c.record_labels({}) == {}
+elif case == "phases":
+    assert c.PHASE_REPO_SPACE == "repo-space"
+    assert c.PHASE_REST == "rest"
+    assert c.PHASE_ATTACH == "attach"
+    assert c.PHASES == ("repo-space", "rest", "attach")
+elif case == "revived":
+    assert c.NO_FALLBACK_EXIT == 4
+    assert c.format_revived_line(2, 3) == "revived 2/3"
+    assert c.parse_revived_line("revived 2/3") == (2, 3)
+    assert c.parse_revived_line("[12:00:00] dev-box: revived  1/2") == (1, 2)
+    assert c.parse_revived_line("revived\t0/0") == (0, 0)
+    for line in ("", "reconnect done", "revived x/2", "revived 2/", "revived 2"):
+        assert c.parse_revived_line(line) is None, line
+elif case == "cli":
+    import subprocess
+
+    mod = root / "scripts" / "lib" / "upgrade_contract.py"
+    run = subprocess.run
+    r = run([sys.executable, str(mod), "shell-vars"], capture_output=True, text=True, check=True)
+    assert r.stdout.splitlines() == [
+        "UPGRADE_LAUNCH_NO_FALLBACK=4",
+        "UPGRADE_PHASE_REPO_SPACE=repo-space",
+        "UPGRADE_PHASE_REST=rest",
+        "UPGRADE_PHASE_ATTACH=attach",
+    ], r.stdout
+    r = run(
+        [sys.executable, str(mod), "revived-line", "2", "3"],
+        capture_output=True, text=True, check=True,
+    )
+    assert r.stdout == "revived 2/3\n", r.stdout
+    for line, want in (
+        ("revived 2/2", 0),
+        ("revived  2/2", 0),
+        ("revived 1/2", 1),
+        ("reconnect done", 1),
+        ("", 1),
+    ):
+        r = run([sys.executable, str(mod), "revived-ok", line], capture_output=True, text=True)
+        assert r.returncode == want, (line, r.returncode)
 elif case == "goldens":
     rows = []
     for rel in ("snapshot-rows/agents.json", "resume-wrapper/agents.json"):
@@ -187,7 +226,18 @@ check document "contract owns the snapshot document shape and tolerates minimal 
 check schema "contract owns per-source row fields, optional fields and merge-added fields"
 check builders "contract row builders emit the schema fields with the source derived from mode"
 check record "contract owns the resume-record row schema and its shell and legacy differences"
+check phases "contract owns the revive phase names"
+check revived "contract owns the revived N/M line, its parsing tolerance and the no-fallback exit"
+check cli "contract CLI emits the shell values, the revived line and the verdict exit"
 check goldens "golden snapshot and record rows validate against the contract schema"
+
+bash_contract_vars="$(bash -c 'set -u
+  . "$1/scripts/lib/agent-upgrade.sh"
+  printf "%s|%s|%s|%s\n" "$UPGRADE_LAUNCH_NO_FALLBACK" \
+    "$UPGRADE_PHASE_REPO_SPACE" "$UPGRADE_PHASE_REST" "$UPGRADE_PHASE_ATTACH"' _ "$DIR" 2>&1)"
+[ "$bash_contract_vars" = "4|repo-space|rest|attach" ] \
+  && ok "bash upgrade lib reads the contract values at load time" \
+  || bad "bash upgrade lib contract values: $bash_contract_vars"
 
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]
