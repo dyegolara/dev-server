@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# test-doc-links.sh - every relative link and heading anchor in README.md,
-# CONTRIBUTING.md and docs/**/*.md resolves, and every scripts/*.sh file those
-# documents name exists. Runs the real tree check and proves the check fails
-# on a broken link, a broken anchor and a missing script in temp copies.
+# test-doc-links.sh - every relative link (inline or reference-style) and
+# heading anchor in README.md, CONTRIBUTING.md and docs/**/*.md resolves, and
+# every scripts/*.sh file those documents name exists. Runs the real tree check
+# and proves the check fails on a broken inline link, a broken reference-style
+# link, a broken anchor and a missing script in synthetic fixtures.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 pass=0; fail=0
@@ -17,7 +18,6 @@ fi
 
 check_root() { # <repo-root>
   python3 - "$1" <<'PY'
-import os
 import re
 import sys
 import urllib.parse
@@ -45,6 +45,26 @@ def is_fence(line):
     return re.match(r"^[ \t]*(`{3,}|~{3,})", line)
 
 
+def unfenced(lines):
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for lineno, line in enumerate(lines, 1):
+        fm = is_fence(line)
+        if fm:
+            marker = fm.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        yield lineno, line
+
+
 def slugify(text):
     text = re.sub(r"<[^>]*>", "", text)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -61,23 +81,7 @@ def slugify(text):
 def headings(path):
     result = []
     seen = {}
-    text = path.read_text(encoding="utf-8")
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line in text.splitlines():
-        fm = is_fence(line)
-        if fm:
-            marker = fm.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                in_fence = False
-            continue
-        if in_fence:
-            continue
+    for _, line in unfenced(path.read_text(encoding="utf-8").splitlines()):
         hm = re.match(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$", line)
         if not hm:
             continue
@@ -92,61 +96,77 @@ def headings(path):
     return set(result)
 
 
-heading_cache = {path: headings(path) for path in files}
+heading_cache = {}
+
+
+def headings_for(path):
+    if path not in heading_cache:
+        heading_cache[path] = headings(path)
+    return heading_cache[path]
+
+
 link_re = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+ref_def_re = re.compile(r"^[ ]{0,3}\[([^\]]+)\]:[ \t]*(<[^>]*>|[^\s]+)")
+ref_use_re = re.compile(r"!?\[([^\]]*)\]\[([^\]]*)\]")
 scheme_re = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 script_re = re.compile(r"scripts/[A-Za-z0-9_.-]+\.sh\b")
 inline_code_re = re.compile(r"`[^`]*`")
 
+
+def check_target(source, rel, lineno, target_ref):
+    if target_ref.startswith("<") and ">" in target_ref:
+        target_ref = target_ref[1:target_ref.index(">")]
+    else:
+        target_ref = target_ref.split()[0] if target_ref.split() else ""
+    if not target_ref or scheme_re.match(target_ref) or target_ref.startswith("//"):
+        return
+    path_part, sep, anchor = target_ref.partition("#")
+    if path_part:
+        target = (source.parent / urllib.parse.unquote(path_part)).resolve()
+    else:
+        target = source.resolve()
+    if not target.exists():
+        errors.append(f"{rel}:{lineno}: broken link {target_ref}")
+        return
+    if sep and anchor:
+        if target.is_file() and target.suffix == ".md":
+            wanted = urllib.parse.unquote(anchor)
+            if wanted not in headings_for(target):
+                errors.append(f"{rel}:{lineno}: broken anchor {target_ref}")
+        else:
+            errors.append(f"{rel}:{lineno}: anchor on non-markdown target {target_ref}")
+
+
 for path in files:
     rel = path.relative_to(root).as_posix()
     lines = path.read_text(encoding="utf-8").splitlines()
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
     for lineno, raw in enumerate(lines, 1):
         for match in script_re.finditer(raw):
             name = match.group(0)
             if not (root / name).is_file():
                 errors.append(f"{rel}:{lineno}: missing script {name}")
 
-        fm = is_fence(raw)
-        if fm:
-            marker = fm.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                in_fence = False
-            continue
-        if in_fence:
-            continue
-
+    ref_defs = {}
+    scannable = []
+    for lineno, raw in unfenced(lines):
         scan = inline_code_re.sub("", raw)
+        scannable.append((lineno, scan))
+        dm = ref_def_re.match(scan)
+        if dm:
+            label = " ".join(dm.group(1).split()).casefold()
+            ref_defs[label] = (lineno, dm.group(2).strip())
+    for label, (lineno, target_ref) in ref_defs.items():
+        check_target(path, rel, lineno, target_ref)
+    for lineno, scan in scannable:
         for match in link_re.finditer(scan):
-            target_ref = match.group(1).strip()
-            if target_ref.startswith("<") and ">" in target_ref:
-                target_ref = target_ref[1:target_ref.index(">")]
-            else:
-                target_ref = target_ref.split()[0] if target_ref.split() else ""
-            if not target_ref or scheme_re.match(target_ref) or target_ref.startswith("//"):
-                continue
-            path_part, sep, anchor = target_ref.partition("#")
-            if path_part:
-                target = (path.parent / urllib.parse.unquote(path_part)).resolve()
-            else:
-                target = path.resolve()
-            if not target.exists():
-                errors.append(f"{rel}:{lineno}: broken link {target_ref}")
-                continue
-            if sep and anchor:
-                if target.is_file() and target.suffix == ".md":
-                    wanted = urllib.parse.unquote(anchor)
-                    if wanted not in heading_cache.get(target, set()):
-                        errors.append(f"{rel}:{lineno}: broken anchor {target_ref}")
-                else:
-                    errors.append(f"{rel}:{lineno}: anchor on non-markdown target {target_ref}")
+            check_target(path, rel, lineno, match.group(1).strip())
+        for match in ref_use_re.finditer(scan):
+            label = match.group(2) or match.group(1)
+            label = " ".join(label.split()).casefold()
+            if label not in ref_defs:
+                errors.append(
+                    f"{rel}:{lineno}: broken reference link [{match.group(1)}][{match.group(2)}]"
+                )
 
 if errors:
     for error in errors:
@@ -165,55 +185,82 @@ fi
 
 FIX="$(mktemp -d /tmp/test-doc-links.XXXXXX)"
 trap 'rm -rf "$FIX"' EXIT
-make_fixture() { # <dest>
+
+new_fixture() { # <dest>
   local dest="$1"
-  mkdir -p "$dest"
-  cp "$DIR/README.md" "$DIR/CONTRIBUTING.md" "$DIR/LICENSE" "$DIR/GLOSSARY.md" "$dest/"
-  cp -R "$DIR/docs" "$dest/docs"
-  cp -R "$DIR/scripts" "$dest/scripts"
+  mkdir -p "$dest/docs" "$dest/scripts"
+  cat > "$dest/README.md" <<'EOF'
+# Fixture
+
+See [install](docs/install.md#install) and [term](GLOSSARY.md#term).
+
+Run `scripts/present.sh`.
+EOF
+  cat > "$dest/CONTRIBUTING.md" <<'EOF'
+# Contributing
+
+See [fixture](README.md) and [install by reference][install].
+
+[install]: docs/install.md#install
+EOF
+  cat > "$dest/docs/install.md" <<'EOF'
+# Install
+
+## Install
+
+Text.
+EOF
+  cat > "$dest/GLOSSARY.md" <<'EOF'
+# Glossary
+
+## Term
+
+Text.
+EOF
+  printf '#!/usr/bin/env bash\n' > "$dest/scripts/present.sh"
+}
+
+expect_failure() { # <label> <root> <expected message>
+  local label="$1" root="$2" want="$3" out rc
+  out="$(check_root "$root" 2>&1)"; rc=$?
+  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$want"; then
+    ok "$label"
+  else
+    bad "$label"
+    printf '%s\n' "$out"
+  fi
 }
 
 base="$FIX/base"
-if [ -f "$DIR/README.md" ] && [ -f "$DIR/CONTRIBUTING.md" ]; then
-  make_fixture "$base"
-  out="$(check_root "$base" 2>&1)"; rc=$?
-  if [ "$rc" -eq 0 ]; then
-    ok "fixture baseline passes"
-  else
-    bad "fixture baseline passes"
-    printf '%s\n' "$out"
-  fi
-
-  cp -R "$base" "$FIX/broken-link"
-  printf '\n[broken link](docs/missing-target.md)\n' >> "$FIX/broken-link/README.md"
-  out="$(check_root "$FIX/broken-link" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF 'broken link docs/missing-target.md'; then
-    ok "check fails on a broken relative link"
-  else
-    bad "check does not fail on a broken relative link"
-    printf '%s\n' "$out"
-  fi
-
-  cp -R "$base" "$FIX/broken-anchor"
-  printf '\n[broken anchor](docs/install.md#no-such-heading)\n' >> "$FIX/broken-anchor/CONTRIBUTING.md"
-  out="$(check_root "$FIX/broken-anchor" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF 'broken anchor docs/install.md#no-such-heading'; then
-    ok "check fails on a broken heading anchor"
-  else
-    bad "check does not fail on a broken heading anchor"
-    printf '%s\n' "$out"
-  fi
-
-  cp -R "$base" "$FIX/missing-script"
-  printf '\nRun `./scripts/no-such-doc-check.sh` now.\n' >> "$FIX/missing-script/CONTRIBUTING.md"
-  out="$(check_root "$FIX/missing-script" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF 'missing script scripts/no-such-doc-check.sh'; then
-    ok "check fails on a missing scripts/*.sh file"
-  else
-    bad "check does not fail on a missing scripts/*.sh file"
-    printf '%s\n' "$out"
-  fi
+new_fixture "$base"
+out="$(check_root "$base" 2>&1)"; rc=$?
+if [ "$rc" -eq 0 ]; then
+  ok "synthetic fixture baseline passes"
+else
+  bad "synthetic fixture baseline passes"
+  printf '%s\n' "$out"
 fi
+
+cp -R "$base" "$FIX/broken-inline"
+printf '\n[broken link](docs/missing-target.md)\n' >> "$FIX/broken-inline/README.md"
+expect_failure "check fails on a broken inline link" "$FIX/broken-inline" \
+  'broken link docs/missing-target.md'
+
+cp -R "$base" "$FIX/broken-reference"
+printf '\n[broken reference][missing]\n\n[missing]: docs/missing-ref.md\n' \
+  >> "$FIX/broken-reference/CONTRIBUTING.md"
+expect_failure "check fails on a broken reference-style link" "$FIX/broken-reference" \
+  'broken link docs/missing-ref.md'
+
+cp -R "$base" "$FIX/broken-anchor"
+printf '\n[broken anchor](docs/install.md#no-such-heading)\n' >> "$FIX/broken-anchor/CONTRIBUTING.md"
+expect_failure "check fails on a broken heading anchor" "$FIX/broken-anchor" \
+  'broken anchor docs/install.md#no-such-heading'
+
+cp -R "$base" "$FIX/missing-script"
+printf '\nRun `./scripts/no-such-doc-check.sh` now.\n' >> "$FIX/missing-script/CONTRIBUTING.md"
+expect_failure "check fails on a missing scripts/*.sh file" "$FIX/missing-script" \
+  'missing script scripts/no-such-doc-check.sh'
 
 echo
 echo "PASS=$pass FAIL=$fail"

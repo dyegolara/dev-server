@@ -1,6 +1,6 @@
 # Install and configure
 
-This guide sets up one dev-server on a Docker host. One container runs one isolated Linux user with a persistent home directory in a volume. [Update a server](updating.md) covers later updates, and the [Upgrade reference](upgrade-reference.md) lists exit codes and upgrade rules.
+This guide sets up one dev-server on any Linux Docker host on amd64 or arm64, such as a NAS, a VPS or a sandbox. One container runs one isolated Linux user with a persistent home directory in a volume. [Update a server](updating.md) covers later updates, and the [Upgrade reference](upgrade-reference.md) lists exit codes and upgrade rules.
 
 ## Before you start
 
@@ -148,7 +148,7 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 
 ## Move data from another machine
 
-`scripts/seed.sh` clones home directories and CLI credentials from an existing server into the volume of a new dev-server. It copies the directories named in `--dirs` (default `dev`) and these credentials when they exist: `.gitconfig`, `.config/gh`, `.codex` and `.local/share/opencode`. It does not copy installed binaries or servers. Agent servers self-install into the user's home on first client use (see [PITFALLS](PITFALLS.md) #13). The copied directories exclude `node_modules`.
+`scripts/seed.sh` seeds a new dev-server volume with home directories and CLI credentials from an existing server. It seeds the directories named in `--dirs` (default `dev`) and these credentials when they exist: `.gitconfig`, `.config/gh`, `.codex` and `.local/share/opencode`. It leaves out installed binaries and servers. Agent servers self-install into the user's home on first client use (see [PITFALLS](PITFALLS.md) #13). The seeded directories exclude `node_modules`.
 
 1. Run the script from one of the two machines and pass `-` for the machine you are on. rsync cannot have both ends remote, so the script refuses remote-to-remote seeding (see [PITFALLS](PITFALLS.md) #15).
 
@@ -163,7 +163,7 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 
 3. Set the path mirror before deploying if the source uses absolute paths of its own, such as `/Users/<user>`. See [Path mirror](#path-mirror). A missed mirror can be repaired live.
 
-`--uid` and `--gid` chown the destination volume to that owner after the copy, because `rsync -a` preserves the source UID (see [PITFALLS](PITFALLS.md) #6).
+`--uid` and `--gid` chown the destination volume to that owner after the seed, because `rsync -a` preserves the source UID (see [PITFALLS](PITFALLS.md) #6).
 
 ## Path mirror
 
@@ -176,4 +176,4 @@ Recovered state that references its origin host's absolute paths keeps resolving
 	sudo dev-server-mirror /Users/<user>
 	```
 
-A live repair records itself in the volume at `/config/.dev-server/path-mirror`, and every later boot re-applies it. The entrypoint also applies the mirror from `DEVSERVER_PATH_MIRROR` at boot, so an update never orphans the paths. `doctor` warns when recovered state references missing host paths. It does not fail the contract for this optional deployment (see [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)).
+A live repair records itself in the volume at `/config/.dev-server/path-mirror`, and every later boot re-applies it. The entrypoint also applies the mirror from `DEVSERVER_PATH_MIRROR` at boot, so an update never orphans the paths. The path mirror is optional for this deployment (see [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)).

@@ -36,7 +36,7 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 ## Seeded repositories fail with permission errors
 
-**Symptom.** After `scripts/seed.sh`, git in a copied repository fails with permission errors.
+**Symptom.** After `scripts/seed.sh`, git in a seeded repository fails with permission errors.
 
 **Cause.** `rsync -a` preserves the source UID and GID (PITFALLS #6).
 
@@ -84,9 +84,9 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 ## Worktrees or agent sessions disappear after an update or migration
 
-**Symptom.** After an update, or after moving a volume from another machine, worktrees or sessions that worked before are gone while their files remain under `/config`. `doctor` warns about missing host paths.
+**Symptom.** After an update, or after moving a volume from another machine, worktrees or sessions that worked before are gone while their files remain under `/config`.
 
-**Cause.** Recovered state records absolute paths from the old host, and those paths no longer resolve (PITFALLS #22, [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)). The bytes are not lost.
+**Cause.** Recovered state carries stale host paths, absolute paths from the old host that no longer resolve (PITFALLS #22, [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)). The bytes are not lost.
 
 **Fix.** From any session, run `sudo dev-server-mirror /Users/<old-home>` to map the old home onto `/config` and record the mirror in the volume. For a planned move, set `DEVSERVER_PATH_MIRROR=1` and `DEVSERVER_PATH_MIRROR_TARGET=<user>` in the settings file before deploy. See [Path mirror](install.md#path-mirror).
 
@@ -136,14 +136,7 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 **Cause.** The cluster is initialized in the volume on first boot and stays stopped until a project starts it. The warning is the expected state, not a broken contract (see [Local Postgres](tools.md#local-postgres)).
 
-**Fix.** Start it with the documented commands:
-
-```bash
-PGDATA=/config/.dev-server/postgres
-/usr/lib/postgresql/*/bin/pg_ctl -D "$PGDATA" -l /config/.dev-server/logs/postgres.log start
-```
-
-Connect with `psql -h 127.0.0.1 -p 5432 -U postgres -d postgres`. Stop it with the same `pg_ctl` command and `stop`. See [Local Postgres](tools.md#local-postgres).
+**Fix.** Start the cluster with the commands in [Local Postgres](tools.md#local-postgres).
 
 ## PostgreSQL fails to start after a recreate or base update
 
@@ -157,7 +150,7 @@ Connect with `psql -h 127.0.0.1 -p 5432 -U postgres -d postgres`. Stop it with t
 
 **Symptom.** An agent version you updated inside the container changes after the next update.
 
-**Cause.** An in-container agent update is ephemeral by design. It lands in the same install path through the agent's own updater and works until the next recreation. The next deploy resolves an equal or newer version in the same major, so the update never needs to survive ([ADR-0008](adr/0008-agents-float-latest-within-major.md), PITFALLS #20, [Toolchain and agent updates](upgrade-reference.md#toolchain-and-agent-updates)).
+**Cause.** An in-container agent update is ephemeral by design. It lands in the same install target through the agent's own updater and works until the next recreation. The next deploy resolves an equal or newer version in the same major, so the update never needs to survive ([ADR-0008](adr/0008-agents-float-latest-within-major.md), PITFALLS #20, [Toolchain and agent updates](upgrade-reference.md#toolchain-and-agent-updates)).
 
 **Fix.** To hold a version, move the major range in `toolchain.env` and rebuild. For one build, set the exact version in the environment, for example `OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host`. Do not disable the agent self-updaters. See [Toolchain versions](install.md#toolchain-versions).
 

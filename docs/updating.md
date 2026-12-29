@@ -66,7 +66,7 @@ An update runs `scripts/deploy.sh` again with the same settings file. The build 
 
 2. For an `upgrade-instance.sh` upgrade, check the N/N verdict. The script exits 0 only when every expected snapshotted item is live and kepler-server prints `revived N/M` with N equal to M. It checks the Herdr layout and exits 41 on a layout failure. See [Exit codes](upgrade-reference.md#exit-codes).
 
-3. Every rebuild ships as its own `VERSION`. The same `VERSION` with a different toolchain cannot exist: CI refuses any PR without a semver bump and its `CHANGELOG.md` section. See [VERSIONING](VERSIONING.md).
+3. See [Image tags](upgrade-reference.md#image-tags) for the `VERSION` rule.
 
 ## Go back to the previous image
 

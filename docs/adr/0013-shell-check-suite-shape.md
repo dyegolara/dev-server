@@ -42,8 +42,9 @@ last case skipping four groups, each naming "host 5432 is occupied" — the
 stopped-state port assertion, the temporary-port exclusivity assertion, and
 the stopped-cluster and running-cluster Doctor fixture groups; the
 command-surface test skips its `opencode` and Kepler probes when they are not
-installed; the node-backed tests skip without node or jq; and the
-update-continuity test skips its root cases without passwordless sudo. The hc
+installed; the node-backed tests skip without node or jq; the documentation
+link and script check skips without python3; and the update-continuity test
+skips its root cases without passwordless sudo. The hc
 doctor check skips its docker-build case without a daemon. Each skip
 names what is missing. Kepler and `opencode` are the strict cases:
 installed but unusable is a failure, not a skip.
