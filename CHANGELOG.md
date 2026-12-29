@@ -7,7 +7,8 @@ the resume-record row schema, the source enum, revive phase names, the
 `revived N/M` line, the no-fallback exit code and the live-read mode
 vocabulary. The snapshot row status stores the state string hc reports, the
 derived `live-sessions.csv` and `agents.txt` views are emitted from one
-snapshot, and `.scratch/` is ignored by git.
+snapshot, and `.scratch/` is ignored by git. The deploy guard now refuses a
+recreate when its live report or snapshot has an invalid shape.
 
 ## 2.4.1
 
