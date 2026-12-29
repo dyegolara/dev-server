@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# test-upgrade-contract.sh - pins the shared upgrade snapshot contract module:
-# source enum, snapshot document shape and per-source row schema.
+# test-upgrade-contract.sh - pins the shared upgrade contract module:
+# source enum, snapshot document shape and per-source row schema, and the
+# resume-record row schema.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 pass=0; fail=0; skip=0
@@ -105,6 +106,62 @@ elif case == "builders":
     )
     assert tuple(other) == c.ROW_FIELDS[c.SOURCE_OTHER]
     assert other["source"] == "other" and c.validate_snapshot_row(other)
+elif case == "record":
+    assert c.RECORD_REQUIRED_FIELDS == ("address", "agent", "cwd", "argv")
+    assert c.RECORD_OPTIONAL_FIELDS == ("session_id", "labels", "name")
+    assert c.RECORD_SHELL_OPTIONAL_FIELDS == ("labels", "name")
+    assert set(c.RECORD_FIELDS) == {"agent", "shell"}
+    assert "session_id" in c.RECORD_FIELDS["agent"]
+    assert "session_id" not in c.RECORD_FIELDS["shell"]
+    assert {"labels", "name"} <= set(c.RECORD_FIELDS["shell"])
+    assert c.RECORD_LABEL_FIELDS == ("herdr.space", "herdr.tab")
+    agent = {
+        "address": "t1", "agent": "grok", "session_id": "s1", "cwd": "/wt",
+        "argv": ["grok", "--resume", "s1"], "labels": {"herdr.space": "sp1"},
+        "name": "wt-agent",
+    }
+    assert c.validate_record_row(agent)
+    assert c.validate_record_row(
+        {"address": "t2", "agent": "grok", "cwd": "/wt", "argv": ["grok"]}
+    )
+    assert c.validate_record_row(
+        {"address": "ts", "agent": "shell", "cwd": "/repo", "argv": ["bash"]}
+    )
+    assert c.validate_record_row(
+        {"address": "ts", "agent": "shell", "cwd": "/repo", "argv": ["bash"],
+         "labels": {"herdr.tab": "tb1"}, "name": "shell"}
+    )
+    assert not c.validate_record_row(
+        {"address": "ts", "agent": "shell", "session_id": "s1", "cwd": "/repo", "argv": ["bash"]}
+    )
+    assert not c.validate_record_row({**agent, "bogus": 1})
+    assert not c.validate_record_row({**agent, "labels": {"herdr.space": "sp1", "other": "x"}})
+    assert not c.validate_record_row({**agent, "labels": "no"})
+    assert not c.validate_record_row({k: v for k, v in agent.items() if k != "argv"})
+    assert not c.validate_record_row({**agent, "argv": "grok"})
+    assert not c.validate_record_row([])
+    parsed = c.parse_record_row(
+        {"address": "t-old", "agent": "grok", "cwd": "/x",
+         "argv": ["grok", "--resume", "legacy"],
+         "labels": {"herdr.space": "sp1", "other": "dropped"}}
+    )
+    assert parsed["address"] == "t-old" and parsed["agent"] == "grok"
+    assert parsed["session_id"] is None and parsed["cwd"] == "/x"
+    assert parsed["argv"] == ["grok", "--resume", "legacy"]
+    assert parsed["labels"] == {"herdr.space": "sp1"} and parsed["name"] == ""
+    alias = {k: v for k, v in agent.items() if k != "session_id"}
+    alias["resume_id"] = "r1"
+    assert c.parse_record_row(alias)["session_id"] == "r1"
+    shell = c.parse_record_row(
+        {"address": "ts", "agent": "shell", "cwd": "/repo", "argv": ["bash"],
+         "labels": {"herdr.space": "spRepo"}}
+    )
+    assert shell["agent"] == "shell" and shell["session_id"] is None
+    assert shell["labels"] == {"herdr.space": "spRepo"}
+    assert c.record_labels({"labels": {"herdr.space": "sp1", "herdr.tab": "tb1", "x": "y"}}) == {
+        "herdr.space": "sp1", "herdr.tab": "tb1"
+    }
+    assert c.record_labels({}) == {}
 elif case == "goldens":
     rows = []
     for rel in ("snapshot-rows/agents.json", "resume-wrapper/agents.json"):
@@ -115,6 +172,10 @@ elif case == "goldens":
         rows.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
     assert {row["source"] for row in rows} == set(c.SOURCES)
     assert all(c.validate_snapshot_row(row) for row in rows)
+    for rel in ("resume-record/agent-row.json", "resume-record/shell-row.json"):
+        row = json.loads((root / "scripts" / "goldens" / rel).read_text(encoding="utf-8"))
+        assert c.validate_record_row(row)
+        assert c.parse_record_row(row)["address"] == row["address"]
 else:
     raise AssertionError(f"unknown case {case}")
 PY
@@ -125,7 +186,8 @@ check sources "contract owns the source enum and its predicates"
 check document "contract owns the snapshot document shape and tolerates minimal snapshots"
 check schema "contract owns per-source row fields, optional fields and merge-added fields"
 check builders "contract row builders emit the schema fields with the source derived from mode"
-check goldens "golden snapshot rows validate against the contract schema"
+check record "contract owns the resume-record row schema and its shell and legacy differences"
+check goldens "golden snapshot and record rows validate against the contract schema"
 
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]
