@@ -708,13 +708,13 @@ grep -q 'DEVSERVER_DNS' "$DIR/.env.example" \
   && grep -q 'docker-compose.yml' "$DIR/.env.example" \
   && ok ".env.example says which DNS variable deploy.sh and compose read" \
   || bad ".env.example does not document the deploy/compose DNS variables"
-grep -q 'DEVSERVER_DNS' "$DIR/README.md" \
-  && grep -q 'DEVSERVER_DNS_PRIMARY' "$DIR/README.md" \
-  && grep -q 'DEVSERVER_DNS_SECONDARY' "$DIR/README.md" \
-  && grep -q 'deploy.sh' "$DIR/README.md" \
-  && grep -q 'docker-compose.yml' "$DIR/README.md" \
-  && ok "README says which DNS variable deploy.sh and compose read" \
-  || bad "README does not document the deploy/compose DNS variables"
+grep -q 'DEVSERVER_DNS' "$DIR/docs/install.md" \
+  && grep -q 'DEVSERVER_DNS_PRIMARY' "$DIR/docs/install.md" \
+  && grep -q 'DEVSERVER_DNS_SECONDARY' "$DIR/docs/install.md" \
+  && grep -q 'deploy.sh' "$DIR/docs/install.md" \
+  && grep -q 'docker-compose.yml' "$DIR/docs/install.md" \
+  && ok "docs/install.md says which DNS variable deploy.sh and compose read" \
+  || bad "docs/install.md does not document the deploy/compose DNS variables"
 
 [ ! -e "$DIR/docker/dev-env-sync.sh" ] \
   && ok "docker/dev-env-sync.sh is deleted" \

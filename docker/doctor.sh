@@ -1163,7 +1163,7 @@ else
 fi
 fi
 # <<< injected keys <<<
-# git tuning (optional per the README: slow disks benefit, nothing depends on it)
+# git tuning (optional per docs/install.md: slow disks benefit, nothing depends on it)
 git_tuned() { [ "$(git config --global "$1" 2>/dev/null)" = "$2" ]; }
 warn "git core.untrackedCache=true" git_tuned core.untrackedCache true
 warn "git core.fsmonitor=true" git_tuned core.fsmonitor true
