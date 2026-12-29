@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Shared data contract for the upgrade snapshot (agents.json).
+"""Shared data contract for the upgrade snapshot (agents.json) and hc resume record.
 
 Single owner of the snapshot document shape, the per-source row schema, the
-source enum and the live-read mode vocabulary. Stdlib-only and imports no
-upgrade modules, so every host module and the container-side watcher can
-import it without a cycle.
+source enum, the resume-record row schema and the live-read mode vocabulary.
+Stdlib-only and imports no upgrade modules, so every host module and the
+container-side watcher can import it without a cycle.
 """
 from __future__ import annotations
 
@@ -312,6 +312,93 @@ def other_row(
         ROW_LABELS: labels,
         ROW_RESUME_ID: resume_id,
         ROW_MODE: mode,
+    }
+
+
+# Resume-record row schema (ADR-0019). The jq writer emits address, agent,
+# cwd and argv, plus session_id for agent rows and optional labels/name.
+# Shell rows carry no session_id; legacy rows may omit labels.
+RECORD_ADDRESS = "address"
+RECORD_AGENT = "agent"
+RECORD_SESSION_ID = "session_id"
+RECORD_CWD = "cwd"
+RECORD_ARGV = "argv"
+RECORD_LABELS = "labels"
+RECORD_NAME = "name"
+RECORD_SHELL = "shell"
+
+RECORD_REQUIRED_FIELDS = (RECORD_ADDRESS, RECORD_AGENT, RECORD_CWD, RECORD_ARGV)
+RECORD_OPTIONAL_FIELDS = (RECORD_SESSION_ID, RECORD_LABELS, RECORD_NAME)
+RECORD_SHELL_OPTIONAL_FIELDS = (RECORD_LABELS, RECORD_NAME)
+RECORD_FIELDS: dict[str, tuple[str, ...]] = {
+    "agent": RECORD_REQUIRED_FIELDS + RECORD_OPTIONAL_FIELDS,
+    RECORD_SHELL: RECORD_REQUIRED_FIELDS + RECORD_SHELL_OPTIONAL_FIELDS,
+}
+RECORD_LABEL_FIELDS = ("herdr.space", "herdr.tab")
+
+
+def record_labels(row: Any) -> dict[str, str]:
+    """The row's labels limited to the two record schema Herdr keys."""
+    if not isinstance(row, dict):
+        return {}
+    raw = row.get(RECORD_LABELS)
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if k in RECORD_LABEL_FIELDS}
+
+
+def validate_record_row(row: Any) -> bool:
+    """A record row carries its kind's fields and shapes; optional fields may be absent.
+
+    Agent rows may have session_id; shell rows have none. Labels and name are
+    optional (legacy rows may omit labels), and labels hold only the two Herdr keys.
+    """
+    if not isinstance(row, dict):
+        return False
+    agent = row.get(RECORD_AGENT)
+    if not isinstance(agent, str) or not agent:
+        return False
+    kind = RECORD_SHELL if agent == RECORD_SHELL else "agent"
+    if any(field not in row for field in RECORD_REQUIRED_FIELDS):
+        return False
+    if any(field not in RECORD_FIELDS[kind] for field in row):
+        return False
+    if not isinstance(row[RECORD_ADDRESS], str) or not isinstance(row[RECORD_CWD], str):
+        return False
+    argv = row[RECORD_ARGV]
+    if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+        return False
+    if RECORD_SESSION_ID in row and (
+        kind == RECORD_SHELL or not isinstance(row[RECORD_SESSION_ID], str)
+    ):
+        return False
+    if RECORD_NAME in row and not isinstance(row[RECORD_NAME], str):
+        return False
+    if RECORD_LABELS in row:
+        labels = row[RECORD_LABELS]
+        if not isinstance(labels, dict):
+            return False
+        if any(key not in RECORD_LABEL_FIELDS for key in labels):
+            return False
+    return True
+
+
+def parse_record_row(row: Any) -> dict[str, Any]:
+    """Read a record row into canonical schema fields with safe defaults.
+
+    Tolerates legacy rows missing labels, shell/prompt rows without session_id
+    and old rows carrying the session id under resume_id.
+    """
+    if not isinstance(row, dict):
+        raise ValueError("resume-record row must be an object")
+    return {
+        RECORD_ADDRESS: row.get(RECORD_ADDRESS) or "",
+        RECORD_AGENT: row.get(RECORD_AGENT) or "",
+        RECORD_SESSION_ID: row.get(RECORD_SESSION_ID) or row.get(ROW_RESUME_ID) or None,
+        RECORD_CWD: row.get(RECORD_CWD) or "",
+        RECORD_ARGV: list(row.get(RECORD_ARGV) or []),
+        RECORD_LABELS: record_labels(row),
+        RECORD_NAME: row.get(RECORD_NAME) or "",
     }
 
 
