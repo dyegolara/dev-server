@@ -1,0 +1,4 @@
+t1	agent-a	pid=101	mode=tui	resume=s1	herdr.space=spAgent	herdr.tab=tbAgent	cwd=/config/a	argv=claude --resume s1
+t2	None	pid=102	mode=shell	resume=-	herdr.space=spShell	herdr.tab=-	cwd=/config/shell	argv=bash
+-	grok	pid=201	mode=tui	resume=k1	herdr.space=-	herdr.tab=-	cwd=/config/k	argv=grok --resume k1
+-	opencode	pid=203	mode=tui	resume=s2	herdr.space=-	herdr.tab=-	cwd=/config/k2	argv=opencode --session s2

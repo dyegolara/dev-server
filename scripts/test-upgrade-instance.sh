@@ -1371,9 +1371,11 @@ hc_parts="$(hc_cmd "$snap_json" "$agent" 1)"
   && echo "$hc_parts" | grep -q -- '--label herdr.space=sp1 --label herdr.tab=tb1 --name review-1 ' \
   && ok "relaunch, fix command, and hc run argv agree" || bad "argv mismatch relaunch=$relaunch hc=$hc_parts"
 
-echo "== snapshot stores terminal status =="
-j="$(snap_build t1 '{"address":"t1","status":"running","foreground":{"argv":["claude","--resume","s1"],"cwd":"/x","name":"claude"},"labels":{}}')"
-echo "$j" | grep -q '"status": "running"' && ok "snapshot stores terminal status" || bad "status missing: $j"
+echo "== snapshot stores terminal status state =="
+j="$(snap_build t1 '{"address":"t1","status":{"state":"running"},"foreground":{"argv":["claude","--resume","s1"],"cwd":"/x","name":"claude"},"labels":{}}')"
+echo "$j" | grep -q '"status": "running"' && ok "snapshot stores the terminal status state" || bad "status missing: $j"
+j="$(snap_build t1 '{"address":"t1","foreground":{"argv":["claude","--resume","s1"],"cwd":"/x","name":"claude"},"labels":{}}')"
+echo "$j" | grep -q '"status": ""' && ok "snapshot stores an empty status when the terminal has none" || bad "status not empty: $j"
 
 echo "== snapshot stores herdr.space from an hc key/val label list =="
 j="$(snap_build t1 '{"address":"t1","foreground":{"argv":["grok"],"cwd":"/wt","name":"grok"},"labels":[{"key":"herdr.space","val":"sp1"},{"key":"herdr.tab","val":"tb1"}]}')"

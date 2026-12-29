@@ -109,6 +109,9 @@ run_upgrade() {
 run_revive_sessions() {
   local bk="$1"
   env UPGRADE_NO_SUDO=1 TMPDIR="$FIX/tmp" \
+    UPGRADE_HC_RESUME_RECORD_LIB="$DIR/docker/hc-resume-record.sh" \
+    HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
+    HC_RESUME_CORE_RUNNING=1 \
     PATH="$FIX/revive-bin:$BIN:/bin:/usr/bin" \
     bash "$DIR/scripts/revive-sessions.sh" dev-box dev "$bk/live-sessions.csv" "$bk"
 }
@@ -170,6 +173,23 @@ golden_normalize "$FIX/driver-order.raw" "$FIX/bk/dev-box-preupgrade-teststamp" 
 golden_check "driver revive launch order golden" \
   "$GOLD_PHASES/order.txt" "$FIX/driver-order.txt"
 golden_check "driver revive phase invocations golden" \
+  "$GOLD_PHASES/phases.txt" "$FIX/revive-invocations.log"
+
+echo "== manual revive-sessions phase order =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree" "$FIX/fixtures/hc/run_addr_from_ls"
+mkdir -p "$FIX/bk-manual"
+printf 'id,adapter,state,label\n' >"$FIX/bk-manual/live-sessions.csv"
+jq -n '{agents:[
+  {address:"t2",cwd:"/config/repo",name:null,labels:{"herdr.space":"spRepo","herdr.tab":"tbRepo"},argv:["bash"],mode:"shell",source:"hc_shell",sources:["hc_shell"],resume_id:null,pid:52},
+  {address:"t1",cwd:"/config/wt",name:"claude",labels:{"herdr.space":"spW","herdr.tab":"tbA"},argv:["claude","--resume","s1"],mode:"tui",source:"hc",sources:["hc"],resume_id:"s1",pid:51},
+  {address:"t3",cwd:"/config/wt",name:"attacher",labels:{"herdr.space":"spW","herdr.tab":"tbB"},argv:["hc","attach","t1"],mode:"other",source:"hc",sources:["hc"],resume_id:null,pid:53}
+]}' >"$FIX/bk-manual/agents.json"
+rc=0
+run_revive_sessions "$FIX/bk-manual" >"$FIX/manual.raw" 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && ok "revive-sessions hc rows revive end-to-end" \
+  || bad "revive-sessions manual rc=$rc out=$(cat "$FIX/manual.raw")"
+golden_check "revive-sessions phase invocations golden" \
   "$GOLD_PHASES/phases.txt" "$FIX/revive-invocations.log"
 
 echo "== revived N/M summary =="

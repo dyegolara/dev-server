@@ -28,7 +28,7 @@ cat >"$FIX/hc-gets.json" <<'EOF'
     "address": "t1",
     "name": "agent-a",
     "labels": {"herdr.space": "spAgent", "herdr.tab": "tbAgent"},
-    "status": "running",
+    "status": {"state": "running"},
     "foreground": {
       "name": "claude",
       "pid": 101,
@@ -39,7 +39,7 @@ cat >"$FIX/hc-gets.json" <<'EOF'
   "t2": {
     "address": "t2",
     "labels": {"herdr.space": "spShell"},
-    "status": "running",
+    "status": {"state": "idle"},
     "foreground": {
       "name": "bash",
       "pid": 102,

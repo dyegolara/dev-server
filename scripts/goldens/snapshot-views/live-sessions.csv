@@ -1,0 +1,3 @@
+id,adapter,state,label
+k1,grok,idle,first message
+k-comma,opencode,idle,PROMPT  with comma
