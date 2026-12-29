@@ -4,6 +4,12 @@
 [[ -n ${_AGENT_UPGRADE_LIB_LOADED:-} ]] && return 0
 _AGENT_UPGRADE_LIB_LOADED=1
 
+UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Contract values that must match python (launch result codes and phase names).
+eval "$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" shell-vars)"
+readonly UPGRADE_LAUNCH_NO_FALLBACK UPGRADE_PHASE_REPO_SPACE UPGRADE_PHASE_REST UPGRADE_PHASE_ATTACH
+
 readonly UPGRADE_RC_WAIT=10
 readonly UPGRADE_RC_SNAPSHOT=11
 readonly UPGRADE_RC_BUSY=12
@@ -18,10 +24,6 @@ readonly UPGRADE_LAUNCH_OK=0
 readonly UPGRADE_LAUNCH_FAILED=1
 readonly UPGRADE_LAUNCH_BUILDER_NO_ARGV=2
 readonly UPGRADE_LAUNCH_CORE_DOWN=3
-# Matches NO_FALLBACK_EXIT in upgrade_revive.py.
-readonly UPGRADE_LAUNCH_NO_FALLBACK=4
-
-UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _upgrade_sudo() {
   if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then "$@"; else sudo "$@"; fi
@@ -1033,7 +1035,7 @@ _upgrade_revive_launch_phase_row() {
   _upgrade_launch_hc_row "$1" "$2" "$3" "$4" "$5" hc-cmd "$6" "$7" --nul
 }
 
-# upgrade_revive_hc_agents <container> <user> <snapshot-file> <errors-file> <repo-space|rest>
+# upgrade_revive_hc_agents <container> <user> <snapshot-file> <errors-file> <phase>
 # Revives the snapshot rows of one generic phase (upgrade_revive.py revive-rows; reads UPGRADE_GIT_MAP).
 # A row that assign-labels matched to a live terminal (live_address) only gets the
 # row's labels that terminal does not carry; any other row is launched. A failed
@@ -1119,7 +1121,7 @@ upgrade_revive_attach_agents() {
       live_dirty=1
     fi
   done < <(UPGRADE_ATTACH_PLAN="$attach_plan" \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows attach <"$snap_file")
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows "$UPGRADE_PHASE_ATTACH" <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
     "$live" "$launched" "$fallback_launched" "$attach_plan"
 }

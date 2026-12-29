@@ -8,6 +8,8 @@ import it without a cycle.
 """
 from __future__ import annotations
 
+import re
+import shlex
 import sys
 from typing import Any, NamedTuple
 
@@ -119,6 +121,18 @@ ROW_FIELDS: dict[str, tuple[str, ...]] = {
         ROW_MODE,
     ),
 }
+
+# Revive phases of the hc revive, in launch order.
+PHASE_REPO_SPACE = "repo-space"
+PHASE_REST = "rest"
+PHASE_ATTACH = "attach"
+PHASES = (PHASE_REPO_SPACE, PHASE_REST, PHASE_ATTACH)
+
+# `revive-sessions.sh` ends its output with the Kepler verdict `revived N/M`.
+REVIVED_LINE_RE = re.compile(r"revived\s+(\d+)/(\d+)")
+REVIVED_LINE_TEMPLATE = "revived {revived}/{total}"
+# fallback-cmd exits this when the row has no snapshot-form fallback.
+NO_FALLBACK_EXIT = 4
 
 # Fields merge() fills on an existing row, and the field it adds to every row.
 ROW_MERGE_FIELDS = (ROW_LABELS, ROW_ARGV, ROW_CWD, ROW_NAME, ROW_ADDRESS, ROW_KEPLER_ID)
@@ -301,18 +315,56 @@ def other_row(
     }
 
 
-def main(argv: list[str] | None = None) -> None:
-    """CLI for the bash lib: live-read-mode <mode> prints '<strict> <skip_finished>'."""
+def format_revived_line(revived: int, total: int) -> str:
+    return REVIVED_LINE_TEMPLATE.format(revived=revived, total=total)
+
+
+def parse_revived_line(line: str) -> tuple[int, int] | None:
+    """(revived, total) from a `revived N/M` line, or None when there is none."""
+    match = REVIVED_LINE_RE.search(line or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def _print_shell_vars() -> None:
+    # Values the bash lib reads at load time instead of keeping its own copy.
+    for name, value in (
+        ("UPGRADE_LAUNCH_NO_FALLBACK", str(NO_FALLBACK_EXIT)),
+        ("UPGRADE_PHASE_REPO_SPACE", PHASE_REPO_SPACE),
+        ("UPGRADE_PHASE_REST", PHASE_REST),
+        ("UPGRADE_PHASE_ATTACH", PHASE_ATTACH),
+    ):
+        print(f"{name}={shlex.quote(value)}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI for the bash lib: shell vars, revive lines and live-read mode flags."""
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "shell-vars":
+        _print_shell_vars()
+        return 0
     if len(args) == 2 and args[0] == "live-read-mode":
         try:
             read = parse_live_read_mode(args[1])
         except LiveReadModeError as e:
-            sys.exit(str(e))
+            print(str(e), file=sys.stderr)
+            return 1
         print(f"{int(read.strict)} {int(read.skip_finished)}")
-        return
-    sys.exit("usage: upgrade_contract.py live-read-mode <lenient|strict|strict-skip-ended>")
+        return 0
+    if args and args[0] == "revived-line" and len(args) == 3:
+        print(format_revived_line(int(args[1]), int(args[2])))
+        return 0
+    if args and args[0] == "revived-ok" and len(args) >= 2:
+        parsed = parse_revived_line(args[1])
+        return 0 if parsed is not None and parsed[0] == parsed[1] else 1
+    print(
+        "usage: upgrade_contract.py shell-vars | live-read-mode <mode> | "
+        "revived-line <revived> <total> | revived-ok <line>",
+        file=sys.stderr,
+    )
+    return 2
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))
