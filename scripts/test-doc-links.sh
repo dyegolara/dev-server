@@ -176,10 +176,15 @@ if errors:
 PY
 }
 
-expect_pass() { # <label> <root>
-  local label="$1" root="$2" out rc
+expect_result() { # <label> <root> <should-fail: 0|1> [expected message]
+  local label="$1" root="$2" want_failure="$3" want="${4:-}" out rc good=0
   out="$(check_doc_tree "$root" 2>&1)"; rc=$?
-  if [ "$rc" -eq 0 ]; then
+  if [ "$want_failure" -eq 0 ]; then
+    [ "$rc" -eq 0 ] && good=1
+  elif [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$want"; then
+    good=1
+  fi
+  if [ "$good" -eq 1 ]; then
     ok "$label"
   else
     bad "$label"
@@ -187,15 +192,12 @@ expect_pass() { # <label> <root>
   fi
 }
 
+expect_pass() { # <label> <root>
+  expect_result "$1" "$2" 0
+}
+
 expect_failure() { # <label> <root> <expected message>
-  local label="$1" root="$2" want="$3" out rc
-  out="$(check_doc_tree "$root" 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -qF -- "$want"; then
-    ok "$label"
-  else
-    bad "$label"
-    printf '%s\n' "$out"
-  fi
+  expect_result "$1" "$2" 1 "$3"
 }
 
 expect_pass "README.md, CONTRIBUTING.md and docs/**/*.md have valid relative links, anchors and scripts" "$DIR"

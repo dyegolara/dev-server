@@ -35,14 +35,14 @@ rollback_block() {
   '
 }
 
-fragment() { # <label> <file> <start-regex> <end-regex>
-  local out
-  if out="$(extract_block "$2" "$3" "$4")" && [ -n "$out" ]; then
-    printf '%s\n' "$out"
-    return 0
+load_fragment() { # <var> <label> <file> <start-regex> <end-regex>
+  local var="$1" label="$2" file="$3" start="$4" end="$5" out
+  if out="$(extract_block "$file" "$start" "$end")" && [ -n "$out" ]; then
+    printf -v "$var" '%s' "$out"
+  else
+    printf -v "$var" ''
+    bad "cannot extract $label"
   fi
-  bad "cannot extract $1"
-  return 1
 }
 
 block="$(rollback_block)"
@@ -54,166 +54,167 @@ fi
 printf '%s\n' "$block" >"$FIX/doc-block.sh"
 
 # scripts/deploy.sh owns the DNS, API-port and docker-run mechanics.
-deploy_dns="$(fragment "DNS block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
-  '^DNS_ARGS=""$' '^for d in .*--dns.*done$')"
-deploy_api="$(fragment "API block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
-  '^API_PORT_ARGS=""$' '^fi$')"
-deploy_run="$(fragment "docker run block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
-  '^docker run -d --name' '^  .*IMAGE.*>/dev/null$')"
+load_fragment deploy_dns "DNS block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
+  '^DNS_ARGS=""$' '^for d in .*--dns.*done$'
+load_fragment deploy_api "API block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
+  '^API_PORT_ARGS=""$' '^fi$'
+load_fragment deploy_run "docker run block from scripts/deploy.sh" "$DIR/scripts/deploy.sh" \
+  '^docker run -d --name' '^  .*IMAGE.*>/dev/null$'
 
 # upgrade_wait_boot in scripts/lib/agent-upgrade.sh powers deploy.sh's boot
 # wait. Its first loop waits for sshd as PID 1.
-deploy_wait_fn="$(fragment "upgrade_wait_boot from scripts/lib/agent-upgrade.sh" \
-  "$DIR/scripts/lib/agent-upgrade.sh" '^upgrade_wait_boot' '^}$')"
+load_fragment deploy_wait_fn "upgrade_wait_boot from scripts/lib/agent-upgrade.sh" \
+  "$DIR/scripts/lib/agent-upgrade.sh" '^upgrade_wait_boot' '^}$'
 printf '%s\n' "$deploy_wait_fn" >"$FIX/upgrade-wait-boot.sh"
-deploy_sshd="$(fragment "sshd wait loop from scripts/lib/agent-upgrade.sh" \
-  "$FIX/upgrade-wait-boot.sh" '^  for .*seq 1 .*; do$' '^  done$')"
+load_fragment deploy_sshd "sshd wait loop from scripts/lib/agent-upgrade.sh" \
+  "$FIX/upgrade-wait-boot.sh" '^  for .*seq 1 .*; do$' '^  done$'
 
 # The documented snippet owns the operator-facing copies of the same mechanics.
-doc_dns="$(fragment "DNS block from docs/updating.md" "$FIX/doc-block.sh" \
-  '^dns_args=\(\)$' '^for d in .*--dns.*done$')"
-doc_api="$(fragment "API block from docs/updating.md" "$FIX/doc-block.sh" \
-  '^api_args=\(\)$' '^fi$')"
-doc_run="$(fragment "docker run block from docs/updating.md" "$FIX/doc-block.sh" \
-  '^docker run -d --name' '^  --env-file .*$')"
-doc_sshd="$(fragment "sshd wait loop from docs/updating.md" "$FIX/doc-block.sh" \
-  '^for .*seq 1 .*; do$' '^done$')"
+load_fragment doc_dns "DNS block from docs/updating.md" "$FIX/doc-block.sh" \
+  '^dns_args=\(\)$' '^for d in .*--dns.*done$'
+load_fragment doc_api "API block from docs/updating.md" "$FIX/doc-block.sh" \
+  '^api_args=\(\)$' '^fi$'
+load_fragment doc_run "docker run block from docs/updating.md" "$FIX/doc-block.sh" \
+  '^docker run -d --name' '^  --env-file .*$'
+load_fragment doc_sshd "sshd wait loop from docs/updating.md" "$FIX/doc-block.sh" \
+  '^for .*seq 1 .*; do$' '^done$'
 
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' "$deploy_dns"
-  printf '%s\n' 'for a in $DNS_ARGS; do printf "%s\n" "$a"; done'
-} >"$FIX/deploy-dns.sh"
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' "$doc_dns"
-  printf '%s\n' 'for a in "${dns_args[@]}"; do printf "%s\n" "$a"; done'
-} >"$FIX/doc-dns.sh"
+fixture_script() { # <path> <line...>
+  local path="$1" line
+  shift
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    for line in "$@"; do
+      printf '%s\n' "$line"
+    done
+  } >"$path"
+}
 
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' "$deploy_api"
-  printf '%s\n' 'for a in $API_PORT_ARGS; do printf "%s\n" "$a"; done'
-} >"$FIX/deploy-api.sh"
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' "$doc_api"
-  printf '%s\n' 'for a in "${api_args[@]}"; do printf "%s\n" "$a"; done'
-} >"$FIX/doc-api.sh"
+docker_log_stub='docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
+docker_stdout_stub='docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; printf "%s" "${DOCKER_STDOUT:-}"; }'
+sleep_log_stub='sleep() { printf "sleep|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
 
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' 'docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
-  printf '%s\n' 'CONTAINER_NAME=test-container'
-  printf '%s\n' 'DEVSERVER_PORT=2222'
-  printf '%s\n' 'VOLUME_PATH=/fake/vol'
-  printf '%s\n' 'ENV_PATH=.env.my-server'
-  printf '%s\n' 'IMAGE=dev-server:named-prev'
-  printf '%s\n' "$deploy_dns"
-  printf '%s\n' "$deploy_api"
-  printf '%s\n' "$deploy_run"
-} >"$FIX/deploy-run.sh"
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' 'docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
-  printf '%s\n' 'CONTAINER_NAME=test-container'
-  printf '%s\n' 'DEVSERVER_PORT=2222'
-  printf '%s\n' 'VOLUME_PATH=/fake/vol'
-  printf '%s\n' 'image=dev-server:named'
-  printf '%s\n' "$doc_dns"
-  printf '%s\n' "$doc_api"
-  printf '%s\n' "$doc_run"
-} >"$FIX/doc-run.sh"
+fixture_script "$FIX/deploy-dns.sh" "$deploy_dns" \
+  'for a in $DNS_ARGS; do printf "%s\n" "$a"; done'
+fixture_script "$FIX/doc-dns.sh" "$doc_dns" \
+  'for a in "${dns_args[@]}"; do printf "%s\n" "$a"; done'
 
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' 'docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; printf "%s" "${DOCKER_STDOUT:-}"; }'
-  printf '%s\n' 'sleep() { printf "sleep|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
-  printf '%s\n' '_upgrade_docker() { docker "$@"; }'
-  printf '%s\n' 'c=test-container'
-  printf '%s\n' "$deploy_sshd"
-} >"$FIX/deploy-sshd.sh"
-{
-  printf '%s\n' '#!/usr/bin/env bash'
-  printf '%s\n' 'docker() { printf "docker|%s\n" "$*" >>"${DOCKER_LOG:?}"; printf "%s" "${DOCKER_STDOUT:-}"; }'
-  printf '%s\n' 'sleep() { printf "sleep|%s\n" "$*" >>"${DOCKER_LOG:?}"; }'
-  printf '%s\n' 'CONTAINER_NAME=test-container'
-  printf '%s\n' "$doc_sshd"
-} >"$FIX/doc-sshd.sh"
+fixture_script "$FIX/deploy-api.sh" "$deploy_api" \
+  'for a in $API_PORT_ARGS; do printf "%s\n" "$a"; done'
+fixture_script "$FIX/doc-api.sh" "$doc_api" \
+  'for a in "${api_args[@]}"; do printf "%s\n" "$a"; done'
+
+fixture_script "$FIX/deploy-run.sh" "$docker_log_stub" \
+  'CONTAINER_NAME=test-container' \
+  'DEVSERVER_PORT=2222' \
+  'VOLUME_PATH=/fake/vol' \
+  'ENV_PATH=.env.my-server' \
+  'IMAGE=dev-server:named-prev' \
+  "$deploy_dns" "$deploy_api" "$deploy_run"
+fixture_script "$FIX/doc-run.sh" "$docker_log_stub" \
+  'CONTAINER_NAME=test-container' \
+  'DEVSERVER_PORT=2222' \
+  'VOLUME_PATH=/fake/vol' \
+  'image=dev-server:named' \
+  "$doc_dns" "$doc_api" "$doc_run"
+
+fixture_script "$FIX/deploy-sshd.sh" "$docker_stdout_stub" "$sleep_log_stub" \
+  '_upgrade_docker() { docker "$@"; }' \
+  'c=test-container' \
+  "$deploy_sshd"
+fixture_script "$FIX/doc-sshd.sh" "$docker_stdout_stub" "$sleep_log_stub" \
+  'CONTAINER_NAME=test-container' \
+  "$doc_sshd"
+
+case_seq=0
+run_case_pair() { # <kind> <ok-label> <bad-label> <deploy-script> <doc-script> <unsets> [env assignment...]
+  local kind="$1" ok_label="$2" bad_label="$3" deploy="$4" doc="$5" unsets="$6"
+  shift 6
+  local name rc_d=0 rc_o=0 equal=0 valid=0 log_kind=0 dep doc dep_log doc_log
+  local -a unset_args=()
+  for name in $unsets; do unset_args+=(-u "$name"); done
+  case_seq=$((case_seq + 1))
+  dep_log="$FIX/case-$case_seq-deploy.log"
+  doc_log="$FIX/case-$case_seq-doc.log"
+  : >"$dep_log"; : >"$doc_log"
+  dep="$(env "${unset_args[@]}" "$@" DOCKER_LOG="$dep_log" bash "$deploy" 2>&1)" || rc_d=$?
+  doc="$(env "${unset_args[@]}" "$@" DOCKER_LOG="$doc_log" bash "$doc" 2>&1)" || rc_o=$?
+  case "$kind" in
+    dns)
+      [ "$dep" = "$doc" ] && equal=1
+      printf '%s\n' "$dep" | grep -qx -- '--dns' && valid=1
+      ;;
+    api-empty)
+      [ "$dep" = "$doc" ] && equal=1
+      [ -z "$dep" ] && [ -z "$doc" ] && valid=1
+      ;;
+    api-flag)
+      [ "$dep" = "$doc" ] && equal=1
+      printf '%s\n' "$dep" | grep -qx -- '-p' && valid=1
+      ;;
+    docker-run)
+      log_kind=1
+      [ -s "$dep_log" ] && [ -s "$doc_log" ] && cmp -s "$dep_log" "$doc_log" && equal=1
+      grep -q '^docker|run ' "$dep_log" && valid=1
+      ;;
+    sshd)
+      log_kind=1
+      [ -s "$dep_log" ] && [ -s "$doc_log" ] && cmp -s "$dep_log" "$doc_log" && equal=1
+      grep -q '^docker|exec ' "$dep_log" && valid=1
+      ;;
+  esac
+  if [ "$rc_d" -eq 0 ] && [ "$rc_o" -eq 0 ] && [ "$equal" -eq 1 ] && [ "$valid" -eq 1 ]; then
+    ok "$ok_label"
+  else
+    bad "$bad_label"
+    if [ "$kind" = sshd ]; then
+      printf '  deploy (%s lines): %s\n' "$(wc -l <"$dep_log")" "$(head -3 "$dep_log" | tr '\n' '|')"
+      printf '  docs (%s lines):   %s\n' "$(wc -l <"$doc_log")" "$(head -3 "$doc_log" | tr '\n' '|')"
+    elif [ "$log_kind" -eq 1 ]; then
+      printf '  deploy: %s\n' "$(tr '\n' '|' <"$dep_log")"
+      printf '  docs:   %s\n' "$(tr '\n' '|' <"$doc_log")"
+    else
+      printf '  deploy: %s\n' "$(printf '%s' "$dep" | tr '\n' '|')"
+      printf '  docs:   %s\n' "$(printf '%s' "$doc" | tr '\n' '|')"
+    fi
+  fi
+}
 
 run_dns_case() { # <label> [env assignment...]
-  local label="$1" dep doc rc_d=0 rc_o=0
+  local label="$1"
   shift
-  dep="$(env -u DEVSERVER_DNS "$@" bash "$FIX/deploy-dns.sh" 2>&1)" || rc_d=$?
-  doc="$(env -u DEVSERVER_DNS "$@" bash "$FIX/doc-dns.sh" 2>&1)" || rc_o=$?
-  if [ "$rc_d" -eq 0 ] && [ "$rc_o" -eq 0 ] && [ "$dep" = "$doc" ] \
-    && printf '%s\n' "$dep" | grep -qx -- '--dns'; then
-    ok "documented DNS arguments match deploy.sh ($label)"
-  else
-    bad "documented DNS arguments drifted from deploy.sh ($label)"
-    printf '  deploy: %s\n' "$(printf '%s' "$dep" | tr '\n' '|')"
-    printf '  docs:   %s\n' "$(printf '%s' "$doc" | tr '\n' '|')"
-  fi
+  run_case_pair dns \
+    "documented DNS arguments match deploy.sh ($label)" \
+    "documented DNS arguments drifted from deploy.sh ($label)" \
+    "$FIX/deploy-dns.sh" "$FIX/doc-dns.sh" DEVSERVER_DNS "$@"
 }
 
 run_api_case() { # <label> <empty|flag> [env assignment...]
-  local label="$1" mode="$2" dep doc rc_d=0 rc_o=0 valid=0
+  local label="$1" mode="$2"
   shift 2
-  dep="$(env -u DEVSERVER_API_PORT -u DEVSERVER_API_BIND "$@" bash "$FIX/deploy-api.sh" 2>&1)" || rc_d=$?
-  doc="$(env -u DEVSERVER_API_PORT -u DEVSERVER_API_BIND "$@" bash "$FIX/doc-api.sh" 2>&1)" || rc_o=$?
-  if [ "$mode" = empty ]; then
-    [ -z "$dep" ] && [ -z "$doc" ] && valid=1
-  else
-    printf '%s\n' "$dep" | grep -qx -- '-p' && valid=1
-  fi
-  if [ "$rc_d" -eq 0 ] && [ "$rc_o" -eq 0 ] && [ "$dep" = "$doc" ] && [ "$valid" -eq 1 ]; then
-    ok "documented API-port arguments match deploy.sh ($label)"
-  else
-    bad "documented API-port arguments drifted from deploy.sh ($label)"
-    printf '  deploy: %s\n' "$(printf '%s' "$dep" | tr '\n' '|')"
-    printf '  docs:   %s\n' "$(printf '%s' "$doc" | tr '\n' '|')"
-  fi
+  run_case_pair "api-$mode" \
+    "documented API-port arguments match deploy.sh ($label)" \
+    "documented API-port arguments drifted from deploy.sh ($label)" \
+    "$FIX/deploy-api.sh" "$FIX/doc-api.sh" \
+    "DEVSERVER_API_PORT DEVSERVER_API_BIND" "$@"
 }
 
-run_cases=0
-run_run_case() { # <label> [env assignment...]
-  local label="$1" dep_log doc_log rc_d=0 rc_o=0
+run_docker_run_case() { # <label> [env assignment...]
+  local label="$1"
   shift
-  run_cases=$((run_cases + 1))
-  dep_log="$FIX/run-deploy-$run_cases.log"
-  doc_log="$FIX/run-doc-$run_cases.log"
-  : >"$dep_log"; : >"$doc_log"
-  env -u DEVSERVER_DNS -u DEVSERVER_API_PORT -u DEVSERVER_API_BIND "$@" \
-    DOCKER_LOG="$dep_log" bash "$FIX/deploy-run.sh" >/dev/null 2>&1 || rc_d=$?
-  env -u DEVSERVER_DNS -u DEVSERVER_API_PORT -u DEVSERVER_API_BIND "$@" \
-    DOCKER_LOG="$doc_log" bash "$FIX/doc-run.sh" >/dev/null 2>&1 || rc_o=$?
-  if [ "$rc_d" -eq 0 ] && [ "$rc_o" -eq 0 ] && [ -s "$dep_log" ] && [ -s "$doc_log" ] \
-    && cmp -s "$dep_log" "$doc_log" && grep -q '^docker|run ' "$dep_log"; then
-    ok "documented docker run arguments match deploy.sh ($label)"
-  else
-    bad "documented docker run arguments drifted from deploy.sh ($label)"
-    printf '  deploy: %s\n' "$(tr '\n' '|' <"$dep_log")"
-    printf '  docs:   %s\n' "$(tr '\n' '|' <"$doc_log")"
-  fi
+  run_case_pair docker-run \
+    "documented docker run arguments match deploy.sh ($label)" \
+    "documented docker run arguments drifted from deploy.sh ($label)" \
+    "$FIX/deploy-run.sh" "$FIX/doc-run.sh" \
+    "DEVSERVER_DNS DEVSERVER_API_PORT DEVSERVER_API_BIND" "$@"
 }
 
-sshd_cases=0
 run_sshd_case() { # <label> <PID 1 args output>
-  local label="$1" fake="$2" dep_log doc_log rc_d=0 rc_o=0
-  sshd_cases=$((sshd_cases + 1))
-  dep_log="$FIX/sshd-deploy-$sshd_cases.log"
-  doc_log="$FIX/sshd-doc-$sshd_cases.log"
-  : >"$dep_log"; : >"$doc_log"
-  DOCKER_LOG="$dep_log" DOCKER_STDOUT="$fake" bash "$FIX/deploy-sshd.sh" >/dev/null 2>&1 || rc_d=$?
-  DOCKER_LOG="$doc_log" DOCKER_STDOUT="$fake" bash "$FIX/doc-sshd.sh" >/dev/null 2>&1 || rc_o=$?
-  if [ "$rc_d" -eq 0 ] && [ "$rc_o" -eq 0 ] && [ -s "$dep_log" ] && [ -s "$doc_log" ] \
-    && cmp -s "$dep_log" "$doc_log" && grep -q '^docker|exec ' "$dep_log"; then
-    ok "documented sshd wait matches deploy boot wait ($label)"
-  else
-    bad "documented sshd wait drifted from deploy boot wait ($label)"
-    printf '  deploy (%s lines): %s\n' "$(wc -l <"$dep_log")" "$(head -3 "$dep_log" | tr '\n' '|')"
-    printf '  docs (%s lines):   %s\n' "$(wc -l <"$doc_log")" "$(head -3 "$doc_log" | tr '\n' '|')"
-  fi
+  local label="$1" fake="$2"
+  run_case_pair sshd \
+    "documented sshd wait matches deploy boot wait ($label)" \
+    "documented sshd wait drifted from deploy boot wait ($label)" \
+    "$FIX/deploy-sshd.sh" "$FIX/doc-sshd.sh" "" "DOCKER_STDOUT=$fake"
 }
 
 run_dns_case "default"
@@ -225,8 +226,8 @@ run_api_case "port set" flag DEVSERVER_API_PORT=17322
 run_api_case "explicit bind" flag DEVSERVER_API_PORT=17322 DEVSERVER_API_BIND=192.0.2.1
 run_api_case "empty port" empty DEVSERVER_API_PORT=
 
-run_run_case "defaults"
-run_run_case "DNS and API port" DEVSERVER_DNS=8.8.8.8,9.9.9.9 \
+run_docker_run_case "defaults"
+run_docker_run_case "DNS and API port" DEVSERVER_DNS=8.8.8.8,9.9.9.9 \
   DEVSERVER_API_PORT=17322 DEVSERVER_API_BIND=127.0.0.1
 
 run_sshd_case "boot not finished" "bash"

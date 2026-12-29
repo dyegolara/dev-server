@@ -1,13 +1,13 @@
 # Install and configure
 
-This guide sets up one dev-server on any Linux Docker host on amd64 or arm64, such as a NAS, a VPS or a sandbox. One container runs one isolated Linux user with a persistent home directory in a volume. [Update a server](updating.md) covers later updates, and the [Upgrade reference](upgrade-reference.md) lists exit codes and upgrade rules.
+This guide sets up one dev-server on any Linux Docker host on amd64 or arm64, such as a NAS, a VPS, or a sandbox. One container runs one isolated Linux user with a persistent home directory in a volume. [Update a server](updating.md) covers later updates, and the [Upgrade reference](upgrade-reference.md) lists exit codes and upgrade rules.
 
 ## Before you start
 
 You need:
 
 - A Docker host with a running Docker daemon and the `docker` CLI.
-- Bash and standard Unix tools: `base64`, `curl`, `sed` and `awk`.
+- Bash and standard Unix tools: `base64`, `curl`, `sed`, and `awk`.
 - Python 3, or Docker for the container fallback that `scripts/resolve-toolchain.sh` uses.
 - For a remote deploy, SSH key access to the target host, with `ssh` and `rsync` on the local machine.
 
@@ -65,7 +65,7 @@ The Settings API token and provider keys live in root-only files in the volume, 
 | `DEVSERVER_IMAGE` | `dev-server:$DEVSERVER_USER` | Image tag to build and run |
 | `DEVSERVER_DNS` | `1.1.1.1,9.9.9.9` | Comma-separated resolvers for `scripts/deploy.sh` |
 | `DEVSERVER_DNS_PRIMARY`, `DEVSERVER_DNS_SECONDARY` | `1.1.1.1`, `9.9.9.9` | Resolvers for `docker-compose.yml`, one address per `dns` list item |
-| `DEVSERVER_GIT_TUNING` | `1` | Optional global git tuning for large repos on slow disks: untracked cache, fsmonitor and index v4 |
+| `DEVSERVER_GIT_TUNING` | `1` | Optional global git tuning for large repos on slow disks: untracked cache, fsmonitor, and index v4 |
 | `DEVSERVER_PATH_MIRROR`, `DEVSERVER_PATH_MIRROR_TARGET` | `0`, empty | Map an old home onto `/config`. See [Path mirror](#path-mirror) |
 | `DEVSERVER_API_TOKEN` | unset | Settings API bearer token. See [Authentication and network](api.md#authentication-and-network) |
 | `DEVSERVER_API_PORT`, `DEVSERVER_API_BIND` | unset, `127.0.0.1` | Publish the Settings API port on the host and the address to bind. See [Publish the Settings API port](#publish-the-settings-api-port) |
@@ -96,7 +96,7 @@ The commented sections in `.env.example` also list the injected agent keys and t
 	./scripts/verify.sh <host> <port> <user>
 	```
 
-	`verify.sh` runs the same payload as the in-container `doctor` over SSH. It validates the toolchain, browser stack, tuning and network, and ends green on a healthy container.
+	`verify.sh` runs the same payload as the in-container `doctor` over SSH. It validates the toolchain, browser stack, tuning, and network, and ends green on a healthy container.
 
 3. Connect and check that everything works:
 
@@ -104,7 +104,7 @@ The commented sections in `.env.example` also list the injected agent keys and t
 	ssh -p 2222 ana@localhost
 	```
 
-	Use your port, user and host. `/config` is your home directory. Log in to the agent you want to use and clone your repos under `/config`. Everything there survives an update.
+	Use your port, user, and host. `/config` is your home directory. Log in to the agent you want to use and clone your repos under `/config`. Everything there survives an update.
 
 The volume is the real state and the container is disposable. See [What lives in the volume](upgrade-reference.md#what-lives-in-the-volume).
 
@@ -122,7 +122,7 @@ The volume is the real state and the container is disposable. See [What lives in
 	docker compose up -d --build
 	```
 
-	The compose file builds the image as `dev-server:${DEVSERVER_USER:-dev}`, names the container `${CONTAINER_NAME:-devserver}`, sets `restart: always`, mounts `${VOLUME_PATH:-./data}:/config` and publishes `${DEVSERVER_PORT:-2222}:22`. It also publishes `${DEVSERVER_API_BIND:-127.0.0.1}:${DEVSERVER_API_PORT:-7322}:7322`, so the API is on loopback by default.
+	The compose file builds the image as `dev-server:${DEVSERVER_USER:-dev}`, names the container `${CONTAINER_NAME:-devserver}`, sets `restart: always`, mounts `${VOLUME_PATH:-./data}:/config`, and publishes `${DEVSERVER_PORT:-2222}:22`. It also publishes `${DEVSERVER_API_BIND:-127.0.0.1}:${DEVSERVER_API_PORT:-7322}:7322`, so the API is on loopback by default.
 
 ## Network and DNS
 
@@ -134,7 +134,7 @@ The volume is the real state and the container is disposable. See [What lives in
 
 The Settings API listens on port `7322` inside the container. To publish it on the host with `scripts/deploy.sh`, set `DEVSERVER_API_PORT`. When `DEVSERVER_API_PORT` is unset, `deploy.sh` does not publish the port. `DEVSERVER_API_BIND` selects the host address and defaults to `127.0.0.1`. Set a LAN address explicitly to reach the API from another machine. `docker-compose.yml` publishes `127.0.0.1` by default.
 
-The API uses plain HTTP. Use a proxy with HTTPS outside a trusted network, and do not expose the port to the internet. For the token, the SSH forwarding command and the security rules, see [Authentication and network](api.md#authentication-and-network).
+The API uses plain HTTP. Use a proxy with HTTPS outside a trusted network, and do not expose the port to the internet. For the token, the SSH forwarding command, and the security rules, see [Authentication and network](api.md#authentication-and-network).
 
 ## Toolchain versions
 
@@ -148,7 +148,7 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 
 ## Move data from another machine
 
-`scripts/seed.sh` seeds a new dev-server volume with home directories and CLI credentials from an existing server. It seeds the directories named in `--dirs` (default `dev`) and these credentials when they exist: `.gitconfig`, `.config/gh`, `.codex` and `.local/share/opencode`. It leaves out installed binaries and servers. Agent servers self-install into the user's home on first client use (see [PITFALLS](PITFALLS.md) #13). The seeded directories exclude `node_modules`.
+`scripts/seed.sh` seeds a new dev-server volume with home directories and CLI credentials from an existing server. It seeds the directories named in `--dirs` (default `dev`) and these credentials when they exist: `.gitconfig`, `.config/gh`, `.codex`, and `.local/share/opencode`. It leaves out installed binaries and servers. Agent servers self-install into the user's home on first client use (see [PITFALLS](PITFALLS.md) #13). The seeded directories exclude `node_modules`.
 
 1. Run the script from one of the two machines and pass `-` for the machine you are on. rsync cannot have both ends remote, so the script refuses remote-to-remote seeding (see [PITFALLS](PITFALLS.md) #15).
 
@@ -161,7 +161,7 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 	./scripts/seed.sh - <dest user@host> <dest-volume> --dirs dev --uid 1000 --gid 1000
 	```
 
-3. Set the path mirror before deploying if the source uses absolute paths of its own, such as `/Users/<user>`. See [Path mirror](#path-mirror). A missed mirror can be repaired live.
+3. If the source uses absolute paths of its own, such as `/Users/<user>`, set the path mirror before deploying. See [Path mirror](#path-mirror). A missed mirror can be repaired live.
 
 `--uid` and `--gid` chown the destination volume to that owner after the seed, because `rsync -a` preserves the source UID (see [PITFALLS](PITFALLS.md) #6).
 

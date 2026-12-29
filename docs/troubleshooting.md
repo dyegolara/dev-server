@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Use this guide to match a symptom to its cause and fix. Each entry names the documented source, such as an ADR or [Pitfalls](PITFALLS.md).
+Use this guide to match a symptom to its cause and its fix. Each entry names the documented source, such as an ADR or [Pitfalls](PITFALLS.md).
 
 ## A tool fails with a missing library or disappears after an update
 
@@ -52,7 +52,7 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 ## The backing store is full or below the 5 GB floor
 
-**Symptom.** `scripts/deploy.sh` prints `refusing to build with less than 5 GB free`. Containers can also hang, stall and drop connections while sshd and the network inside the container look healthy.
+**Symptom.** `scripts/deploy.sh` prints `refusing to build with less than 5 GB free`. Containers can also hang, stall, and drop connections while sshd and the network inside the container look healthy.
 
 **Cause.** The host's Docker backing store has too little free space. A full backing store makes containers hang, and `scripts/deploy.sh` refuses below a fixed 5 GB floor (PITFALLS #23, [ADR-0007](adr/0007-manual-deploy-with-quiescence-gate.md)).
 
@@ -62,15 +62,15 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 **Symptom.** `scripts/deploy.sh` exits 50 before recreating the container.
 
-**Cause.** The container has labeled hc terminals or live agent processes, and `scripts/deploy.sh` needs a fresh upgrade snapshot before it can recreate. It refuses without one, and also when the hc listing, `hc get` or `docker top` fails or does not parse ([ADR-0007](adr/0007-manual-deploy-with-quiescence-gate.md), [ADR-0021](adr/0021-upgrade-scripts-and-revive-contract.md)).
+**Cause.** The container has labeled hc terminals or live agent processes, and `scripts/deploy.sh` needs a fresh upgrade snapshot before it can recreate. It refuses without one, and also when the hc listing, `hc get`, or `docker top` fails or does not parse ([ADR-0007](adr/0007-manual-deploy-with-quiescence-gate.md), [ADR-0021](adr/0021-upgrade-scripts-and-revive-contract.md)).
 
 **Fix.** Use `scripts/upgrade-instance.sh` for the update. It takes the snapshot and passes its backup path as `DEVSERVER_DEPLOY_SNAPSHOT`. For a plain deploy, pass `DEVSERVER_DEPLOY_SNAPSHOT=<backup-dir>` or use `--snapshot` to take one in place. See [Before you update](updating.md#before-you-update) and [Snapshots and what is restored](upgrade-reference.md#snapshots-and-what-is-restored).
 
 ## An upgrade stops before recreating
 
-**Symptom.** `scripts/upgrade-instance.sh` exits 10, 11 or 12 before recreating the container.
+**Symptom.** `scripts/upgrade-instance.sh` exits 10, 11, or 12 before recreating the container.
 
-**Cause.** Exit 10 is the busy wait: hc agents, chain stages or Kepler sessions stayed busy. Exit 11 is a failed snapshot or plan. Exit 12 is a ready plan with the instance busy or unreadable now. That includes a stopped hc core, failed `hc ls` or `hc get`, failed `docker top`, or a kepler-server that does not answer with a list. See [Exit codes](upgrade-reference.md#exit-codes).
+**Cause.** Exit 10 is the busy wait: hc agents, chain stages, or Kepler sessions stayed busy. Exit 11 is a failed snapshot or plan. Exit 12 is a ready plan with the instance busy or unreadable now. That includes a stopped hc core, failed `hc ls` or `hc get`, failed `docker top`, or a kepler-server that does not answer with a list. See [Exit codes](upgrade-reference.md#exit-codes).
 
 **Fix.** Wait for an idle window and rerun. For exit 12, check that hc and kepler-server answer. Do not force a snapshot past a busy or unreadable instance. Use the last good backup. See [Preview an update](updating.md#preview-an-update) and [Exit codes](upgrade-reference.md#exit-codes).
 
@@ -78,7 +78,7 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 **Symptom.** `scripts/upgrade-instance.sh` exits 30 before recreating and reports unrevivable items.
 
-**Cause.** The snapshot has items the revive cannot bring back: print jobs, live chain stages, missing working directories, `/tmp` handoffs, bare agent processes and uncertain prompts. It also has `--continue` rows beside another row of the same agent in the same directory ([ADR-0021](adr/0021-upgrade-scripts-and-revive-contract.md), [Exit codes](upgrade-reference.md#exit-codes)).
+**Cause.** The snapshot has items the revive cannot bring back: print jobs, live chain stages, missing working directories, `/tmp` handoffs, bare agent processes, and uncertain prompts. It also has `--continue` rows beside another row of the same agent in the same directory ([ADR-0021](adr/0021-upgrade-scripts-and-revive-contract.md), [Exit codes](upgrade-reference.md#exit-codes)).
 
 **Fix.** Review the report. Prefix the command with `DEVSERVER_ACK_UNREVIVABLE=<container-name>` to acknowledge the items without hiding them. Alternatively, pass an approved plan with `--approved-plan <file>`. A live chain stage is never revived. See [Run an update](updating.md#run-an-update) and [Approved plan](upgrade-reference.md#approved-plan).
 
@@ -96,15 +96,15 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 **Cause.** The root-only Settings database wins. First boot imports `DEV_ENV_*` chain variables and provider key variables from the deploy env once. After that the deploy env is ignored for those names, including values deleted through the API ([ADR-0022](adr/0022-dev-server-owns-its-settings.md), PITFALLS #18).
 
-**Fix.** Change chain settings with `PATCH /v1/settings` and provider keys with `PUT /v1/keys/{provider}` or `DELETE /v1/keys/{provider}`. Unmanaged injected keys such as `GH_TOKEN`, `GEMINI_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` still follow the deploy env. See the [API reference](api.md) and [Storage and corrupt database](api.md#storage-and-corrupt-database).
+**Fix.** Change chain settings with `PATCH /v1/settings` and provider keys with `PUT /v1/keys/{provider}` or `DELETE /v1/keys/{provider}`. Unmanaged injected keys such as `GH_TOKEN`, `GEMINI_API_KEY`, and `CLAUDE_CODE_OAUTH_TOKEN` still follow the deploy env. See the [API reference](api.md) and [Storage and corrupt database](api.md#storage-and-corrupt-database).
 
 ## A settings change does not reach an open session
 
 **Symptom.** `PATCH /v1/settings` or a key change returns success, but a shell or hc terminal that was already open keeps the old values. New SSH sessions see the change.
 
-**Cause.** The API rewrites `/run/dev-server/env` before it sends the response, so new SSH sessions see the change at once. Open sessions, already-running kepler-server processes and existing hc terminals keep their old values. The hc background refresh restarts the hc core for new terminals and leaves existing terminals alive (see [Applying a change and background hc refresh](api.md#applying-a-change-and-background-hc-refresh)).
+**Cause.** The API rewrites `/run/dev-server/env` before it sends the response, so new SSH sessions see the change at once. Open sessions, already-running kepler-server processes, and existing hc terminals keep their old values. The hc background refresh restarts the hc core for new terminals and leaves existing terminals alive (see [Applying a change and background hc refresh](api.md#applying-a-change-and-background-hc-refresh)).
 
-**Fix.** Open a new SSH session or a new hc terminal. Check `GET /v1/status` for the saved and published revisions and the `hcRefresh` state (`applied`, `pending` or `problem`). `doctor` prints the same state and reports `OK settings database healthy` or a publish problem. See [Applying a change and background hc refresh](api.md#applying-a-change-and-background-hc-refresh).
+**Fix.** Open a new SSH session or a new hc terminal. Check `GET /v1/status` for the saved and published revisions and the `hcRefresh` state (`applied`, `pending`, or `problem`). `doctor` prints the same state and reports `OK settings database healthy` or a publish problem. See [Applying a change and background hc refresh](api.md#applying-a-change-and-background-hc-refresh).
 
 ## The Settings API is unreachable from another machine
 
@@ -124,11 +124,11 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 ## A Settings API request is refused
 
-**Symptom.** `PATCH /v1/settings`, `PUT /v1/keys/{provider}` or another request returns `400`, `409`, `413` or `422`.
+**Symptom.** `PATCH /v1/settings`, `PUT /v1/keys/{provider}`, or another request returns `400`, `409`, `413`, or `422`.
 
 **Cause.** Malformed JSON is `400`. A stale `revision` is `409` with the current revision and changes nothing. A body over 64 KiB is `413`. A known-bad value is `422` with the offending field. Examples are an unknown provider key variable or a value the session env file cannot carry (see [Settings](api.md#settings) and [Provider keys](api.md#provider-keys)).
 
-**Fix.** For `409`, read `GET /v1/settings`, merge your change and send the current `revision`. For `422`, fix the named field. Values that cannot be checked are saved with a warning instead. See [Settings](api.md#settings) and [Provider keys](api.md#provider-keys).
+**Fix.** For `409`, read `GET /v1/settings`, merge your change, and send the current `revision`. For `422`, fix the named field. Values that cannot be checked are saved with a warning instead. See [Settings](api.md#settings) and [Provider keys](api.md#provider-keys).
 
 ## PostgreSQL is not running
 
@@ -160,4 +160,4 @@ Use this guide to match a symptom to its cause and fix. Each entry names the doc
 
 **Cause.** You recreated the container across a major line, such as opencode v1 to v2 or node 24 to 25. A conversation written by one major may not read cleanly under another (see [Do not resume a session across a major line](updating.md#do-not-resume-a-session-across-a-major-line)).
 
-**Fix.** Finish or discard agent sessions before recreating onto a new major. Within a major, recreation is transparent and sessions survive. The quiescence gate blocks recreation while sessions are active. Let it do its job. See [Do not resume a session across a major line](updating.md#do-not-resume-a-session-across-a-major-line).
+**Fix.** Finish or discard agent sessions before recreating onto a new major. Within a major, recreation is transparent and sessions survive. The quiescence gate blocks recreation while sessions are active. See [Do not resume a session across a major line](updating.md#do-not-resume-a-session-across-a-major-line).
