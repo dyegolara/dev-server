@@ -272,5 +272,159 @@ want='doc.get failed: reply: no version
 doc.get failed: reply: no value and version'
 [ "$got" = "$want" ] && ok "a write needs only the version of doc.get; the error lines differ per caller" || bad "version-only read: $got"
 
+echo "== assign-snapshot-labels owns the document tab and folder-space fallback =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import upgrade_revive as r
+
+def row(addr, cwd, labels=None):
+    return {"address": addr, "cwd": cwd, "argv": ["grok"], "name": addr,
+            "labels": labels or {}, "source": "hc", "mode": "tui"}
+
+def doc(*panes):
+    spaces = []
+    for space, tab, addr in panes:
+        s = next((s for s in spaces if s["id"] == space), None)
+        if s is None:
+            s = {"id": space, "name": "", "folder": "/w", "tabs": []}
+            spaces.append(s)
+        s["tabs"].append({"id": tab, "name": "", "root": {
+            "id": tab, "type": "row", "children": [
+                {"id": "p-" + addr, "type": "block", "content": {"terminal": addr}}]}})
+    return r.written_doc({"value": {"spaces": spaces}, "version": 1})
+
+snap = {"agents": [
+    row("a1", "/w1", {"herdr.space": "spSnap"}),
+    row("a2", "/w1"),
+    row("b1", "/w2"),
+    row("b2", "/w2"),
+    row("c1", "/w3", {"herdr.tab": "tbOwn"}),
+    row("c2", "/w3"),
+    row("d1", "/w4"),
+    row("d2", "/w4"),
+    row("x1", "/w10", {"herdr.space": "spX"}),
+]}
+layout = doc(
+    ("spDoc1", "tbDoc1", "a1"), ("spDoc1", "tbDoc1", "a2"),
+    ("spDoc2", "tbDoc2", "b1"),
+    ("spIgnored", "tbIgnored", "c1"),
+    ("spDoc4", "tbDoc4", "d1"),
+    ("spX", "tbX", "x1"),
+)
+out = r.assign_snapshot_labels(snap, {}, layout)
+lb = {a["address"]: a["labels"] for a in out["agents"]}
+# Snapshot space beats the document pane's space; a mismatched pane gives no tab.
+assert lb["a1"]["herdr.space"] == "spSnap" and lb["a2"]["herdr.space"] == "spSnap", lb
+assert re.fullmatch(r"tb[0-9a-f]{32}", lb["a1"]["herdr.tab"]), lb
+assert re.fullmatch(r"tb[0-9a-f]{32}", lb["a2"]["herdr.tab"]), lb
+assert lb["a1"]["herdr.tab"] != lb["a2"]["herdr.tab"], lb
+# No snapshot space: the document pane gives space and tab; the folder sibling shares space.
+assert lb["b1"]["herdr.space"] == "spDoc2" and lb["b1"]["herdr.tab"] == "tbDoc2", lb
+assert lb["b2"]["herdr.space"] == "spDoc2" and re.fullmatch(r"tb[0-9a-f]{32}", lb["b2"]["herdr.tab"]), lb
+# A row carrying herdr.tab keeps it and its pane gives the folder no space.
+assert lb["c1"]["herdr.tab"] == "tbOwn" and re.fullmatch(r"sp[0-9a-f]{32}", lb["c1"]["herdr.space"]), lb
+assert lb["c1"]["herdr.space"] == lb["c2"]["herdr.space"] != "spIgnored", lb
+assert re.fullmatch(r"tb[0-9a-f]{32}", lb["c2"]["herdr.tab"]), lb
+# Without herdr.tab, its pane's space is the folder space.
+assert lb["d1"] == {"herdr.space": "spDoc4", "herdr.tab": "tbDoc4"}, lb
+assert lb["d2"]["herdr.space"] == "spDoc4" and re.fullmatch(r"tb[0-9a-f]{32}", lb["d2"]["herdr.tab"]), lb
+# A row without herdr.tab whose space equals its pane's space takes the pane's tab.
+assert lb["x1"] == {"herdr.space": "spX", "herdr.tab": "tbX"}, lb
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "assign-snapshot-labels owns the document tab and folder-space fallback" \
+  || bad "assign-snapshot-labels document/folder: $got"
+
+echo "== assign-snapshot-labels uses matched live space and mints labels only for launch rows =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import upgrade_revive as r
+
+def row(addr, cwd, labels=None, resume=None, extra=None):
+    argv = ["grok", "--resume", resume] if resume else ["grok"]
+    d = {"address": addr, "cwd": cwd, "argv": argv, "name": addr,
+         "labels": labels or {}, "source": "hc", "mode": "tui"}
+    d.update(extra or {})
+    return d
+
+def live(cwd, labels, resume=None):
+    argv = ["grok", "--resume", resume] if resume else ["grok"]
+    return {"cwd": cwd, "labels": labels,
+            "foreground": {"cwd": cwd, "argv": argv, "name": "grok"}}
+
+snap = {"agents": [
+    row("e1", "/w5", resume="id-e1"),
+    row("e2", "/w5"),
+    row("f1", "/w6", {"herdr.space": "spSnap"}, resume="id-f1", extra={"live_address": "stale"}),
+    row("f2", "/w6"),
+    row("h1", "/w7", resume="id-h1"),
+    row("h2", "/w7"),
+    row("u1", "/w8", extra={"live_address": "stale"}),
+]}
+live_gets = {
+    "l-e1": live("/w5", {"herdr.space": "spLive5", "herdr.tab": "tbLive5"}, "id-e1"),
+    "l-f1": live("/w6", {"herdr.space": "spOtherLive", "herdr.tab": "tbOtherLive"}, "id-f1"),
+    "l-h1": live("/w7", {}, "id-h1"),
+}
+out = r.assign_snapshot_labels(snap, live_gets, None)
+by = {a["address"]: a for a in out["agents"]}
+# Matched row takes the live address and the folder's live space, no minted tab;
+# the launch row shares the space and mints a tab.
+assert by["e1"]["live_address"] == "l-e1", by["e1"]
+assert by["e1"]["labels"] == {"herdr.space": "spLive5"}, by["e1"]
+assert by["e2"]["labels"]["herdr.space"] == "spLive5", by["e2"]
+assert re.fullmatch(r"tb[0-9a-f]{32}", by["e2"]["labels"]["herdr.tab"]), by["e2"]
+assert "live_address" not in by["e2"], by["e2"]
+# Snapshot space stays on the matched row and keeps folder precedence over the live space.
+assert by["f1"]["live_address"] == "l-f1", by["f1"]
+assert by["f1"]["labels"] == {"herdr.space": "spSnap"}, by["f1"]
+assert by["f2"]["labels"]["herdr.space"] == "spSnap", by["f2"]
+assert re.fullmatch(r"tb[0-9a-f]{32}", by["f2"]["labels"]["herdr.tab"]), by["f2"]
+# Matched row with no label source stays empty; a launch row is minted.
+assert by["h1"]["live_address"] == "l-h1" and by["h1"]["labels"] == {}, by["h1"]
+assert re.fullmatch(r"sp[0-9a-f]{32}", by["h2"]["labels"]["herdr.space"]), by["h2"]
+assert re.fullmatch(r"tb[0-9a-f]{32}", by["h2"]["labels"]["herdr.tab"]), by["h2"]
+# An unmatched revived row loses a stale live_address and is minted as a launch row.
+assert "live_address" not in by["u1"], by["u1"]
+assert re.fullmatch(r"sp[0-9a-f]{32}", by["u1"]["labels"]["herdr.space"]), by["u1"]
+assert re.fullmatch(r"tb[0-9a-f]{32}", by["u1"]["labels"]["herdr.tab"]), by["u1"]
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "assign-snapshot-labels uses matched live space and mints labels only for launch rows" \
+  || bad "assign-snapshot-labels live/mint: $got"
+
+echo "== assign-snapshot-labels keeps chain stages out of label groups =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import upgrade_revive as r
+
+def row(addr, cwd):
+    return {"address": addr, "cwd": cwd, "argv": ["grok"], "name": addr,
+            "labels": {}, "source": "hc", "mode": "tui"}
+
+chain = {"address": "cs", "cwd": "/w8",
+         "argv": ["bash", "/opt/skillbook-chain-501/launch.sh"],
+         "name": "chain-501-babysit-pr",
+         "labels": {"herdr.space": "spChain"}, "source": "hc_shell", "mode": "shell"}
+snap = {"agents": [chain, row("g1", "/w8"), row("g2", "/w8")]}
+out = r.assign_snapshot_labels(snap, {}, None)
+by = {a["address"]: a for a in out["agents"]}
+assert by["cs"]["labels"] == {"herdr.space": "spChain"} and "live_address" not in by["cs"], by["cs"]
+sp1 = by["g1"]["labels"].get("herdr.space")
+assert sp1 == by["g2"]["labels"].get("herdr.space") and re.fullmatch(r"sp[0-9a-f]{32}", sp1 or ""), by
+assert sp1 != "spChain", by
+t1 = by["g1"]["labels"].get("herdr.tab"); t2 = by["g2"]["labels"].get("herdr.tab")
+assert re.fullmatch(r"tb[0-9a-f]{32}", t1 or "") and re.fullmatch(r"tb[0-9a-f]{32}", t2 or "") and t1 != t2, by
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "assign-snapshot-labels keeps chain stages out of label groups" \
+  || bad "assign-snapshot-labels chain group: $got"
+
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]
