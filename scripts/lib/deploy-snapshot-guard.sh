@@ -33,9 +33,8 @@ deploy_snapshot_dir_fresh() {
   local max_age started snap_ts started_ts now
   [ -n "$dir" ] && [ -f "$dir/agents.json" ] || return 1
   [ -f "$dir/live-sessions.csv" ] || return 1
-  python3 -c 'import json,sys
-snap=json.load(open(sys.argv[1]))
-sys.exit(0 if snap.get("container")==sys.argv[2] and snap.get("agents") else 1)' "$dir/agents.json" "$c" || return 1
+  python3 "$DEPLOY_SNAPSHOT_LIB_DIR/upgrade_snapshot.py" snapshot-matches-container \
+    "$dir/agents.json" "$c" || return 1
   max_age="$(deploy_snapshot_max_age_sec)"
   now="$(date +%s)"
   snap_ts="$(stat -c '%Y' "$dir/agents.json" 2>/dev/null || stat -f '%m' "$dir/agents.json" 2>/dev/null || echo 0)"
@@ -87,30 +86,12 @@ deploy_snapshot_live_hc_report() {
 
 deploy_snapshot_needs_guard() {
   local report_file="$1"
-  python3 -c 'import json,sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        r=json.load(f)
-except (OSError, json.JSONDecodeError):
-    sys.exit(2)
-sys.exit(0 if (r.get("labeled") or r.get("live_agents",0)>0 or r.get("bare_agents",0)>0 or r.get("kepler_live",0)>0 or r.get("chain_stages",0)>0) else 1)' "$report_file"
+  python3 "$DEPLOY_SNAPSHOT_LIB_DIR/upgrade_snapshot.py" deploy-report-needs-guard "$report_file"
 }
 
 deploy_snapshot_print_block() {
   local report_file="$1"
-  python3 -c 'import json,sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    r=json.load(f)
-print("deploy: refusing recreate without a fresh upgrade snapshot for this container")
-print("deploy: snapshot must include hc terminals with labels and live agent counts")
-for t in r.get("terminals",[]):
-    lb=t.get("labels") or {}
-    lab=",".join("%s=%s" % (k,v) for k,v in sorted(lb.items()) if v)
-    argv=" ".join(t.get("argv") or [])
-    addr=t.get("address") or "-"
-    name=t.get("name") or "-"
-    cwd=t.get("cwd") or ""
-    print("  terminal %s name=%s labels=%s cwd=%s argv=%s" % (addr, name, lab or "-", cwd, argv))' "$report_file"
+  python3 "$DEPLOY_SNAPSHOT_LIB_DIR/upgrade_snapshot.py" deploy-report-block "$report_file"
 }
 
 # deploy_snapshot_plan_approves <container> <snapshot-file> <issues>:
@@ -265,12 +246,8 @@ deploy_snapshot_approved_refresh() {
       return "$DEPLOY_SNAPSHOT_RC_SNAPSHOT" ;;
   esac
   work="$(mktemp -d)"
-  stamp="$(python3 -c 'import json,sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        print(json.load(f).get("stamp") or "")
-except Exception:
-    print("")' "$snap/agents.json" 2>/dev/null || true)"
+  stamp="$(python3 "$DEPLOY_SNAPSHOT_LIB_DIR/upgrade_snapshot.py" snapshot-stamp \
+    "$snap/agents.json" "" 2>/dev/null || true)"
   [ -n "$stamp" ] || stamp="$(date +%Y%m%d-%H%M)"
   rm -f "$snap/snapshot-warnings.txt"
   if ! upgrade_build_snapshot_plan "$c" "$u" "$stamp" "$snap" "$work" \
@@ -370,8 +347,8 @@ deploy_snapshot_pre_recreate() {
     # stamp, so the paths named are the ones that run wrote.
     # shellcheck disable=SC1090
     . "$(_deploy_snapshot_agent_lib "$build")"
-    stamp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("stamp") or "deploy")' \
-      "$snap_dir/agents.json" 2>/dev/null || echo deploy)"
+    stamp="$(python3 "$DEPLOY_SNAPSHOT_LIB_DIR/upgrade_snapshot.py" snapshot-stamp \
+      "$snap_dir/agents.json" deploy 2>/dev/null || echo deploy)"
     if ! issues="$(upgrade_report_unrevivable "$c" "${DEVSERVER_USER:-dev}" "$stamp" "$(cat "$snap_dir/agents.json")")"; then
       rm -f "$report_file"
       _deploy_snapshot_cannot_evaluate "$c" "the unrevivable report failed"

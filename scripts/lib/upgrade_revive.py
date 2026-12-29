@@ -1473,11 +1473,16 @@ def cmd_run_error_text(args: list[str]) -> None:
     print(hc_run_error_text(os.environ.get("UPGRADE_HC_OUTPUT", ""), os.environ.get("UPGRADE_HC_RC", "?")))
 
 
+class DocumentPane(NamedTuple):
+    space_id: str
+    tab_id: str
+
+
 class _RevivedLabelRow(NamedTuple):
     index: int
     row: dict[str, Any]
     cwd: str
-    pane: tuple[str, str]
+    pane: DocumentPane
     snapshot_space: Any
     live_space: str | None
 
@@ -1504,8 +1509,11 @@ def assign_snapshot_labels(
         if i in found:
             a[ROW_LIVE_ADDRESS] = found[i]
         labels = a.get(ROW_LABELS) or {}
-        pane = ("", "") if labels.get("herdr.tab") else (
-            document_tab_of(doc, a.get(ROW_ADDRESS) or "") or ("", ""))
+        if labels.get("herdr.tab"):
+            pane = DocumentPane("", "")
+        else:
+            space_id, tab_id = document_tab_of(doc, a.get(ROW_ADDRESS) or "") or ("", "")
+            pane = DocumentPane(space_id, tab_id)
         live_space = labels_from_terminal(live_gets[found[i]]).get("herdr.space") if i in found else None
         rows.append(_RevivedLabelRow(
             i, a, a.get(ROW_CWD) or "", pane, labels.get("herdr.space"), live_space
@@ -1518,15 +1526,15 @@ def assign_snapshot_labels(
         if r.snapshot_space:
             folder_space.setdefault(r.cwd, r.snapshot_space)
     for r in rows:
-        if r.pane[0]:
-            folder_space.setdefault(r.cwd, r.pane[0])
+        if r.pane.space_id:
+            folder_space.setdefault(r.cwd, r.pane.space_id)
     for r in rows:
         if r.live_space:
             folder_space.setdefault(r.cwd, r.live_space)
     snapshot_spaces = [(r.cwd, r.snapshot_space) for r in rows]
     for r in rows:
         labels = dict(r.row.get(ROW_LABELS) or {})
-        space_id, tab_id = r.pane
+        space_id, tab_id = r.pane.space_id, r.pane.tab_id
         if not labels.get("herdr.space"):
             space = space_id if space_id and (r.cwd, space_id) in snapshot_spaces else folder_space.get(r.cwd)
             if space:

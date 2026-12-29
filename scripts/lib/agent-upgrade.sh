@@ -797,7 +797,7 @@ upgrade_git_worktree_map() {
     [ -n "$main" ] || continue
     pairs+=("$cwd" "${main%/.git}")
   done <<<"$cwds"
-  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" pairs-map "${pairs[@]}"
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" cwd-main-map "${pairs[@]}"
 }
 
 # _upgrade_refresh_live_strict <container> <user> <live-file> <caller> <error-var>
