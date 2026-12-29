@@ -110,7 +110,7 @@ for _ in $(seq 1 90); do
   case "$(docker exec "$CONTAINER_NAME" ps -o args= -p 1 2>/dev/null || true)" in
     *sshd*) break ;;
   esac
-  sleep 2
+  sleep 5
 done
 ./scripts/revive-sessions.sh "$CONTAINER_NAME" "$DEVSERVER_USER" \
   "$backup/live-sessions.csv" "$backup"
