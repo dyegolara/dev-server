@@ -6,9 +6,9 @@ Reference for the browser stack, `agent-browser`, Maestro, Local Postgres, agent
 
 The image ships a working browser stack (ADR-0003): a fresh instance drives a browser over SSH with nothing installed.
 
-- **What is baked**: the pinned Playwright version (`PLAYWRIGHT_VERSION` in `toolchain.env`), its Chromium browsers under `/opt/ms-playwright`, Debian's `chromium` on the PATH, and the full system dependency set Playwright defines for Chromium (fonts included). The dependency list is derived at build from the pin (`npx playwright install-deps chromium`), never frozen in this repo.
+- **What is baked**: the pinned Playwright version (`PLAYWRIGHT_VERSION` in `toolchain.env`), its Chromium browsers under `/opt/ms-playwright`, and Debian's `chromium` on the PATH. The image also has the full system dependency set Playwright defines for Chromium (fonts included). The dependency list is derived at build from the pin (`npx playwright install-deps chromium`), never frozen in this repo.
 - **Session env**: login shells export `PLAYWRIGHT_BROWSERS_PATH` (pinned in `toolchain.env`, default `/opt/ms-playwright`) and `PLAYWRIGHT_SKIP_BROWSER_GC=1`. The browsers directory is handed to the dev user at boot, so a project's own Playwright can add revisions there.
-- **Other Playwright versions**: the baked browsers only serve the pin — Playwright couples each npm release to an exact browser revision. Point another version at Debian's Chromium in one line:
+- **Other Playwright versions**: the baked browsers only serve the pin. Playwright couples each npm release to an exact browser revision. Point another version at Debian's Chromium in one line:
 
   ```js
   chromium.launch({ executablePath: '/usr/bin/chromium' })
@@ -16,7 +16,7 @@ The image ships a working browser stack (ADR-0003): a fresh instance drives a br
 
 - **Puppeteer**: `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium` (or `executablePath` in `launch()`).
 - **MCP browser servers**: pass the same path through the server's executable-path option (`executablePath: '/usr/bin/chromium'`).
-- **Raw CLI**: the image appends the container flag through `/etc/chromium.d/dev-server`, so Chromium starts without it; the documented `chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank` is equally valid and keeps the command portable outside the image.
+- **Raw CLI**: the image appends the container flag through `/etc/chromium.d/dev-server`, so Chromium starts without it. The documented `chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank` is equally valid and keeps the command portable outside the image.
 - **Fonts**: the dependency set carries the fonts, so screenshots render text. One-off manual check (real glyphs, not placeholder boxes):
 
   ```bash
@@ -24,30 +24,30 @@ The image ships a working browser stack (ADR-0003): a fresh instance drives a br
   playwright screenshot file:///tmp/fonts.html /tmp/fonts.png
   ```
 
-- **A missing system library is an image gap**: report it and fix the Dockerfile — a runtime `apt` install evaporates on recreation (see [PITFALLS #21](PITFALLS.md)). The baked contract is also documented as a skill in the agent's home (`dev-server-browsers`).
+- **A missing system library is an image gap**: report it and fix the Dockerfile. A runtime `apt` install evaporates on recreation (see [PITFALLS #21](PITFALLS.md)). The baked contract is also documented as a skill in the agent's home (`dev-server-browsers`).
 
 ## Agent browser and Maestro
 
-- **agent-browser** (pinned in `toolchain.env`) is the agent-native browser CLI:
-  one short command per step, `snapshot` returning accessibility-tree refs, and
-  a background daemon holding the page between calls. It drives the baked
-  Debian Chromium through `AGENT_BROWSER_EXECUTABLE_PATH`; no Chrome for
-  Testing download is needed. Its guide ships inside the CLI:
+- **agent-browser** (pinned in `toolchain.env`) is the agent-native browser CLI.
+  It runs one short command per step, and `snapshot` returns
+  accessibility-tree refs. A background daemon holds the page between calls.
+  It drives the baked Debian Chromium through `AGENT_BROWSER_EXECUTABLE_PATH`.
+  No Chrome for Testing download is needed. Its guide ships inside the CLI:
   `agent-browser skills get core`.
 - **Maestro** (pinned in `toolchain.env`) is the mobile and web UI testing CLI,
   installed under `/opt/maestro` with a headless Java 17 runtime. Flows are
-  YAML; `maestro check-syntax` validates them offline and
+  YAML. `maestro check-syntax` validates them offline, and
   `maestro test --headless` runs web flows against the baked Chromium.
 - **No emulator is baked.** A Linux container has no iOS simulator, and an
   Android emulator needs the Android SDK, KVM and gigabytes of images. Mobile
   flows need an Android device or emulator reachable from the container, or
-  Maestro Cloud (`MAESTRO_CLOUD_API_KEY`; not injected by default). A missing
-  device is not an image gap.
+  Maestro Cloud. Maestro Cloud uses `MAESTRO_CLOUD_API_KEY`, which is not
+  injected by default. A missing device is not an image gap.
 - **Container flags.** `/etc/chromium.d/dev-server` adds the
   container-required `--no-sandbox --disable-dev-shm-usage` to Debian
   Chromium, so Maestro's web driver and any other driver get the same posture
   Playwright already uses.
-- **Agent docs.** The `dev-server-browsers` skill covers agent-browser; the
+- **Agent docs.** The `dev-server-browsers` skill covers agent-browser. The
   `dev-server-maestro` skill covers flows, devices and MCP. Both are linked
   into the home at boot and registered as OpenCode commands.
 - **Cost.** Roughly 680 MB: 116 MB for agent-browser, 379 MB for Maestro and
@@ -55,12 +55,12 @@ The image ships a working browser stack (ADR-0003): a fresh instance drives a br
 
 ## Local Postgres
 
-The image ships PostgreSQL (server, client and contrib); the cluster is
+The image ships PostgreSQL (server, client and contrib). The cluster is
 **Recoverable state** and lives in the volume at
 `/config/.dev-server/postgres`. The entrypoint initializes it on first boot
-and leaves it **stopped** until a project starts it, so projects and their
-tests run with no Docker, no compose file and no setup. Start it when a
-project needs it:
+and leaves it **stopped** until a project starts it. Projects and their tests
+run with no Docker, no compose file and no setup. Start it when a project
+needs it:
 
 ```bash
 PGDATA=/config/.dev-server/postgres
@@ -83,8 +83,8 @@ PGDATA=/config/.dev-server/postgres
 - **`postgresql-contrib` is installed**, so migrations that create
   `uuid-ossp`, `pgcrypto` and the other contributed extensions succeed.
 - **`doctor` distinguishes the states**: the client binaries and the
-  initialized cluster are hard checks; stopped reachability is a `WARN` (the
-  expected state); the standard login and `uuid-ossp` become hard checks only
+  initialized cluster are hard checks. Stopped reachability is a `WARN` (the
+  expected state). The standard login and `uuid-ossp` become hard checks only
   while the server runs.
 - **Major upgrades.** The cluster belongs to the PostgreSQL major that
   initialized it. A Debian base bump that changes the major cannot read the
@@ -92,13 +92,15 @@ PGDATA=/config/.dev-server/postgres
   and restore. The entrypoint refuses to prepare a mismatched cluster and
   says so.
 
-The server listens on `localhost` only; the container is the security
+The server listens on `localhost` only. The container is the security
 boundary, and local `trust` authentication is the zero-touch posture.
 Projects create their own roles and databases when their migrations run.
 
 ## Agent skills
 
-Skill packs in [Agent Skills](https://agentskills.io) format are installed into the image with the official [skills.sh](https://skills.sh) installer (`npx skills add <repo>`, the process both repos document): `mattpocock/skills`, this project's skillbook, its referenced auth skills, and `caldoai/skills` (`untangle-codebase` only). The CLI version is pinned in `toolchain.env`; skill content is the repos' published state at build time. The entrypoint links them into the user's home at startup (`~/.claude/skills`, `~/.agents/skills`), so agents find them offline; an image-owned link is refreshed on every boot and an identical legacy copy is adopted as a link, while a copy that differs or one the boot cannot compare stays user state ([ADR-0010](adr/0010-skills-as-opencode-commands.md)). Each eligible baked skill is also registered as an OpenCode command (`/<name>`): eligible means a non-empty description and a command-shaped id (`^[a-z0-9][a-z0-9._-]*$`, matched case-insensitively), and an ineligible skill is skipped with a warning in the build log instead of vanishing silently. That registration is what makes skills such as `/grill-with-spec` discoverable, because Kepler's skill suggestions read the agent's command list.
+Skill packs in [Agent Skills](https://agentskills.io) format are installed into the image with the official [skills.sh](https://skills.sh) CLI. That CLI runs `npx skills add <repo>`, the process both repos document. The packs are `mattpocock/skills`, this project's skillbook, its referenced auth skills, and `caldoai/skills` (`untangle-codebase` only). The CLI version is pinned in `toolchain.env`. Skill content is the repos' published state at build time.
+
+The entrypoint links the packs into the user's home at startup (`~/.claude/skills`, `~/.agents/skills`), so agents find them offline. An image-owned link is refreshed on every boot, and an identical legacy copy is adopted as a link. A copy that differs, or one that the boot cannot compare, stays user state ([ADR-0010](adr/0010-skills-as-opencode-commands.md)). Each eligible baked skill is also registered as an OpenCode command (`/<name>`). Eligible means a non-empty description and a command-shaped id (`^[a-z0-9][a-z0-9._-]*$`, matched case-insensitively). An ineligible skill is skipped with a warning in the build log instead of vanishing silently. That registration is what makes skills such as `/grill-with-spec` discoverable, because Kepler's skill suggestions read the agent's command list.
 
 ## Agent permissions
 
@@ -108,11 +110,16 @@ Claude Code, opencode, GitHub Copilot CLI, pi and Grok Build start with every pe
 
 Agent servers self-install into the user's home on first client use. The image only ships the base toolchain.
 
-The image publishes a short, always-loaded `AGENTS.md` at the volume root (`/config/AGENTS.md`): disposable container and volume as the truth, no Docker daemon, Linear through the GitKraken MCP server, Local Postgres stopped-by-default with the `pg_ctl` commands, eligible baked skills as `/` commands, and `doctor`, `preview` and image gaps as the verification path. A boot creates or refreshes the image link; a user file at that path is never touched. The detailed playbook remains the baked `dev-server-environment` skill (linked into `~/.claude/skills` and `~/.agents/skills` like the shared packs, refreshed at boot; a differing copy stays user state).
+The image publishes a short, always-loaded `AGENTS.md` at the volume root (`/config/AGENTS.md`). It covers the disposable container and the volume as the truth, and it says there is no Docker daemon. It describes Linear through the GitKraken MCP server, Local Postgres stopped-by-default with the `pg_ctl` commands, and eligible baked skills as `/` commands. It also lists `doctor`, `preview` and image gaps as the verification path. A boot creates or refreshes the image link. A user file at that path is never touched. The detailed playbook remains the baked `dev-server-environment` skill. It is linked into `~/.claude/skills` and `~/.agents/skills` like the shared packs. It is refreshed at boot, and a differing copy stays user state.
 
 ## Doctor
 
-`doctor` reports the runtime state from inside the container (agent install targets, kepler-server install, install/update/run/read permissions, npm prefix, managed keys, browser stack, UI tooling, local Postgres, environment `AGENTS.md` delivery, skill commands, injected keys, git tuning, hc on PATH, settings database, inherited-fd refresh lock), the same payload `verify.sh` pipes over SSH. Installed versions print as `INFO` lines: reported, never gated. `--quick` for a fast verdict, `--whoami` for one identity line, `--report-gap` to record an image gap, `--section <name>` to run one named section against a fixture home (the test seam); optional and environmental conditions warn without failing the contract.
+`doctor` reports the runtime state from inside the container, the same payload `verify.sh` pipes over SSH. It checks:
+
+- agent install targets and kepler-server install
+- install/update/run/read permissions, npm prefix, managed keys, browser stack, UI tooling, local Postgres, environment `AGENTS.md` delivery, skill commands, injected keys, git tuning, hc on PATH, settings database, inherited-fd refresh lock
+
+Installed versions print as `INFO` lines: reported, never gated. Use `--quick` for a fast verdict. Use `--whoami` for one identity line, and `--report-gap` to record an image gap. Use `--section <name>` to run one named section against a fixture home (the test seam). Optional and environmental conditions warn without failing the contract.
 
 ## Preview
 

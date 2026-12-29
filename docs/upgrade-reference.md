@@ -19,23 +19,23 @@ Rule: **the container is disposable, the volume is the truth.** `docker rm -f` p
 
 Usage: `upgrade-instance.sh [--dry-run] [--approved-plan <file>] <env-file> <container> <linux-user>`. `--dry-run` and `--approved-plan <file>` (also `--approved-plan=<file>`) are accepted in any position. Any other flag exits 2.
 
-`--approved-plan` needs a non-empty file and cannot be used with `--dry-run` or `SNAPSHOT_ONLY=1`. A plan file that is missing, unreadable, empty, malformed, has another format version or names another container is refused with exit 2 before the wait, snapshot or build.
+`--approved-plan` needs a non-empty file and cannot be used with `--dry-run` or `SNAPSHOT_ONLY=1`. An approved plan that is missing, unreadable, empty or malformed, has another format version or names another container is refused with exit 2. The script exits before the wait, snapshot or build.
 
 | Code | Meaning |
 |---|---|
 | 2 | Unknown flag or argument error. Missing or empty `--approved-plan` value. `--approved-plan` with `--dry-run` or `SNAPSHOT_ONLY=1`. Refused approved plan (missing, unreadable, empty, malformed, wrong format version or other container), before the wait, snapshot or build |
 | 10 | Real upgrade wait abort: hc agents, chain stages or Kepler sessions still busy after the bounded wait. Or the pre-recreate or approved-plan second busy check found them busy (`busy, nothing changed`). A dry run or `SNAPSHOT_ONLY=1` never waits and never exits 10 |
-| 11 | Snapshot step failed (unreadable sessions body, snapshot build crash, empty or invalid `agents.json`, unrevivable report error), a second snapshot or plan failed, or copying `/tmp` files after the approved plan's build failed (including a handoff gone by then). In a dry run, the container cannot be inspected or the plan cannot be built (no `plan:` line). Stops before the container is touched |
-| 12 | Plan ready, instance busy now: hc agents, chain stages or Kepler sessions busy, or unreadable state (hc core down, failed `hc ls` or `hc get`, failed `docker top`, a running kepler-server that does not answer with a list). The plan line is printed and lists `busy` and `unknown` |
-| 13 | Approved-plan mismatch: a new or moved `cannot come back` item, an item without a stable id, an `unknown` part or a new `/tmp/handoff-*` path stops the upgrade with the container untouched (no runtime limits). Each stop and its reason are printed, and the fresh `plan:` line is last. This is exit 13 |
-| 20 | `deploy.sh` failed with any exit other than 10, 51, 52, 53 or 54, or the final previous-image promotion or hold drop failed after a successful upgrade (logged as `previous image: ...`). Runtime limits are still re-applied when the container exists |
-| 30 | Unrevivable items and no ack: print jobs, chain stages, missing cwd, `/tmp` handoffs, bare agents, uncertain prompts, or `--continue` rows beside another row of the same agent in the same cwd. Requires `DEVSERVER_ACK_UNREVIVABLE=<container-name>`. Cannot happen with `--approved-plan`, where the approved plan is the ack for its listed items and an unapproved item is a 13 mismatch |
-| 40 | N/N mismatch or missing kepler-server `revived N/M` verdict after revive. With an approved plan only approved losses are excluded, printed on `approved losses: ...`. A final `comes back` item that is missing still exits 40, and unreadable plan files exit 40 with no approved losses |
+| 11 | Snapshot step failed (unreadable sessions body, snapshot build crash, empty or invalid `agents.json`, unrevivable report error), or a second snapshot or plan failed. Or copying the `/tmp` files failed after the approved plan's build (including a handoff gone by then). In a dry run, the container cannot be inspected or the plan cannot be built (no `plan:` line). Stops before the container is touched |
+| 12 | Plan ready, instance busy now: hc agents, chain stages or Kepler sessions busy, or unreadable state. Unreadable state includes an hc core that is down, failed `hc ls` or `hc get`, and failed `docker top`. Unreadable state also includes a running kepler-server that does not answer with a list. The plan line is printed and lists `busy` and `unknown` |
+| 13 | Approved-plan mismatch: a new or moved `cannot come back` item, an item without a stable id, an `unknown` part or a new `/tmp/handoff-*` path. The upgrade stops with the container untouched (no runtime limits). Each stop and its reason are printed, and the fresh `plan:` line is last. This is exit 13 |
+| 20 | `deploy.sh` failed with any exit other than 10, 51, 52, 53 or 54. Or the final previous-image promotion or hold drop failed after a successful upgrade (logged as `previous image: ...`). Runtime limits are still re-applied when the container exists |
+| 30 | Unrevivable items and no ack: print jobs, chain stages, missing cwd, `/tmp` handoffs, bare agents and uncertain prompts. The list also includes `--continue` rows beside another row of the same agent in the same cwd. Requires `DEVSERVER_ACK_UNREVIVABLE=<container-name>`. Cannot happen with `--approved-plan`, where the approved plan is the ack for its listed items and an unapproved item is a 13 mismatch |
+| 40 | N/N mismatch or missing kepler-server `revived N/M` verdict after revive. With an approved plan only approved losses are excluded, printed on `approved losses: ...`. A final `comes back` item that is missing still exits 40. An unreadable approved or final plan exits 40 with no approved losses |
 | 41 | Herdr layout check failed on the upgraded instance |
 
 A dry run prints the plan before any of 12, 41, 30 or 0. The result order is 11, 12, 41, 30, 0.
 
-`deploy.sh` snapshot gate uses 50 (refuse recreate, including when the hc listing, `hc get` or `docker top` fails or does not parse), 51 (post-recreate N/N mismatch), 52 (approved-plan comparison mismatch), 53 (second snapshot or plan failed) and 54 (failed `/tmp` copy). `upgrade-instance.sh` maps 52 to 13 and 53 or 54 to 11, without runtime limits or a recreate.
+`deploy.sh` snapshot gate uses 50 (refuse recreate, including when the hc listing, `hc get` or `docker top` fails or does not parse). It also uses 51 (post-recreate N/N mismatch), 52 (approved-plan comparison mismatch), 53 (second snapshot or plan failed) and 54 (failed `/tmp` copy). `upgrade-instance.sh` maps 52 to 13 and 53 or 54 to 11, without runtime limits or a recreate.
 
 A `deploy.sh` exit of 51 is not a failed deploy. The container was recreated, and `upgrade-instance.sh` runs its own revive and exits with its own verdict: 0 on N/N, otherwise 40 or 41.
 
@@ -43,23 +43,23 @@ A `deploy.sh` exit of 51 is not a failed deploy. The container was recreated, an
 
 The plan is a compact JSON line printed last with the prefix `plan: `. It has a format version, the container, `stops`, `comes_back`, `cannot_come_back` (each item with its reasons and whether it is `approvable`), `unknown`, `busy` and `busy_reasons`. The line carries no time, process ids, backup paths, prompts, environment values or tokens.
 
-Each item has a kind and a stable id. Stable ids are the resume or session id, or the Kepler session id, else the hc address plus the terminal's `created_ms`, else a handoff file's exact path. An item has no stable id (`approvable: false`) for an agent process outside hc and Kepler without a session id, a stage outside hc, or a terminal without `created_ms`. A `/tmp` path in a terminal's argv is a reason on that terminal's item. An in-hc chain stage and its descendants are one item with the terminal's id.
+Each item has a kind and a stable id. Stable ids are the resume or session id, or the Kepler session id. Otherwise, they are the hc address plus the terminal's `created_ms`, or a handoff file's exact path. An item has no stable id (`approvable: false`) for an agent process outside hc and Kepler without a session id. A stage outside hc or a terminal without `created_ms` also has no stable id. A `/tmp` path in a terminal's argv is a reason on that terminal's item. An in-hc chain stage and its descendants are one item with the terminal's id.
 
 Kepler items carry `name: null` in the plan line because a Kepler label can be a copy of a message. `live-sessions.csv` keeps the label.
 
-While hc or kepler-server is unreadable, an agent process or chain stage from `docker top` that cannot be tied to a session that was read is listed under `unknown` with the cause, not under `comes_back` or `cannot_come_back`.
+While hc or kepler-server is unreadable, an agent process or chain stage from `docker top` may not match a session that was read. The plan lists that process under `unknown` with the cause. It does not list it under `comes_back` or `cannot_come_back`.
 
 A snapshot with anything under `unknown` leaves neither `agents.json` nor `live-sessions.csv` under its trusted name, so the deploy guard refuses it.
 
-A preview is `--dry-run` or `SNAPSHOT_ONLY=1`. Both run the busy check once, ignore `WAIT_MAX`, never wait and never recreate. They build the plan from the readable snapshot parts and print the snapshot, the unrevivable report, the Herdr post-check and the `plan:` line last. `--dry-run` writes nothing in the container, the volume or images, never calls the deploy step, does not back up `app.db`, and leaves nothing on the host: its working files live in a private temporary directory removed on every exit. `SNAPSHOT_ONLY=1` prints the same plan and keeps its backup directory, because the snapshot is its purpose.
+A preview is `--dry-run` or `SNAPSHOT_ONLY=1`. Both run the busy check once, ignore `WAIT_MAX`, never wait and never recreate. They build the plan from the readable snapshot parts and print the snapshot, the unrevivable report, the Herdr post-check and the `plan:` line last. `--dry-run` writes nothing in the container, the volume or images. It never calls the deploy step, does not back up `app.db`, and leaves nothing on the host. Its working files live in a private temporary directory removed on every exit. `SNAPSHOT_ONLY=1` prints the same plan and keeps its backup directory, because the snapshot is its purpose.
 
 A real upgrade keeps its wait and its exit 10. After the wait it takes the snapshot and prints the `plan:` line before the unrevivable gate and the deploy. A wait abort prints no `plan:` line.
 
 ## Approved plan
 
-`--approved-plan <file>` takes the JSON of a `plan:` line without the prefix. The file is read once before the wait. It is refused with exit 2 before the wait, snapshot or build when it is missing, unreadable, empty, malformed, of another format version, or names another container, and when it is given with `--dry-run` or `SNAPSHOT_ONLY=1`. Nothing falls back to "no plan given".
+`--approved-plan <file>` takes the JSON of a `plan:` line without the prefix. The file is read once before the wait. The script refuses the approved plan with exit 2 before the wait, snapshot or build in these cases. The approved plan is missing, unreadable, empty or malformed, has another format version or names another container. The script also refuses it when it is given with `--dry-run` or `SNAPSHOT_ONLY=1`. Nothing falls back to "no plan given".
 
-Each fresh plan is compared one to one by kind and stable id, never by name or folder. The upgrade stops with exit 13 when a `cannot come back` item is not under `cannot come back` in the approved plan (including one moved from `comes back` or `unknown`), when the fresh plan has anything under `unknown`, when an item has no stable id (`approvable: false`), or when a `/tmp/handoff-*` path is new. The container is untouched, with no runtime limits, each stopping item and its reason are printed, and the fresh `plan:` line is last.
+Each fresh plan is compared one to one by kind and stable id, never by name or folder. The upgrade stops with exit 13 when a `cannot come back` item is not under `cannot come back` in the approved plan. This includes one moved from `comes back` or `unknown`. It also stops when the fresh plan has anything under `unknown`, or when an item has no stable id (`approvable: false`). It stops when a `/tmp/handoff-*` path is new. The container is untouched, with no runtime limits. Each stopping item and its reason are printed, and the fresh `plan:` line is last.
 
 A session that ended and a new session that comes back continue. An approved handoff path matches on kind plus exact path, and its content may change because the upgrade copies the current file. The approved plan's `busy` flag and the dev-server version are not part of the check.
 
@@ -77,9 +77,9 @@ Order with an approved plan:
 
 The new snapshot replaces the first one for the guard, recreate, revive, N/N, layout and Kepler reconnect. The last `plan:` line in the output is the one in effect.
 
-With the flag, final N/N and Kepler `revived N/M` exclude only items under `cannot come back` in both the approved plan and the final snapshot, matched by kind and stable id. The remaining expected items match live terminals first, so an approved item never takes another one's terminal. Anything under `comes back` in the final snapshot that is missing exits 40, even if the approved plan had it as a loss.
+With the flag, final N/N and Kepler `revived N/M` exclude only items under `cannot come back` in the approved plan and the final snapshot. The match uses kind and stable id. The remaining expected items match live terminals first, so an approved item never takes another one's terminal. Anything under `comes back` in the final snapshot that is missing exits 40, even if the approved plan had it as a loss.
 
-The excluded items print on their own `approved losses: ...` line with kind, id, agent, name and folder, and no prompts. The line prints with 0 and with 40, and is left out when there are none. A copied handoff file is not a loss. Without the flag, the ack and the count stay as before. If the plan files cannot be read, the result is 40 with no approved losses.
+The excluded items print on their own `approved losses: ...` line with kind, id, agent, name and folder, and no prompts. The line prints with 0 and with 40, and is left out when there are none. A copied handoff file is not a loss. Without the flag, the ack and the count stay as before. If the approved plan or the final plan cannot be read, the result is 40 with no approved losses.
 
 ## Snapshots and what is restored
 
@@ -87,13 +87,13 @@ An owner-ordered upgrade snapshots hc terminals, Kepler sessions and bare agent 
 
 The snapshot records hc terminals, bare agent processes, chain-stage shell processes and Kepler sessions with a process. `agents.json` is the machine-readable snapshot. `live-sessions.csv` lists the Kepler sessions to reconnect and keeps their labels. `app.db` is a copy of `/config/.kepler-server/data/app.db` when that file exists. `inspect.json` is the `docker inspect` of the container.
 
-The snapshot does not roll back the volume. `revive-sessions.sh` restores the snapshot's hc terminals from `agents.json` with the upgrade revive rules and reconnects the Kepler sessions from `live-sessions.csv`. It also starts kepler-server when needed and reports the model diff between the backup `app.db` and the live database when both files exist and `sqlite3` is available.
+The snapshot does not roll back the volume. `revive-sessions.sh` restores the snapshot's hc terminals from `agents.json` with the upgrade revive rules and reconnects the Kepler sessions from `live-sessions.csv`. It also starts kepler-server when needed. It reports the model diff between the backup `app.db` and the live database when both files exist and `sqlite3` is available.
 
-`upgrade-instance.sh` revives every revivable terminal with `hc run`, labels included. A live chain stage is never revived: the revive does not select it or launch it, its layout pane is removed, and both N/N checks leave it out. An unrevivable item needs `DEVSERVER_ACK_UNREVIVABLE=<container-name>` or an approved plan.
+`upgrade-instance.sh` revives every revivable terminal with `hc run`, labels included. A live chain stage is never revived. The revive does not select it or launch it. Its layout pane is removed, and both N/N checks leave it out. An unrevivable item needs `DEVSERVER_ACK_UNREVIVABLE=<container-name>` or an approved plan.
 
-For a plain `deploy.sh` update, the snapshot gate requires a fresh full upgrade snapshot outside the volume when labeled hc terminals or live agent processes are running. The snapshot has `agents.json` and `live-sessions.csv`, the container field in `agents.json` matches the container, and the snapshot is newer than the container's `StartedAt`. It must also be within `DEVSERVER_DEPLOY_SNAPSHOT_MAX_AGE_SEC` (default 900 seconds). `upgrade-instance.sh` passes its backup path as `DEVSERVER_DEPLOY_SNAPSHOT`. A manual deploy can pass the same variable or use `--snapshot` to take one in place. After recreate, `deploy.sh` verifies N/N and exits 51 on a mismatch.
+For a plain `deploy.sh` update, the snapshot gate requires a fresh full upgrade snapshot outside the volume. The gate needs one when labeled hc terminals or live agent processes are running. The snapshot has `agents.json` and `live-sessions.csv`, the container field in `agents.json` matches the container, and the snapshot is newer than the container's `StartedAt`. It must also be within `DEVSERVER_DEPLOY_SNAPSHOT_MAX_AGE_SEC` (default 900 seconds). `upgrade-instance.sh` passes its backup path as `DEVSERVER_DEPLOY_SNAPSHOT`. A manual deploy can pass the same variable or use `--snapshot` to take one in place. After recreate, `deploy.sh` verifies N/N and exits 51 on a mismatch.
 
-`revive-sessions.sh <container> <linux-user> <live-sessions.csv> [backup-dir]` restores hc terminals and reconnects Kepler sessions. It waits for the hc core, then waits the same snapshot window as the deploy guard (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s) before reading live terminals. A resume-id row (wrapper or direct) keeps its id. An idle agent row launches without its prompt, and a row without an id gets `--continue`. The snapshot labels and layout document are rewritten to the new addresses. Unrevivable rows are not launched and are reported in `MISSING:` lines. The revive exits non-zero when an expected hc terminal is missing. With a backup directory that has no `agents.json`, it still reconnects the Kepler sessions, reports on stderr that hc terminals are not restored, and exits non-zero. Do not rely on the boot-time resume watcher for these terminals. The documented revive does not need it.
+`revive-sessions.sh <container> <linux-user> <live-sessions.csv> [backup-dir]` restores hc terminals and reconnects Kepler sessions. It waits for the hc core, then waits the same snapshot window as the deploy guard (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s) before reading live terminals. A resume-id row (wrapper or direct) keeps its id. An idle agent row launches without its prompt, and a row without an id gets `--continue`. The snapshot labels and layout document are rewritten to the new addresses. Unrevivable rows are not launched and are reported in `MISSING:` lines. The revive exits non-zero when an expected hc terminal is missing. With a backup directory that has no `agents.json`, the revive still reconnects the Kepler sessions and reports on stderr that hc terminals are not restored. It exits non-zero. Do not rely on the boot-time resume watcher for these terminals. The documented revive does not need it.
 
 ## Layout rules
 
@@ -101,7 +101,7 @@ Herdr worktrees must receive `herdr.space` and `herdr.tab` at
 `hc run` time so they nest under repo spaces in the app. `upgrade-instance.sh`
 passes its backup directory to `deploy.sh` as `DEVSERVER_DEPLOY_SNAPSHOT`.
 
-The Herdr app keeps its layout (spaces, tabs, panes and their names) in the hc core, not on the Mac. The layout is the core document `herdr-app`, and each pane in it names its terminal by address. A revive relaunches every revivable terminal and never a live chain stage, so each relaunched terminal gets a new address and hc gives freed addresses to other terminals. The revive rewrites the document so each pane follows its terminal. A pane whose terminal was not revived, including a chain stage, is removed.
+The Herdr app keeps its layout (spaces, tabs, panes and their names) in the hc core, not on the Mac. The layout is the core document `herdr-app`, and each pane in it names its terminal by address. A revive relaunches every revivable terminal and never a live chain stage. Each relaunched terminal gets a new address, and hc gives freed addresses to other terminals. The revive rewrites the document so each pane follows its terminal. A pane whose terminal was not revived, including a chain stage, is removed.
 
 ### Saving the layout document
 
@@ -111,21 +111,21 @@ The snapshot saves the document as `herdr-layout.json` in the backup directory. 
 
 After the revive, `upgrade-instance.sh` rewrites the document from that saved copy. Each pane moves to its terminal's live address. A pane whose terminal did not come back is removed, then a tab left empty, then a space left with no tab. Ids, names, folders and sizes stay as they were. If the core already holds that result right before the write, nothing is written. The comparison is with the core, not the saved copy, because the boot-time watcher may have rewritten the document since the snapshot. After a write, the run logs `herdr layout rewritten to live addresses (version <n>)`.
 
-A write that hits a version conflict re-reads the document, compares again and retries once. If the retry fails, the write fails for another reason, or the read before the write fails, the run prints `revive error: herdr layout not rewritten: <cause>`.
+A write that hits a version conflict re-reads the document, compares again and retries once. The retry can fail, the write can fail for another reason, or the read before the write can fail. In each case, the run prints `revive error: herdr layout not rewritten: <cause>`.
 
-Unless the read or write failed, every pane of the resulting document, written or already in the core, must sit on a live terminal whose `herdr.space` is the pane's space. Each pane that does not prints `revive error: herdr layout pane <pane> at <address>: space <id>, terminal herdr.space <id>`. These lines do not change the N/N verdict or the exit code.
+Unless the read or write failed, every pane of the resulting document must sit on a live terminal whose `herdr.space` is the pane's space. This applies whether the document was written or already in the core. Each pane that does not prints `revive error: herdr layout pane <pane> at <address>: space <id>, terminal herdr.space <id>`. These lines do not change the N/N verdict or the exit code.
 
 ### Labels
 
-A terminal that had no `herdr.tab` label in the snapshot gets the id of the document tab that held its pane. This also applies to a terminal that the boot-time watcher relaunched before the revive: the upgrade sets the labels with `hc label`, over the ids the watcher gave it. The document never overwrites a label the snapshot had.
+A terminal that had no `herdr.tab` label in the snapshot gets the id of the document tab that held its pane. This also applies to a terminal that the boot-time watcher relaunched before the revive. The upgrade sets the labels with `hc label`, over the ids the watcher gave it. The document never overwrites a label the snapshot had.
 
 A terminal that had no `herdr.space` label in the snapshot takes its folder's space, so the upgrade does not split a folder across two spaces. That is the space the snapshot had for a terminal in the folder. Else it is the space of a document tab that held one of the folder's panes. Else it is the space a live terminal there already has. If the snapshot already had the folder in two spaces, the terminal takes its pane's space when it is one of them.
 
-A terminal takes no tab from the document if the snapshot had its `herdr.tab`, if its `herdr.space` differs from the space of that document tab, or if the document has no pane for it. When the upgrade launches a terminal that still has no `herdr.tab`, it creates an id in the app's form: `tb` followed by 32 hex digits. New space ids are `sp` followed by 32 hex digits.
+A terminal takes no tab from the document in three cases. The snapshot had its `herdr.tab`, its `herdr.space` differs from the space of that document tab, or the document has no pane for the terminal. When the upgrade launches a terminal that still has no `herdr.tab`, it creates an id in the app's form: `tb` followed by 32 hex digits. New space ids are `sp` followed by 32 hex digits.
 
 ### Boot-time watcher
 
-The boot-time watcher ([ADR-0019](adr/0019-image-resume-record-for-hc.md)) remaps and removes panes the same way when it relaunches terminals after a container restart. It does not give a terminal a tab id from the document. Only an upgrade does that. It reads the document before it relaunches anything and rewrites it afterwards, unless no pane changes. A row it could not relaunch on that tick (still starting, or hc gave no address) keeps its pane on its old address, unless that address now shows another terminal. In that case the pane goes. It logs the rewrite, or why it failed, with the `hc-resume-watcher:` prefix.
+The boot-time watcher ([ADR-0019](adr/0019-image-resume-record-for-hc.md)) remaps and removes panes the same way when it relaunches terminals after a container restart. It does not give a terminal a tab id from the document. Only an upgrade does that. It reads the document before it relaunches anything and rewrites it afterwards, unless no pane changes. A row the watcher could not relaunch on that tick (still starting, or hc gave no address) keeps its pane on its old address. The exception is when that address now shows another terminal. In that case the pane goes. It logs the rewrite, or why it failed, with the `hc-resume-watcher:` prefix.
 
 ## Image tags
 
@@ -136,8 +136,8 @@ The boot-time watcher ([ADR-0019](adr/0019-image-resume-record-for-hc.md)) remap
 - After the last pre-recreate check and right before `docker rm`, `deploy.sh` sets `<image>-prev` to the held image and verifies it. If it cannot set or verify that tag, it stops with the reason before touching the container.
 - Setting `<image>-prev` removes an older generation only when no tag points to its id, never another instance's tag.
 - A failed build or a refused recreate (including a busy second look) leaves `<image>-prev` and the container unchanged.
-- An upgrade that fails after the recreate has `<image>-prev` naming the image that was running before the attempt, or the last good one after an earlier failed attempt.
-- A successful deploy (`deploy.sh` exit 0 run on its own, or `upgrade-instance.sh` exit 0) drops the hold tag, so at most two generations of this image stay tagged.
+- An upgrade that fails after the recreate leaves `<image>-prev` naming the image that was running before the attempt. After an earlier failed attempt, `<image>-prev` names the last good image.
+- A successful deploy (`deploy.sh` exit 0 run on its own, or `upgrade-instance.sh` exit 0) drops the hold tag. At most two generations of this image then stay tagged.
 - If a successful upgrade cannot drop the hold tag, it fails with a reason (exit 20 from `upgrade-instance.sh`).
 - A first install has no `<image>-prev`.
 

@@ -51,7 +51,7 @@ You need:
 
 5. Keep `.env*` and `secrets/` out of git. `.gitignore` excludes both, so no key is committed.
 
-Keys travel inline to the container as a base64 environment variable and persist in `/config/.ssh/authorized_keys` in the volume. The entrypoint writes `authorized_keys` only when the file does not exist, so later changes to the environment variable do not overwrite keys in the volume (see [PITFALLS](PITFALLS.md) #11).
+Keys travel inline to the container as a base64 environment variable and persist in `/config/.ssh/authorized_keys` in the volume. The entrypoint writes `authorized_keys` only when the file does not exist. Later changes to the environment variable do not overwrite keys in the volume (see [PITFALLS](PITFALLS.md) #11).
 
 The Settings API token and provider keys live in root-only files in the volume, and a volume backup contains provider keys. See [Authentication and network](api.md#authentication-and-network) and [Storage and corrupt database](api.md#storage-and-corrupt-database).
 
@@ -138,9 +138,9 @@ The API uses plain HTTP. Use a proxy with HTTPS outside a trusted network, and d
 
 ## Toolchain versions
 
-The image bakes the toolchain: `node` and `npm`, `bun`, `opencode`, `claude-code`, `copilot`, `pi`, `gh`, `git`, `python3` with `pip` and `venv`, `rg` and `fd`, `java` (JRE 17), `agent-browser`, `maestro`, `vercel`, `wrangler`, `pnpm` (corepack), and `build-essential` (`gcc`, `g++`, `make`). Downloads that publish checksums (`node`, `gh`) are verified with SHA-256 at build time by the shared `verify-sha256` helper. Each versioned tool resolves latest-in-major at build start and the build asserts its frozen version. A build cannot silently ship a drifting toolchain, and a routine rebuild never smuggles a new major.
+The image bakes the base tools: `node`, `npm`, `bun`, `opencode`, `claude-code`, `copilot`, `pi`, `gh`, `git`, `python3` with `pip` and `venv`, and `rg` and `fd`. It also includes `java` (JRE 17), `agent-browser`, `maestro`, `vercel`, `wrangler`, `pnpm` (corepack), and `build-essential` (`gcc`, `g++`, `make`). Downloads that publish checksums (`node`, `gh`) are verified with SHA-256 at build time by the shared `verify-sha256` helper. Each versioned tool resolves latest-in-major at build start and the build asserts its frozen version. A build cannot silently ship a drifting toolchain, and a routine rebuild never smuggles a new major.
 
-Toolchain versions live in `toolchain.env` at the repo root as `^major` ranges. It is the single source of truth, read by the Dockerfile at build time and by `scripts/deploy.sh` and `make build`. Each build resolves the ranges to the latest exact versions first with `scripts/resolve-toolchain.sh` and freezes them into `/etc/dev-server-toolchain`. To move a major, edit its range in `toolchain.env` and rebuild. To float every tool to the current latest-in-major, change nothing and rebuild. To pin one version for a single build without editing the file, set the exact version in the environment:
+Toolchain versions live in `toolchain.env` at the repo root as `^major` ranges. It is the single source of truth. The Dockerfile reads it at build time, and so do `scripts/deploy.sh` and `make build`. Each build resolves the ranges to the latest exact versions with `scripts/resolve-toolchain.sh`. It then freezes them into `/etc/dev-server-toolchain`. To move a major, edit its range in `toolchain.env` and rebuild. To float every tool to the current latest-in-major, change nothing and rebuild. To pin one version for a single build without editing the file, set the exact version in the environment:
 
 ```bash
 OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
@@ -155,8 +155,8 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 2. Use one of these forms:
 
 	```bash
-	# Clones home dirs and CLI credentials from a source into the new volume.
-	# Run it from one of the two machines; pass '-' for the machine you are on.
+	# Seeds home directories and CLI credentials from a source into the new volume.
+	# Run it from one of the two machines. Pass '-' for the one you are on.
 	./scripts/seed.sh <src user@host> - <dest-volume> --dirs dev,workspace --uid 1000 --gid 1000
 	./scripts/seed.sh - <dest user@host> <dest-volume> --dirs dev --uid 1000 --gid 1000
 	```
@@ -167,7 +167,7 @@ OPENCODE_VERSION=2.0.26 ./scripts/deploy.sh .env.my-server user@host
 
 ## Path mirror
 
-Recovered state that references its origin host's absolute paths keeps resolving after the machine under it changes. Examples are migrated worktrees and a Kepler database. `dev-server-mirror` maps the old home onto `/config` (see [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)).
+Recovered state that references its origin host's absolute paths keeps resolving after the machine under it changes. Examples are seeded worktrees and a Kepler database. `dev-server-mirror` maps the old home onto `/config` (see [ADR-0006](adr/0006-update-continuity-detect-and-mirror.md)).
 
 - Before deploying, set `DEVSERVER_PATH_MIRROR=1` and `DEVSERVER_PATH_MIRROR_TARGET=<user>` in the settings file. The deploy env wins over a recorded mirror.
 - To repair a missed mirror from any session, run:
