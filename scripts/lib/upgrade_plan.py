@@ -634,11 +634,19 @@ def main(argv: list[str]) -> int:
         print(json.dumps(approved_loss_items(approved, final_plan), sort_keys=True,
                          separators=(",", ":"), ensure_ascii=True))
         return 0
+    if argv and argv[0] == "check-plan":
+        if len(argv) != 2:
+            sys.exit("usage: upgrade_plan.py check-plan <plan-file>")
+        try:
+            _read_plan_file(argv[1])
+        except PlanError as e:
+            sys.exit(f"upgrade_plan.py check-plan: {e}")
+        return 0
     if len(argv) < 6 or argv[0] != "build":
         sys.exit(
             "usage: upgrade_plan.py build <container> <snapshot> <issues> <unknown-tsv> <busy-out> | "
             "validate <plan-file> <container> | compare <approved-plan> <current-plan> | "
-            "approved-losses <approved-plan> <final-plan>"
+            "approved-losses <approved-plan> <final-plan> | check-plan <plan-file>"
         )
     _, container, snap_path, issues_path, unknown_path, busy_out = argv[:6]
     try:
