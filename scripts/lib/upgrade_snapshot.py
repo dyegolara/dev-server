@@ -1,5 +1,28 @@
 #!/usr/bin/env python3
-"""Build agents.json from hc, kepler, and docker top inputs."""
+"""Build the upgrade snapshot and serve its view, validation and deploy commands.
+
+Snapshot build: `build` writes agents.json from hc live gets, Kepler sessions,
+`docker top` process ancestry and ownership, merging sources into the contract
+row schema and counting live agents and shells. Live-read helpers (`ls-addresses`,
+`gets-map`), process ancestry (`top-pids`) and the Herdr layout document
+(`layout-doc`) are shared from here.
+
+Views: `line` prints the snapshot summary, `txt` writes agents.txt, `kepler-csv`
+emits Kepler sessions that hc does not win, `snapshot-cwds` lists snapshot cwds,
+`argv-tmp` lists /tmp paths in argv, `snapshot-stamp` reads or defaults the
+snapshot stamp, and `cwd-main-map` maps cwd/main argument pairs.
+
+Validation and issues: `validate-hc-get`, `validate-kepler`,
+`validate-snapshot` and `validate-issues` check JSON payload shapes,
+`snapshot-matches-container` checks the snapshot belongs to the container,
+`cwd-ok-json` converts cwd availability lines, and `issues`/`copy-issue-rows`
+report unrevivable rows and emit rows to copy into the preupgrade handoff.
+
+Deploy report: `deploy-report` counts labeled hc terminals, live agents, bare
+agents, Kepler sessions and chain stages; `deploy-report-needs-guard` reports
+whether the deploy must refuse recreate without a fresh snapshot, and
+`deploy-report-block` prints its block text.
+"""
 from __future__ import annotations
 
 import json
@@ -910,6 +933,17 @@ def _read_json(command: str, source: str | None = None) -> Any:
         _fail(command, e)
 
 
+def _snapshot_rows(command: str, source: str | None = None) -> list[dict[str, Any]]:
+    """Validated agent rows from a snapshot document (stdin unless source is given)."""
+    snap = _read_json(command, source)
+    if not validate_snapshot_document(snap):
+        _fail(command, "snapshot is not an object with an agents list")
+    rows = snapshot_agents(snap)
+    if not all(isinstance(row, dict) for row in rows):
+        _fail(command, "snapshot agent row is not an object")
+    return rows
+
+
 def _json_object(command: str, value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         _fail(command, "expected a JSON object")
@@ -1013,17 +1047,13 @@ def main() -> None:
     elif cmd == "kepler-csv":
         path = _one_arg(cmd, "<snapshot-file>")
         try:
-            snap = _read_json(cmd, path)
-            if not validate_snapshot_document(snap):
-                raise ValueError("snapshot is not an object with an agents list")
+            agents = _snapshot_rows(cmd, path)
             raw = sys.stdin.read()
             sessions = [] if not raw.strip() else json.loads(raw)
             if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
                 raise ValueError("kepler sessions must be a JSON list of objects")
             excluded = set()
-            for a in snapshot_agents(snap):
-                if not isinstance(a, dict):
-                    raise ValueError("snapshot agent row is not an object")
+            for a in agents:
                 if row_is_hc(a) and a.get(ROW_KEPLER_ID):
                     excluded.add(str(a[ROW_KEPLER_ID]))
             rows = []
@@ -1062,13 +1092,8 @@ def main() -> None:
         if args not in ([], ["--unique"]):
             sys.exit("usage: upgrade_snapshot.py snapshot-cwds [--unique]")
         try:
-            snap = _read_json(cmd)
-            if not validate_snapshot_document(snap):
-                raise ValueError("snapshot is not an object with an agents list")
             cwds = []
-            for a in snapshot_agents(snap):
-                if not isinstance(a, dict):
-                    raise ValueError("snapshot agent row is not an object")
+            for a in _snapshot_rows(cmd):
                 cwd = a.get(ROW_CWD) or ""
                 if cwd:
                     cwds.append(cwd)
@@ -1120,8 +1145,9 @@ def main() -> None:
     elif cmd == "deploy-report-needs-guard":
         path = _one_arg(cmd, "<report-file>")
         try:
-            report = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            report = _read_json(cmd, path)
+        except SystemExit:
+            # A missing or malformed report is the silent unevaluable code (2).
             sys.exit(2)
         sys.exit(0 if deploy_report_needs_guard(_json_object(cmd, report)) else 1)
     elif cmd == "deploy-report-block":

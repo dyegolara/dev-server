@@ -17,6 +17,7 @@ from upgrade_contract import (  # noqa: E402
     NO_FALLBACK_EXIT,
     PHASE_ATTACH,
     PHASE_REPO_SPACE,
+    REPORT_TERMINALS,
     ROW_ADDRESS,
     ROW_ARGV,
     ROW_CWD,
@@ -329,13 +330,13 @@ def revive_match(live_gets: dict[str, dict], row: dict[str, Any]) -> str | None:
 
 
 def _report_term_to_get_body(term: dict[str, Any]) -> dict[str, Any]:
-    argv = list(term.get("argv") or [])
-    cwd = term.get("cwd") or ""
+    argv = list(term.get(ROW_ARGV) or [])
+    cwd = term.get(ROW_CWD) or ""
     base = basename_cmd(argv) if argv else ""
     return {
-        "address": term.get("address"),
+        "address": term.get(ROW_ADDRESS),
         "cwd": cwd,
-        "labels": term.get("labels") or {},
+        "labels": term.get(ROW_LABELS) or {},
         "foreground": {"argv": argv, "cwd": cwd, "name": base or "bash"},
     }
 
@@ -352,7 +353,7 @@ def _live_labels_required_in_snap(snap_labels: dict[str, Any], live_labels: dict
 
 
 def _snapshot_row_for_live_term(agents: list[dict[str, Any]], term: dict[str, Any]) -> dict[str, Any] | None:
-    addr = term.get("address")
+    addr = term.get(ROW_ADDRESS)
     if addr:
         for row in agents:
             if row.get(ROW_ADDRESS) == addr:
@@ -369,7 +370,7 @@ def _snapshot_row_for_live_term(agents: list[dict[str, Any]], term: dict[str, An
 def snapshot_covers_live_labels(snap: dict[str, Any], report: dict[str, Any]) -> bool:
     """A fresh full snapshot must carry every Herdr label the live terminals have."""
     agents = [a for a in snapshot_agents(snap) if row_is_hc(a)]
-    for term in report.get("terminals") or []:
+    for term in report.get(REPORT_TERMINALS) or []:
         live_lb = labels_from_terminal(term)
         if not any(live_lb.get(k) for k in MATCH_LABELS):
             continue
