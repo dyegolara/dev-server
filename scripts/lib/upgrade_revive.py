@@ -1482,47 +1482,69 @@ def cmd_run_error_text(args: list[str]) -> None:
     print(hc_run_error_text(os.environ.get("UPGRADE_HC_OUTPUT", ""), os.environ.get("UPGRADE_HC_RC", "?")))
 
 
-def cmd_assign_labels(args: list[str]) -> None:
+class _RevivedLabelRow(NamedTuple):
+    index: int
+    row: dict[str, Any]
+    cwd: str
+    pane: tuple[str, str]
+    snapshot_space: Any
+    live_space: str | None
+
+
+def assign_snapshot_labels(
+    snap: dict[str, Any],
+    live_gets: dict[str, dict],
+    layout: LayoutDoc | None = None,
+) -> dict[str, Any]:
+    """Give revived hc rows their live address, document tab and folder space;
+    mint Herdr labels for the rows the revive launches. Mutates and returns snap."""
     # Matching runs first, on the snapshot's own labels: a matched row gets the
     # live address that backs it.
-    snap = json.load(sys.stdin)
-    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
     agents = list(snapshot_agents(snap))
     revived = [a for a in agents if is_revived_by_hc(a)]
     found = match_snapshot_rows(live_gets, revived, revive_match)
+    # A row without herdr.tab, launched or matched (the boot-time watcher may
+    # have relaunched it with a minted one), takes the snapshot document tab that
+    # held its pane, unless its space is not that tab's space.
+    doc = layout["value"] if layout else None
+    rows = []
     for i, a in enumerate(revived):
         a.pop(ROW_LIVE_ADDRESS, None)
         if i in found:
             a[ROW_LIVE_ADDRESS] = found[i]
-    # A row without herdr.tab, launched or matched (the boot-time watcher may
-    # have relaunched it with a minted one), takes the snapshot document tab that
-    # held its pane, unless its space is not that tab's space.
-    layout = load_layout(os.environ.get("UPGRADE_LAYOUT_FILE"))
-    doc = layout["value"] if layout else None
-    panes = [("", "") if (a.get(ROW_LABELS) or {}).get("herdr.tab")
-             else document_tab_of(doc, a.get(ROW_ADDRESS) or "") or ("", "") for a in revived]
+        labels = a.get(ROW_LABELS) or {}
+        pane = ("", "") if labels.get("herdr.tab") else (
+            document_tab_of(doc, a.get(ROW_ADDRESS) or "") or ("", ""))
+        live_space = labels_from_terminal(live_gets[found[i]]).get("herdr.space") if i in found else None
+        rows.append(_RevivedLabelRow(
+            i, a, a.get(ROW_CWD) or "", pane, labels.get("herdr.space"), live_space
+        ))
     # A row without herdr.space takes its folder's: a snapshot one (its
     # pane's when the folder has several), else a pane's, else one a matched
     # terminal has. This runs before any id is minted.
-    cwds = [a.get(ROW_CWD) or "" for a in revived]
-    snapshot = [(c, (a.get(ROW_LABELS) or {}).get("herdr.space")) for c, a in zip(cwds, revived)]
-    document = [(c, space_id) for c, (space_id, _) in zip(cwds, panes)]
-    live = [(cwds[i], labels_from_terminal(live_gets[found[i]]).get("herdr.space")) for i in sorted(found)]
     folder_space: dict[str, str] = {}
-    for cwd, space in snapshot + document + live:
-        if space:
-            folder_space.setdefault(cwd, space)
-    for a, cwd, (space_id, tab_id) in zip(revived, cwds, panes):
-        labels = dict(a.get(ROW_LABELS) or {})
+    for r in rows:
+        if r.snapshot_space:
+            folder_space.setdefault(r.cwd, r.snapshot_space)
+    for r in rows:
+        if r.pane[0]:
+            folder_space.setdefault(r.cwd, r.pane[0])
+    for r in rows:
+        if r.live_space:
+            folder_space.setdefault(r.cwd, r.live_space)
+    snapshot_spaces = [(r.cwd, r.snapshot_space) for r in rows]
+    for r in rows:
+        labels = dict(r.row.get(ROW_LABELS) or {})
+        space_id, tab_id = r.pane
         if not labels.get("herdr.space"):
-            space = space_id if space_id and (cwd, space_id) in snapshot else folder_space.get(cwd)
+            space = space_id if space_id and (r.cwd, space_id) in snapshot_spaces else folder_space.get(r.cwd)
             if space:
                 labels["herdr.space"] = space
         if tab_id and (labels.get("herdr.space") or space_id) == space_id:
             labels["herdr.tab"] = tab_id
-        a[ROW_LABELS] = labels
+        r.row[ROW_LABELS] = labels
     # Ids are minted only for rows to launch.
-    launch = [a for i, a in enumerate(revived) if i not in found]
+    launch = [r.row for r in rows if r.index not in found]
     launch_ids = {id(a) for a in launch}
     group = [
         a
@@ -1533,7 +1555,15 @@ def cmd_assign_labels(args: list[str]) -> None:
     for a in launch:
         assign_herdr_labels(group, a)
     snap[DOC_AGENTS] = agents
-    print(json.dumps(snap))
+    return snap
+
+
+def cmd_assign_labels(args: list[str]) -> None:
+    print(json.dumps(assign_snapshot_labels(
+        json.load(sys.stdin),
+        load_live_gets("UPGRADE_LIVE_GETS_FILE"),
+        load_layout(os.environ.get("UPGRADE_LAYOUT_FILE")),
+    )))
 
 
 def cmd_gets_cwds(args: list[str]) -> None:
