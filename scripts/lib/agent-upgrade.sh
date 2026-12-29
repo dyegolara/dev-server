@@ -221,39 +221,35 @@ _upgrade_hc_ended() {
 # "finished"; a body without state is live. lenient and strict keep a finished
 # body. Any other mode fails the call.
 upgrade_write_live_gets() {
-  local c="$1" u="$2" out="$3" mode="${4-lenient}" strict="" dir addr i=0
-  case "$mode" in
-    lenient) ;;
-    strict|strict-skip-ended) strict=strict ;;
-    *) echo "unknown live read mode: '$mode'" >&2; return 1 ;;
-  esac
+  local c="$1" u="$2" out="$3" mode="${4-lenient}" flags strict skip_ended dir addr i=0
+  flags="$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" live-read-mode "$mode")" || return 1
+  read -r strict skip_ended <<<"$flags"
   dir="$(mktemp -d)"
   if ! upgrade_hc_core_running "$c" "$u"; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     : >"$dir/ls"
   elif ! _upgrade_hc_docker_exec "$u" "$c" hc ls --json >"$dir/ls" 2>/dev/null; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     : >"$dir/ls"
   fi
-  # shellcheck disable=SC2086
-  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" ls-addresses "$dir/ls" $strict >"$dir/addresses" \
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" ls-addresses "$dir/ls" "$mode" >"$dir/addresses" \
     || { rm -rf "$dir"; return 1; }
   while IFS= read -r addr; do
     i=$((i + 1))
     if ! upgrade_hc_core_running "$c" "$u"; then
-      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      if [ "$strict" = 1 ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
       : >"$dir/$i"
     elif ! _upgrade_hc_docker_exec "$u" "$c" hc get "$addr" --json </dev/null >"$dir/$i" 2>/dev/null \
-      && [ -n "$strict" ]; then
+      && [ "$strict" = 1 ]; then
       # gets-map leaves out an address without a body file.
-      if [ "$mode" = strict-skip-ended ] && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then rm -f "$dir/$i"; continue; fi
+      if [ "$skip_ended" = 1 ] && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then rm -f "$dir/$i"; continue; fi
       echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1
     fi
   done <"$dir/addresses"
   # The revive launches without --rm, so hc get can still answer for a terminal
   # that finished after hc ls listed it; gets-map leaves out its body in
   # strict-skip-ended.
-  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" gets-map "$dir" ${strict:+"$mode"} >"$out" \
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" gets-map "$dir" "$mode" >"$out" \
     || { rm -rf "$dir"; return 1; }
   rm -rf "$dir"
 }

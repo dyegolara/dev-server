@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Shared data contract for the upgrade snapshot (agents.json).
 
-Single owner of the snapshot document shape, the per-source row schema and
-the source enum. Stdlib-only and imports no upgrade modules, so every host
-module and the container-side watcher can import it without a cycle.
+Single owner of the snapshot document shape, the per-source row schema, the
+source enum and the live-read mode vocabulary. Stdlib-only and imports no
+upgrade modules, so every host module and the container-side watcher can
+import it without a cycle.
 """
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import Any, NamedTuple
 
 SOURCE_HC = "hc"
 SOURCE_HC_SHELL = "hc_shell"
@@ -15,6 +17,37 @@ SOURCE_KEPLER = "kepler"
 SOURCE_OTHER = "other"
 SOURCES = (SOURCE_HC, SOURCE_HC_SHELL, SOURCE_KEPLER, SOURCE_OTHER)
 HC_SOURCES = frozenset((SOURCE_HC, SOURCE_HC_SHELL))
+
+LIVE_READ_LENIENT = "lenient"
+LIVE_READ_STRICT = "strict"
+LIVE_READ_STRICT_SKIP_ENDED = "strict-skip-ended"
+LIVE_READ_MODES = (LIVE_READ_LENIENT, LIVE_READ_STRICT, LIVE_READ_STRICT_SKIP_ENDED)
+
+
+class LiveReadMode(NamedTuple):
+    name: str
+    strict: bool
+    skip_finished: bool
+
+
+class LiveReadModeError(ValueError):
+    """An unknown live-read mode name."""
+
+
+_LIVE_READ_MODE_TABLE = {
+    LIVE_READ_LENIENT: LiveReadMode(LIVE_READ_LENIENT, False, False),
+    LIVE_READ_STRICT: LiveReadMode(LIVE_READ_STRICT, True, False),
+    LIVE_READ_STRICT_SKIP_ENDED: LiveReadMode(LIVE_READ_STRICT_SKIP_ENDED, True, True),
+}
+
+
+def parse_live_read_mode(mode: str) -> LiveReadMode:
+    """Validate a live-read mode name and return its strict/skip-ended flags."""
+    entry = _LIVE_READ_MODE_TABLE.get(mode) if isinstance(mode, str) else None
+    if entry is None:
+        raise LiveReadModeError(f"unknown live read mode: '{mode}'")
+    return entry
+
 
 # Snapshot document: {container, stamp, counts, live_agents, agents}.
 DOC_CONTAINER = "container"
@@ -266,3 +299,20 @@ def other_row(
         ROW_RESUME_ID: resume_id,
         ROW_MODE: mode,
     }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI for the bash lib: live-read-mode <mode> prints '<strict> <skip_finished>'."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == "live-read-mode":
+        try:
+            read = parse_live_read_mode(args[1])
+        except LiveReadModeError as e:
+            sys.exit(str(e))
+        print(f"{int(read.strict)} {int(read.skip_finished)}")
+        return
+    sys.exit("usage: upgrade_contract.py live-read-mode <lenient|strict|strict-skip-ended>")
+
+
+if __name__ == "__main__":
+    main()
