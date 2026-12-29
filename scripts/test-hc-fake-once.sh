@@ -20,6 +20,7 @@ consumers=(
   test-upgrade-golden-layout-continue.sh
   test-upgrade-golden-matching.sh
   test-upgrade-golden-revive-phases.sh
+  test-upgrade-golden-snapshot-views.sh
   test-upgrade-golden-verdicts.sh
   test-upgrade-golden-resume-wrapper.sh
   test-rollback-doc.sh

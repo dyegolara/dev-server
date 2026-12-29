@@ -240,5 +240,18 @@ bash_contract_vars="$(bash -c 'set -u
   && ok "bash upgrade lib reads the contract values at load time" \
   || bad "bash upgrade lib contract values: $bash_contract_vars"
 
+fail_dir="$(mktemp -d)"
+cp "$DIR/scripts/lib/agent-upgrade.sh" "$fail_dir/agent-upgrade.sh"
+printf 'import sys\nsys.exit(1)\n' >"$fail_dir/upgrade_contract.py"
+load_rc=0
+load_out="$(bash -c 'set -u
+  . "$1/agent-upgrade.sh"
+  echo loaded' _ "$fail_dir" 2>&1)" || load_rc=$?
+[ "$load_rc" -ne 0 ] && ! printf '%s\n' "$load_out" | grep -q '^loaded$' \
+  && printf '%s\n' "$load_out" | grep -q 'shell-vars' \
+  && ok "bash upgrade lib fails to load when shell-vars exits non-zero" \
+  || bad "bash upgrade lib shell-vars load rc=$load_rc out=$load_out"
+rm -rf "$fail_dir"
+
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]
