@@ -345,6 +345,23 @@ printf '%s' '{"chain_stages":0}' >"$FIX/no-chain-report.json"
 ! deploy_snapshot_needs_guard "$FIX/no-chain-report.json" \
   && ok "a report without live work does not need the guard" \
   || bad "empty report needed the guard"
+rc=0
+PATH="$BIN:$PATH" deploy_snapshot_needs_guard "$FIX/missing-report.json" || rc=$?
+[ "$rc" -eq 2 ] && ok "a missing live report needs the guard as unevaluable (2)" \
+  || bad "missing report rc=$rc"
+printf '%s' '{not-json' >"$FIX/bad-report.json"
+rc=0
+PATH="$BIN:$PATH" deploy_snapshot_needs_guard "$FIX/bad-report.json" || rc=$?
+[ "$rc" -eq 2 ] && ok "an invalid live report needs the guard as unevaluable (2)" \
+  || bad "invalid report rc=$rc"
+bad_snap="$FIX/bk/bad-json"
+mkdir -p "$bad_snap"
+printf '%s' '{not-json' >"$bad_snap/agents.json"
+printf 'id,adapter,state,label\n' >"$bad_snap/live-sessions.csv"
+rc=0
+PATH="$BIN:$PATH" deploy_snapshot_dir_fresh "$bad_snap" test-c 2>/dev/null || rc=$?
+[ "$rc" -ne 0 ] && ok "an invalid agents.json fails the freshness gate" \
+  || bad "invalid agents.json rc=$rc"
 
 echo "== chain stage in an upgrade snapshot refuses pre-recreate without the ack =="
 chain_pre="$FIX/bk/chain-pre"

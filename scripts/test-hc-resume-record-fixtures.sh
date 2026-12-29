@@ -53,13 +53,17 @@ assert any(row["agent"] != "shell" and "session_id" in row for row in rows)
 for row in rows:
     kind = "shell" if row["agent"] == "shell" else "agent"
     fields = c.RECORD_FIELDS[kind]
-    assert c.validate_record_row(row), row
     assert all(field in fields for field in row), row
     assert all(field in row for field in c.RECORD_REQUIRED_FIELDS), row
+    assert isinstance(row["address"], str) and isinstance(row["cwd"], str), row
+    assert isinstance(row["argv"], list) and all(isinstance(a, str) for a in row["argv"]), row
     assert c.parse_record_row(row)["labels"] == row.get("labels", {}), row
+    if "name" in row:
+        assert isinstance(row["name"], str), row
     if kind == "shell":
         assert "session_id" not in row, row
     if "labels" in row:
+        assert isinstance(row["labels"], dict), row
         assert set(row["labels"]) <= set(c.RECORD_LABEL_FIELDS), row
 PY
 then

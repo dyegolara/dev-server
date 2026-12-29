@@ -8,14 +8,23 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (  # noqa: E402
     COUNT_SHELLS,
+    DOC_AGENTS,
+    DOC_CONTAINER,
     DOC_COUNTS,
     DOC_LIVE_AGENTS,
+    DOC_STAMP,
     LIVE_READ_LENIENT,
+    REPORT_BARE_AGENTS,
+    REPORT_CHAIN_STAGES,
+    REPORT_KEPLER_LIVE,
+    REPORT_LABELED,
+    REPORT_LIVE_AGENTS,
+    REPORT_TERMINALS,
     ROW_ADDRESS,
     ROW_ARGV,
     ROW_CHAIN_LAUNCH_CHILD,
@@ -35,6 +44,7 @@ from upgrade_contract import (  # noqa: E402
     SOURCE_KEPLER,
     SOURCE_OTHER,
     LiveReadModeError,
+    RowBase,
     hc_row,
     hc_source,
     kepler_row,
@@ -45,6 +55,7 @@ from upgrade_contract import (  # noqa: E402
     snapshot_agents,
     snapshot_document,
     validate_snapshot_document,
+    validate_snapshot_row,
 )
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
@@ -511,14 +522,16 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         merge(
             entries,
             hc_row(
-                pid=pid,
+                RowBase(
+                    pid=pid,
+                    name=name,
+                    cwd=cwd,
+                    argv=argv,
+                    labels=labels,
+                    resume_id=resume,
+                    mode=mode,
+                ),
                 address=addr,
-                name=name,
-                cwd=cwd,
-                argv=argv,
-                labels=labels,
-                resume_id=resume,
-                mode=mode,
                 status=status,
                 created_ms=t.get("created_ms"),
             ),
@@ -539,14 +552,16 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         merge(
             entries,
             other_row(
-                pid=proc["pid"],
+                RowBase(
+                    pid=proc["pid"],
+                    name=None,
+                    cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                    argv=proc["argv"],
+                    labels={},
+                    resume_id=None,
+                    mode="shell",
+                ),
                 host_pid=proc["host_pid"],
-                name=None,
-                cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                argv=proc["argv"],
-                labels={},
-                resume_id=None,
-                mode="shell",
             ),
         )
 
@@ -566,14 +581,16 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         merge(
             entries,
             kepler_row(
-                pid=pid,
+                RowBase(
+                    pid=pid,
+                    name=s.get("adapterId"),
+                    cwd=proc.get("cwd") or "",
+                    argv=argv_s,
+                    labels={},
+                    resume_id=resume,
+                    mode=mode,
+                ),
                 kepler_id=s.get("id"),
-                name=s.get("adapterId"),
-                cwd=proc.get("cwd") or "",
-                argv=argv_s,
-                labels={},
-                resume_id=resume,
-                mode=mode,
                 kepler_label=s.get("label"),
             ),
             key_override=(SOURCE_KEPLER, s.get("id") or pid),
@@ -588,14 +605,16 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         merge(
             entries,
             other_row(
-                pid=proc["pid"],
+                RowBase(
+                    pid=proc["pid"],
+                    name=proc["name"],
+                    cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                    argv=proc["argv"],
+                    labels={},
+                    resume_id=proc["resume_id"],
+                    mode=proc["mode"],
+                ),
                 host_pid=proc["host_pid"],
-                name=proc["name"],
-                cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                argv=proc["argv"],
-                labels={},
-                resume_id=proc["resume_id"],
-                mode=proc["mode"],
             ),
         )
 
@@ -610,6 +629,9 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
             entry[ROW_CHAIN_STAGE] = True
             if any(is_chain_launch_argv(list(row.get(ROW_ARGV) or [])) for row in rows):
                 entry[ROW_CHAIN_LAUNCH_CHILD] = True
+    for entry in agents:
+        if not validate_snapshot_row(entry):
+            raise SnapshotError(f"snapshot row does not match the contract schema: {entry!r}")
     counts = {SOURCE_KEPLER: 0, SOURCE_HC: 0, SOURCE_OTHER: 0, COUNT_SHELLS: 0}
     for a in agents:
         src = a.get(ROW_SOURCE)
@@ -827,13 +849,41 @@ def deploy_hc_report() -> dict[str, Any]:
     )
 
     return {
-        "labeled": labeled,
-        "live_agents": live_agents,
-        "bare_agents": bare_agents,
-        "kepler_live": kepler_live,
-        "chain_stages": chain_stages,
-        "terminals": terminals,
+        REPORT_LABELED: labeled,
+        REPORT_LIVE_AGENTS: live_agents,
+        REPORT_BARE_AGENTS: bare_agents,
+        REPORT_KEPLER_LIVE: kepler_live,
+        REPORT_CHAIN_STAGES: chain_stages,
+        REPORT_TERMINALS: terminals,
     }
+
+
+def deploy_report_needs_guard(report: dict[str, Any]) -> bool:
+    return bool(
+        report.get(REPORT_LABELED)
+        or report.get(REPORT_LIVE_AGENTS, 0) > 0
+        or report.get(REPORT_BARE_AGENTS, 0) > 0
+        or report.get(REPORT_KEPLER_LIVE, 0) > 0
+        or report.get(REPORT_CHAIN_STAGES, 0) > 0
+    )
+
+
+def deploy_report_block_lines(report: dict[str, Any]) -> list[str]:
+    lines = [
+        "deploy: refusing recreate without a fresh upgrade snapshot for this container",
+        "deploy: snapshot must include hc terminals with labels and live agent counts",
+    ]
+    for t in report.get(REPORT_TERMINALS, []):
+        lb = t.get(ROW_LABELS) or {}
+        lab = ",".join("%s=%s" % (k, v) for k, v in sorted(lb.items()) if v)
+        argv = " ".join(t.get(ROW_ARGV) or [])
+        addr = t.get(ROW_ADDRESS) or "-"
+        name = t.get(ROW_NAME) or "-"
+        cwd = t.get(ROW_CWD) or ""
+        lines.append(
+            "  terminal %s name=%s labels=%s cwd=%s argv=%s" % (addr, name, lab or "-", cwd, argv)
+        )
+    return lines
 
 
 def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
@@ -847,20 +897,35 @@ def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
     return sorted(paths)
 
 
-def _read_json_file(path: str, command: str, *, stdin_dash: bool = False) -> Any:
-    """Read a JSON payload for a named subcommand, failing with its name and cause."""
+def _fail(command: str, cause: object) -> NoReturn:
+    sys.exit(f"upgrade_snapshot.py {command}: {cause}")
+
+
+def _read_json(command: str, source: str | None = None) -> Any:
+    """JSON from a file path, or stdin when source is None or '-'."""
     try:
-        raw = sys.stdin.read() if stdin_dash and path == "-" else Path(path).read_text(encoding="utf-8")
+        raw = sys.stdin.read() if source in (None, "-") else Path(source).read_text(encoding="utf-8")
         return json.loads(raw)
     except (OSError, UnicodeError, json.JSONDecodeError) as e:
-        sys.exit(f"upgrade_snapshot.py {command}: {e}")
+        _fail(command, e)
 
 
-def _read_json_stdin(command: str) -> Any:
-    try:
-        return json.load(sys.stdin)
-    except (OSError, UnicodeError, json.JSONDecodeError) as e:
-        sys.exit(f"upgrade_snapshot.py {command}: {e}")
+def _json_object(command: str, value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        _fail(command, "expected a JSON object")
+    return value
+
+
+def _json_object_list(command: str, value: Any, expected: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        _fail(command, expected)
+    return value
+
+
+def _one_arg(command: str, spec: str) -> str:
+    if len(sys.argv) != 3:
+        sys.exit(f"usage: upgrade_snapshot.py {command} {spec}")
+    return sys.argv[2]
 
 
 def main() -> None:
@@ -868,7 +933,9 @@ def main() -> None:
         sys.exit(
             "usage: upgrade_snapshot.py build|line|txt|issues|argv-tmp|kepler-csv|"
             "validate-hc-get|validate-kepler|validate-snapshot|validate-issues|"
-            "snapshot-cwds|cwd-ok-json|copy-issue-rows|pairs-map <args>"
+            "snapshot-cwds|cwd-ok-json|copy-issue-rows|cwd-main-map|"
+            "snapshot-matches-container|snapshot-stamp|deploy-report-needs-guard|"
+            "deploy-report-block <args>"
         )
     cmd = sys.argv[1]
     if cmd == "build":
@@ -880,22 +947,24 @@ def main() -> None:
             sys.exit(str(e))
         print(json.dumps(snap, indent=2, sort_keys=True))
     elif cmd == "line":
-        bk = sys.argv[2]
-        snap = json.load(sys.stdin)
-        print(snapshot_line(bk, snap))
+        bk = _one_arg(cmd, "<backup-dir>")
+        try:
+            print(snapshot_line(bk, _read_json(cmd)))
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
     elif cmd == "txt":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py txt <out-file>")
-        path = sys.argv[2]
-        snap = _read_json_stdin(cmd)
+        path = _one_arg(cmd, "<out-file>")
+        snap = _read_json(cmd)
         try:
             write_agents_txt(path, snap)
         except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as e:
-            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+            _fail(cmd, e)
     elif cmd == "argv-tmp":
-        snap = json.load(sys.stdin)
-        for p in argv_tmp_paths(snap):
-            print(p)
+        try:
+            for p in argv_tmp_paths(_read_json(cmd)):
+                print(p)
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
     elif cmd == "top-pids":
         for proc in docker_top_processes():
             print(proc["host_pid"])
@@ -927,17 +996,24 @@ def main() -> None:
     elif cmd == "deploy-report":
         print(json.dumps(deploy_hc_report(), indent=2, sort_keys=True))
     elif cmd == "issues":
+        if len(sys.argv) != 5:
+            sys.exit("usage: upgrade_snapshot.py issues <container> <stamp> <user>")
         container, stamp, user = sys.argv[2:5]
-        snap = json.load(sys.stdin)
-        cwd_ok = json.loads(os.environ.get("UPGRADE_CWD_OK_JSON", "{}"))
-        handoffs = [ln for ln in os.environ.get("UPGRADE_TMP_HANDOFFS", "").splitlines() if ln.strip()]
-        argv_paths = [ln for ln in os.environ.get("UPGRADE_TMP_ARGV", "").splitlines() if ln.strip()]
-        print(json.dumps(unrevivable_issues(snap, container, user, stamp, cwd_ok, handoffs, argv_paths), indent=2))
-    elif cmd == "kepler-csv":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py kepler-csv <snapshot-file>")
-        snap = _read_json_file(sys.argv[2], cmd)
         try:
+            snap = _read_json(cmd)
+            cwd_ok = json.loads(os.environ.get("UPGRADE_CWD_OK_JSON", "{}"))
+            handoffs = [ln for ln in os.environ.get("UPGRADE_TMP_HANDOFFS", "").splitlines() if ln.strip()]
+            argv_paths = [ln for ln in os.environ.get("UPGRADE_TMP_ARGV", "").splitlines() if ln.strip()]
+            print(json.dumps(
+                unrevivable_issues(snap, container, user, stamp, cwd_ok, handoffs, argv_paths),
+                indent=2,
+            ))
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
+    elif cmd == "kepler-csv":
+        path = _one_arg(cmd, "<snapshot-file>")
+        try:
+            snap = _read_json(cmd, path)
             if not validate_snapshot_document(snap):
                 raise ValueError("snapshot is not an object with an agents list")
             raw = sys.stdin.read()
@@ -962,40 +1038,31 @@ def main() -> None:
                 if str(sid) not in excluded:
                     rows.append((sid, adapter, state, label))
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
-            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+            _fail(cmd, e)
         print("id,adapter,state,label")
         for row in rows:
             print(*row, sep=",")
     elif cmd == "validate-hc-get":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py validate-hc-get <file>")
-        if not isinstance(_read_json_file(sys.argv[2], cmd), dict):
-            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON object")
+        _json_object(cmd, _read_json(cmd, _one_arg(cmd, "<file>")))
     elif cmd == "validate-kepler":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py validate-kepler <file>")
-        body = _read_json_file(sys.argv[2], cmd)
-        if not isinstance(body, list) or not all(isinstance(s, dict) for s in body):
-            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON list of session objects")
+        body = _read_json(cmd, _one_arg(cmd, "<file>"))
+        _json_object_list(cmd, body, "expected a JSON list of session objects")
     elif cmd == "validate-snapshot":
-        if len(sys.argv) > 3:
+        args = sys.argv[2:]
+        if len(args) > 1:
             sys.exit("usage: upgrade_snapshot.py validate-snapshot [<file>|-]")
-        src = sys.argv[2] if len(sys.argv) > 2 else "-"
-        snap = _read_json_file(src, cmd, stdin_dash=True)
+        snap = _read_json(cmd, args[0] if args else "-")
         if not validate_snapshot_document(snap):
-            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON object with an agents list")
+            _fail(cmd, "expected a JSON object with an agents list")
     elif cmd == "validate-issues":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py validate-issues <file>")
-        issues = _read_json_file(sys.argv[2], cmd)
-        if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
-            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON list of issue objects")
+        issues = _read_json(cmd, _one_arg(cmd, "<file>"))
+        _json_object_list(cmd, issues, "expected a JSON list of issue objects")
     elif cmd == "snapshot-cwds":
         args = sys.argv[2:]
         if args not in ([], ["--unique"]):
             sys.exit("usage: upgrade_snapshot.py snapshot-cwds [--unique]")
         try:
-            snap = json.load(sys.stdin)
+            snap = _read_json(cmd)
             if not validate_snapshot_document(snap):
                 raise ValueError("snapshot is not an object with an agents list")
             cwds = []
@@ -1007,16 +1074,15 @@ def main() -> None:
                     cwds.append(cwd)
             if args == ["--unique"]:
                 cwds = list(dict.fromkeys(cwds))
-        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
-            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+        except (UnicodeError, ValueError, TypeError, AttributeError) as e:
+            _fail(cmd, e)
         for cwd in cwds:
             print(cwd)
     elif cmd == "cwd-ok-json":
-        if len(sys.argv) != 3:
-            sys.exit("usage: upgrade_snapshot.py cwd-ok-json <cwd-file>")
+        path = _one_arg(cmd, "<cwd-file>")
         out: dict[str, bool] = {}
         try:
-            with open(sys.argv[2], encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 for lineno, line in enumerate(f, 1):
                     line = line.strip()
                     if not line:
@@ -1027,24 +1093,45 @@ def main() -> None:
                     out[cwd] = ok == "1"
             print(json.dumps(out))
         except (OSError, UnicodeError, ValueError) as e:
-            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+            _fail(cmd, e)
     elif cmd == "copy-issue-rows":
         try:
-            issues = json.load(sys.stdin)
-            if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
-                raise ValueError("expected a JSON list of issue objects")
+            issues = _json_object_list(
+                cmd, _read_json(cmd), "expected a JSON list of issue objects"
+            )
             rows = []
             for i in issues:
                 if i.get("old") and i.get("new"):
                     rows.append((i.get("kind") or "") + "\t" + i["old"] + "\t" + i["new"])
-        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError) as e:
-            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+        except (UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
         for row in rows:
             print(row)
-    elif cmd == "pairs-map":
+    elif cmd == "snapshot-matches-container":
+        if len(sys.argv) != 4:
+            sys.exit("usage: upgrade_snapshot.py snapshot-matches-container <file> <container>")
+        snap = _json_object(cmd, _read_json(cmd, sys.argv[2]))
+        sys.exit(0 if snap.get(DOC_CONTAINER) == sys.argv[3] and snap.get(DOC_AGENTS) else 1)
+    elif cmd == "snapshot-stamp":
+        if len(sys.argv) != 4:
+            sys.exit("usage: upgrade_snapshot.py snapshot-stamp <file> <default>")
+        snap = _json_object(cmd, _read_json(cmd, sys.argv[2]))
+        print(snap.get(DOC_STAMP) or sys.argv[3])
+    elif cmd == "deploy-report-needs-guard":
+        path = _one_arg(cmd, "<report-file>")
+        try:
+            report = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            sys.exit(2)
+        sys.exit(0 if deploy_report_needs_guard(_json_object(cmd, report)) else 1)
+    elif cmd == "deploy-report-block":
+        report = _json_object(cmd, _read_json(cmd, _one_arg(cmd, "<report-file>")))
+        for line in deploy_report_block_lines(report):
+            print(line)
+    elif cmd == "cwd-main-map":
         a = sys.argv[2:]
         if len(a) % 2:
-            sys.exit("upgrade_snapshot.py pairs-map: odd number of arguments (expected cwd/main pairs)")
+            sys.exit("upgrade_snapshot.py cwd-main-map: odd number of arguments (expected cwd/main pairs)")
         print(json.dumps(dict(zip(a[::2], a[1::2]))))
     else:
         sys.exit(f"unknown command {cmd}")

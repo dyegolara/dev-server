@@ -61,6 +61,23 @@ DOCUMENT_FIELDS = (DOC_CONTAINER, DOC_STAMP, DOC_COUNTS, DOC_LIVE_AGENTS, DOC_AG
 COUNT_SHELLS = "shells"
 COUNT_FIELDS = (SOURCE_KEPLER, SOURCE_HC, SOURCE_OTHER, COUNT_SHELLS)
 
+# Deploy report written by upgrade_snapshot.py deploy-report and read by the
+# deploy guard; its terminals use the snapshot row fields below.
+REPORT_LABELED = "labeled"
+REPORT_LIVE_AGENTS = "live_agents"
+REPORT_BARE_AGENTS = "bare_agents"
+REPORT_KEPLER_LIVE = "kepler_live"
+REPORT_CHAIN_STAGES = "chain_stages"
+REPORT_TERMINALS = "terminals"
+DEPLOY_REPORT_FIELDS = (
+    REPORT_LABELED,
+    REPORT_LIVE_AGENTS,
+    REPORT_BARE_AGENTS,
+    REPORT_KEPLER_LIVE,
+    REPORT_CHAIN_STAGES,
+    REPORT_TERMINALS,
+)
+
 # Row fields written by the snapshot builder, per source.
 ROW_PID = "pid"
 ROW_SOURCE = "source"
@@ -122,14 +139,13 @@ ROW_FIELDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Revive phases of the hc revive, in launch order.
+# Revive phases of the hc revive.
 PHASE_REPO_SPACE = "repo-space"
 PHASE_REST = "rest"
 PHASE_ATTACH = "attach"
-PHASES = (PHASE_REPO_SPACE, PHASE_REST, PHASE_ATTACH)
 
 # `revive-sessions.sh` ends its output with the Kepler verdict `revived N/M`.
-REVIVED_LINE_RE = re.compile(r"revived\s+(\d+)/(\d+)")
+REVIVED_LINE_RE = re.compile(r"revived (\d+)/(\d+)")
 REVIVED_LINE_TEMPLATE = "revived {revived}/{total}"
 # fallback-cmd exits this when the row has no snapshot-form fallback.
 NO_FALLBACK_EXIT = 4
@@ -237,81 +253,75 @@ def validate_snapshot_row(row: Any) -> bool:
     return all(key in allowed for key in row)
 
 
+class RowBase(NamedTuple):
+    """Fields every snapshot row builder shares."""
+
+    pid: Any
+    name: Any
+    cwd: Any
+    argv: list[str]
+    labels: dict[str, Any]
+    resume_id: Any
+    mode: str
+
+
 def hc_row(
+    base: RowBase,
     *,
-    pid: Any,
     address: Any,
-    name: Any,
-    cwd: Any,
-    argv: list[str],
-    labels: dict[str, Any],
-    resume_id: Any,
-    mode: str,
     status: Any,
     created_ms: Any,
 ) -> dict[str, Any]:
     return {
-        ROW_PID: pid,
-        ROW_SOURCE: hc_source(mode),
+        ROW_PID: base.pid,
+        ROW_SOURCE: hc_source(base.mode),
         ROW_ADDRESS: address,
-        ROW_NAME: name,
-        ROW_CWD: cwd,
-        ROW_ARGV: argv,
-        ROW_LABELS: labels,
-        ROW_RESUME_ID: resume_id,
-        ROW_MODE: mode,
+        ROW_NAME: base.name,
+        ROW_CWD: base.cwd,
+        ROW_ARGV: base.argv,
+        ROW_LABELS: base.labels,
+        ROW_RESUME_ID: base.resume_id,
+        ROW_MODE: base.mode,
         ROW_STATUS: status,
         ROW_CREATED_MS: created_ms,
     }
 
 
 def kepler_row(
+    base: RowBase,
     *,
-    pid: Any,
     kepler_id: Any,
-    name: Any,
-    cwd: Any,
-    argv: list[str],
-    labels: dict[str, Any],
-    resume_id: Any,
-    mode: str,
     kepler_label: Any,
 ) -> dict[str, Any]:
     return {
-        ROW_PID: pid,
+        ROW_PID: base.pid,
         ROW_SOURCE: SOURCE_KEPLER,
         ROW_KEPLER_ID: kepler_id,
-        ROW_NAME: name,
-        ROW_CWD: cwd,
-        ROW_ARGV: argv,
-        ROW_LABELS: labels,
-        ROW_RESUME_ID: resume_id,
-        ROW_MODE: mode,
+        ROW_NAME: base.name,
+        ROW_CWD: base.cwd,
+        ROW_ARGV: base.argv,
+        ROW_LABELS: base.labels,
+        ROW_RESUME_ID: base.resume_id,
+        ROW_MODE: base.mode,
         ROW_KEPLER_LABEL: kepler_label,
     }
 
 
 def other_row(
+    base: RowBase,
     *,
-    pid: Any,
     host_pid: Any,
-    name: Any,
-    cwd: Any,
-    argv: list[str],
-    labels: dict[str, Any],
-    resume_id: Any,
-    mode: str,
 ) -> dict[str, Any]:
     return {
-        ROW_PID: pid,
+        ROW_PID: base.pid,
         ROW_HOST_PID: host_pid,
         ROW_SOURCE: SOURCE_OTHER,
-        ROW_NAME: name,
-        ROW_CWD: cwd,
-        ROW_ARGV: argv,
-        ROW_LABELS: labels,
-        ROW_RESUME_ID: resume_id,
-        ROW_MODE: mode,
+        ROW_NAME: base.name,
+        ROW_CWD: base.cwd,
+        ROW_ARGV: base.argv,
+        ROW_LABELS: base.labels,
+        ROW_RESUME_ID: base.resume_id,
+        ROW_MODE: base.mode,
     }
 
 
@@ -345,42 +355,6 @@ def record_labels(row: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {str(k): str(v) for k, v in raw.items() if k in RECORD_LABEL_FIELDS}
-
-
-def validate_record_row(row: Any) -> bool:
-    """A record row carries its kind's fields and shapes; optional fields may be absent.
-
-    Agent rows may have session_id; shell rows have none. Labels and name are
-    optional (legacy rows may omit labels), and labels hold only the two Herdr keys.
-    """
-    if not isinstance(row, dict):
-        return False
-    agent = row.get(RECORD_AGENT)
-    if not isinstance(agent, str) or not agent:
-        return False
-    kind = RECORD_SHELL if agent == RECORD_SHELL else "agent"
-    if any(field not in row for field in RECORD_REQUIRED_FIELDS):
-        return False
-    if any(field not in RECORD_FIELDS[kind] for field in row):
-        return False
-    if not isinstance(row[RECORD_ADDRESS], str) or not isinstance(row[RECORD_CWD], str):
-        return False
-    argv = row[RECORD_ARGV]
-    if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
-        return False
-    if RECORD_SESSION_ID in row and (
-        kind == RECORD_SHELL or not isinstance(row[RECORD_SESSION_ID], str)
-    ):
-        return False
-    if RECORD_NAME in row and not isinstance(row[RECORD_NAME], str):
-        return False
-    if RECORD_LABELS in row:
-        labels = row[RECORD_LABELS]
-        if not isinstance(labels, dict):
-            return False
-        if any(key not in RECORD_LABEL_FIELDS for key in labels):
-            return False
-    return True
 
 
 def parse_record_row(row: Any) -> dict[str, Any]:

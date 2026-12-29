@@ -301,24 +301,109 @@ python3 "$SNAP" copy-issue-rows <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=
   && ok "copy-issue-rows fails malformed JSON naming the subcommand" \
   || bad "copy-issue-rows malformed rc=$rc err=$(cat "$FIX/err")"
 
-echo "== upgrade_snapshot.py pairs-map =="
+echo "== upgrade_snapshot.py cwd-main-map =="
 printf '%s\n' '{"/config/a": "/config/repo", "/config/b": "/config/repo2"}' >"$FIX/expected-pairs.json"
 rc=0
-python3 "$SNAP" pairs-map /config/a /config/repo /config/b /config/repo2 >"$FIX/out" 2>"$FIX/err" || rc=$?
+python3 "$SNAP" cwd-main-map /config/a /config/repo /config/b /config/repo2 >"$FIX/out" 2>"$FIX/err" || rc=$?
 [ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-pairs.json" \
-  && ok "pairs-map prints the cwd to main checkout map" \
-  || bad "pairs-map rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+  && ok "cwd-main-map prints the cwd to main checkout map" \
+  || bad "cwd-main-map rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 printf '%s\n' '{}' >"$FIX/expected-empty.json"
 rc=0
-python3 "$SNAP" pairs-map >"$FIX/out" 2>"$FIX/err" || rc=$?
+python3 "$SNAP" cwd-main-map >"$FIX/out" 2>"$FIX/err" || rc=$?
 [ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-empty.json" \
-  && ok "pairs-map prints an empty map for no pairs" \
-  || bad "pairs-map empty rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+  && ok "cwd-main-map prints an empty map for no pairs" \
+  || bad "cwd-main-map empty rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
 rc=0
-python3 "$SNAP" pairs-map /config/a >"$FIX/out" 2>"$FIX/err" || rc=$?
-[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py pairs-map' "$FIX/err" \
-  && ok "pairs-map fails an odd argument list naming the subcommand" \
-  || bad "pairs-map odd rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+python3 "$SNAP" cwd-main-map /config/a >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py cwd-main-map' "$FIX/err" \
+  && ok "cwd-main-map fails an odd argument list naming the subcommand" \
+  || bad "cwd-main-map odd rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py snapshot document and deploy report readers =="
+rc=0
+python3 "$SNAP" snapshot-matches-container "$FIX/agents.json" dev-box >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "snapshot-matches-container accepts the matching container with agents" \
+  || bad "snapshot-matches-container rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" snapshot-matches-container "$FIX/agents.json" other-c >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && [ ! -s "$FIX/out" ] && [ ! -s "$FIX/err" ] \
+  && ok "snapshot-matches-container rejects another container silently" \
+  || bad "snapshot-matches-container mismatch rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '{"container":"dev-box","agents":[]}' >"$FIX/agents-empty.json"
+rc=0
+python3 "$SNAP" snapshot-matches-container "$FIX/agents-empty.json" dev-box >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && [ ! -s "$FIX/out" ] \
+  && ok "snapshot-matches-container rejects an empty agents list" \
+  || bad "snapshot-matches-container empty rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" snapshot-matches-container "$FIX/bad.json" dev-box >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-matches-container' "$FIX/err" \
+  && ok "snapshot-matches-container fails malformed JSON naming the subcommand" \
+  || bad "snapshot-matches-container malformed rc=$rc err=$(cat "$FIX/err")"
+printf '%s' '{"stamp":"s-1","agents":[]}' >"$FIX/stamp.json"
+rc=0
+python3 "$SNAP" snapshot-stamp "$FIX/stamp.json" "" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$FIX/out")" = s-1 ] \
+  && ok "snapshot-stamp prints a present stamp" \
+  || bad "snapshot-stamp rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" snapshot-stamp "$FIX/agents-empty.json" deploy >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$FIX/out")" = deploy ] \
+  && ok "snapshot-stamp prints the fallback when the stamp is absent" \
+  || bad "snapshot-stamp fallback rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" snapshot-stamp "$FIX/bad.json" "" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-stamp' "$FIX/err" \
+  && ok "snapshot-stamp fails malformed JSON naming the subcommand" \
+  || bad "snapshot-stamp malformed rc=$rc err=$(cat "$FIX/err")"
+printf '%s' '{"labeled":false,"live_agents":0,"bare_agents":0,"kepler_live":0,"chain_stages":0,"terminals":[]}' \
+  >"$FIX/report-zero.json"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/report-zero.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 1 ] && ok "deploy-report-needs-guard reports 1 when live work is absent" \
+  || bad "report needs guard zero rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '{"chain_stages":1}' >"$FIX/report-chain.json"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/report-chain.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "deploy-report-needs-guard reports 0 for a chain stage" \
+  || bad "report needs guard chain rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/missing-report.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 2 ] && ok "deploy-report-needs-guard returns 2 for a missing report" \
+  || bad "report needs guard missing rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" deploy-report-needs-guard "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 2 ] && ok "deploy-report-needs-guard returns 2 for invalid report JSON" \
+  || bad "report needs guard invalid rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s' '{"terminals":[
+  {"address":"t1","name":"a1","labels":{"herdr.space":"sp1","x":"y"},"cwd":"/wt","argv":["claude","--resume","s1"]},
+  {"address":"t2","labels":{},"argv":[]}
+]}' >"$FIX/report-print.json"
+cat >"$FIX/expected-report-block.txt" <<'EOF'
+deploy: refusing recreate without a fresh upgrade snapshot for this container
+deploy: snapshot must include hc terminals with labels and live agent counts
+  terminal t1 name=a1 labels=herdr.space=sp1,x=y cwd=/wt argv=claude --resume s1
+  terminal t2 name=- labels=- cwd= argv=
+EOF
+rc=0
+python3 "$SNAP" deploy-report-block "$FIX/report-print.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-report-block.txt" \
+  && ok "deploy-report-block prints the refusal block from report fields" \
+  || bad "report block rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py line and argv-tmp name malformed stdin =="
+rc=0
+python3 "$SNAP" line "$FIX/bk" <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py line' "$FIX/err" \
+  && ok "line fails malformed JSON naming the subcommand" \
+  || bad "line malformed rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" argv-tmp <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py argv-tmp' "$FIX/err" \
+  && ok "argv-tmp fails malformed JSON naming the subcommand" \
+  || bad "argv-tmp malformed rc=$rc err=$(cat "$FIX/err")"
 
 echo "== upgrade_write_snapshot_files derives both views from one snapshot =="
 mkdir -p "$FIX/views-ok"

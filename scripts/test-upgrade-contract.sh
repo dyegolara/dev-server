@@ -57,6 +57,9 @@ elif case == "document":
         raise AssertionError("snapshot_agents accepted a non-list agents value")
     doc = c.snapshot_document("dev-box", "s", {"kepler": 0, "hc": 0, "other": 0, "shells": 0}, 0, [])
     assert tuple(doc) == c.DOCUMENT_FIELDS
+    assert c.DEPLOY_REPORT_FIELDS == (
+        "labeled", "live_agents", "bare_agents", "kepler_live", "chain_stages", "terminals"
+    )
 elif case == "schema":
     assert set(c.ROW_FIELDS) == set(c.SOURCES)
     assert set(c.ROW_FIELDS[c.SOURCE_HC]) == set(c.ROW_FIELDS[c.SOURCE_HC_SHELL])
@@ -82,27 +85,27 @@ elif case == "schema":
     assert not c.validate_snapshot_row({"source": "hc", "bogus": 1})
     assert not c.validate_snapshot_row([])
 elif case == "builders":
-    hc = c.hc_row(
-        pid=1, address="t1", name="a", cwd="/wt", argv=["claude"], labels={},
-        resume_id=None, mode="tui", status="idle", created_ms=None,
+    base = c.RowBase(
+        pid=1, name="a", cwd="/wt", argv=["claude"], labels={}, resume_id=None, mode="tui",
     )
+    hc = c.hc_row(base, address="t1", status="idle", created_ms=None)
     assert tuple(hc) == c.ROW_FIELDS[c.SOURCE_HC]
     assert hc["source"] == "hc" and c.validate_snapshot_row(hc)
     shell = c.hc_row(
-        pid=2, address="t2", name=None, cwd="/wt", argv=["bash"], labels={},
-        resume_id=None, mode="shell", status="", created_ms=None,
+        base._replace(pid=2, name=None, argv=["bash"], mode="shell"),
+        address="t2", status="", created_ms=None,
     )
     assert tuple(shell) == c.ROW_FIELDS[c.SOURCE_HC_SHELL]
     assert shell["source"] == "hc_shell" and c.validate_snapshot_row(shell)
     kepler = c.kepler_row(
-        pid=3, kepler_id="k1", name="grok", cwd="/k", argv=["grok"], labels={},
-        resume_id="k1", mode="tui", kepler_label="work",
+        base._replace(pid=3, name="grok", cwd="/k", argv=["grok"], resume_id="k1"),
+        kepler_id="k1", kepler_label="work",
     )
     assert tuple(kepler) == c.ROW_FIELDS[c.SOURCE_KEPLER]
     assert kepler["source"] == "kepler" and c.validate_snapshot_row(kepler)
     other = c.other_row(
-        pid=4, host_pid=40, name="bash", cwd="", argv=["bash"], labels={},
-        resume_id=None, mode="shell",
+        base._replace(pid=4, name="bash", cwd="", argv=["bash"], mode="shell"),
+        host_pid=40,
     )
     assert tuple(other) == c.ROW_FIELDS[c.SOURCE_OTHER]
     assert other["source"] == "other" and c.validate_snapshot_row(other)
@@ -120,26 +123,14 @@ elif case == "record":
         "argv": ["grok", "--resume", "s1"], "labels": {"herdr.space": "sp1"},
         "name": "wt-agent",
     }
-    assert c.validate_record_row(agent)
-    assert c.validate_record_row(
+    parsed_agent = c.parse_record_row(agent)
+    assert parsed_agent["address"] == "t1" and parsed_agent["agent"] == "grok"
+    assert parsed_agent["session_id"] == "s1" and parsed_agent["name"] == "wt-agent"
+    assert parsed_agent["argv"] == ["grok", "--resume", "s1"]
+    assert parsed_agent["labels"] == {"herdr.space": "sp1"}
+    assert c.parse_record_row(
         {"address": "t2", "agent": "grok", "cwd": "/wt", "argv": ["grok"]}
-    )
-    assert c.validate_record_row(
-        {"address": "ts", "agent": "shell", "cwd": "/repo", "argv": ["bash"]}
-    )
-    assert c.validate_record_row(
-        {"address": "ts", "agent": "shell", "cwd": "/repo", "argv": ["bash"],
-         "labels": {"herdr.tab": "tb1"}, "name": "shell"}
-    )
-    assert not c.validate_record_row(
-        {"address": "ts", "agent": "shell", "session_id": "s1", "cwd": "/repo", "argv": ["bash"]}
-    )
-    assert not c.validate_record_row({**agent, "bogus": 1})
-    assert not c.validate_record_row({**agent, "labels": {"herdr.space": "sp1", "other": "x"}})
-    assert not c.validate_record_row({**agent, "labels": "no"})
-    assert not c.validate_record_row({k: v for k, v in agent.items() if k != "argv"})
-    assert not c.validate_record_row({**agent, "argv": "grok"})
-    assert not c.validate_record_row([])
+    )["session_id"] is None
     parsed = c.parse_record_row(
         {"address": "t-old", "agent": "grok", "cwd": "/x",
          "argv": ["grok", "--resume", "legacy"],
@@ -166,15 +157,21 @@ elif case == "phases":
     assert c.PHASE_REPO_SPACE == "repo-space"
     assert c.PHASE_REST == "rest"
     assert c.PHASE_ATTACH == "attach"
-    assert c.PHASES == ("repo-space", "rest", "attach")
 elif case == "revived":
     assert c.NO_FALLBACK_EXIT == 4
     assert c.format_revived_line(2, 3) == "revived 2/3"
     assert c.parse_revived_line("revived 2/3") == (2, 3)
-    assert c.parse_revived_line("[12:00:00] dev-box: revived  1/2") == (1, 2)
-    assert c.parse_revived_line("revived\t0/0") == (0, 0)
-    for line in ("", "reconnect done", "revived x/2", "revived 2/", "revived 2"):
+    assert c.parse_revived_line("[12:00:00] dev-box: revived 1/2") == (1, 2)
+    assert c.parse_revived_line("revived 0/0") == (0, 0)
+    for line in (
+        "", "reconnect done", "revived x/2", "revived 2/", "revived 2",
+        "revived  2/2", "revived\t0/0",
+    ):
         assert c.parse_revived_line(line) is None, line
+elif case == "revived-spacing":
+    assert c.parse_revived_line("revived  2/2") is None
+    assert c.parse_revived_line("revived\t2/2") is None
+    assert c.parse_revived_line("revived 2/2") == (2, 2)
 elif case == "cli":
     import subprocess
 
@@ -194,7 +191,8 @@ elif case == "cli":
     assert r.stdout == "revived 2/3\n", r.stdout
     for line, want in (
         ("revived 2/2", 0),
-        ("revived  2/2", 0),
+        ("revived  2/2", 1),
+        ("revived\t2/2", 1),
         ("revived 1/2", 1),
         ("reconnect done", 1),
         ("", 1),
@@ -213,7 +211,9 @@ elif case == "goldens":
     assert all(c.validate_snapshot_row(row) for row in rows)
     for rel in ("resume-record/agent-row.json", "resume-record/shell-row.json"):
         row = json.loads((root / "scripts" / "goldens" / rel).read_text(encoding="utf-8"))
-        assert c.validate_record_row(row)
+        kind = "shell" if row["agent"] == "shell" else "agent"
+        assert set(row) <= set(c.RECORD_FIELDS[kind]), row
+        assert set(c.RECORD_REQUIRED_FIELDS) <= set(row), row
         assert c.parse_record_row(row)["address"] == row["address"]
 else:
     raise AssertionError(f"unknown case {case}")
@@ -225,11 +225,12 @@ check sources "contract owns the source enum and its predicates"
 check document "contract owns the snapshot document shape and tolerates minimal snapshots"
 check schema "contract owns per-source row fields, optional fields and merge-added fields"
 check builders "contract row builders emit the schema fields with the source derived from mode"
-check record "contract owns the resume-record row schema and its shell and legacy differences"
+check record "contract owns the resume-record row schema, parser and shell/legacy differences"
 check phases "contract owns the revive phase names"
-check revived "contract owns the revived N/M line, its parsing tolerance and the no-fallback exit"
+check revived "contract owns the revived N/M line format and the no-fallback exit"
+check revived-spacing "revived N/M requires exactly one space after revived"
 check cli "contract CLI emits the shell values, the revived line and the verdict exit"
-check goldens "golden snapshot and record rows validate against the contract schema"
+check goldens "golden snapshot rows validate and record rows match the contract schema"
 
 bash_contract_vars="$(bash -c 'set -u
   . "$1/scripts/lib/agent-upgrade.sh"
