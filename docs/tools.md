@@ -54,8 +54,8 @@ The image ships a working browser stack (ADR-0003): a fresh instance drives a br
   184 MB for the JRE. Regenerate the counts inside the image with `du -sm /usr/local/lib/node_modules/agent-browser /opt/maestro /usr/lib/jvm/java-17-openjdk-*`.
   [ADR-0014](adr/0014-agent-browser-and-maestro-in-the-image.md) states an
   earlier measurement of roughly 680 MB: 116 MB for agent-browser, 379 MB for
-  Maestro, and 185 MB for the JRE. That ADR stays unchanged under decision 7
-  of spec #31.
+  Maestro, and 185 MB for the JRE. The README split leaves that ADR unchanged
+  under decision 7.
 
 ## Local Postgres
 
