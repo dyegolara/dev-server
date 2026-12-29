@@ -179,21 +179,23 @@ upgrade_volume_path() {
 
 upgrade_kepler_csv() {
   printf '%s' "$1" | python3 -c 'import json,sys
+sys.path.insert(0, sys.argv[2])
+from upgrade_contract import HC_SOURCES, ROW_KEPLER_ID, ROW_SOURCE, snapshot_agents
 try: L=json.load(sys.stdin)
 except Exception: L=[]
 excluded=set()
-if len(sys.argv) > 1 and sys.argv[1]:
+if sys.argv[1]:
     try:
         with open(sys.argv[1], encoding="utf-8") as f: snap=json.load(f)
-        for a in snap.get("agents", []):
-            if a.get("source") in ("hc", "hc_shell") and a.get("kepler_id"):
-                excluded.add(str(a["kepler_id"]))
+        for a in snapshot_agents(snap):
+            if a.get(ROW_SOURCE) in HC_SOURCES and a.get(ROW_KEPLER_ID):
+                excluded.add(str(a[ROW_KEPLER_ID]))
     except Exception:
         pass
 print("id,adapter,state,label")
 for s in L:
   if s.get("process") and str(s.get("id")) not in excluded:
-    print(s["id"],s["adapterId"],s["state"],(s.get("label") or "").replace(","," "),sep=",")' "${2:-}"
+    print(s["id"],s["adapterId"],s["state"],(s.get("label") or "").replace(","," "),sep=",")' "${2:-}" "$UPGRADE_LIB_DIR"
 }
 
 # _upgrade_hc_ended <container> <user> <address> <dir>
