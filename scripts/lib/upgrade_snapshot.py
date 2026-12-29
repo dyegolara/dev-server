@@ -11,6 +11,37 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (  # noqa: E402
+    COUNT_SHELLS,
+    DOC_COUNTS,
+    DOC_LIVE_AGENTS,
+    ROW_ADDRESS,
+    ROW_ARGV,
+    ROW_CHAIN_LAUNCH_CHILD,
+    ROW_CHAIN_STAGE,
+    ROW_CWD,
+    ROW_KEPLER_ID,
+    ROW_LABELS,
+    ROW_MERGE_FIELDS,
+    ROW_MODE,
+    ROW_NAME,
+    ROW_PID,
+    ROW_RESUME_ID,
+    ROW_SOURCE,
+    ROW_SOURCES,
+    SOURCE_HC,
+    SOURCE_HC_SHELL,
+    SOURCE_KEPLER,
+    SOURCE_OTHER,
+    hc_row,
+    hc_source,
+    kepler_row,
+    other_row,
+    row_is_hc,
+    row_is_other,
+    snapshot_agents,
+    snapshot_document,
+)
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
     LaunchArgvError,
@@ -33,27 +64,27 @@ from upgrade_layout_doc import KIND_CONNECT, DocRpcError, hc_connect_rpc, read_d
 
 
 def merge(entries: dict[Any, dict[str, Any]], e: dict[str, Any], key_override: Any = None) -> None:
-    pid = e.get("pid")
+    pid = e.get(ROW_PID)
     key: Any
     if key_override is not None:
         key = key_override
     elif pid is not None:
-        key = ("pid", pid)
+        key = (ROW_PID, pid)
     else:
-        key = ("nopid", e.get("source"), e.get("address"), e.get("kepler_id"))
+        key = ("nopid", e.get(ROW_SOURCE), e.get(ROW_ADDRESS), e.get(ROW_KEPLER_ID))
     if key in entries:
         prev = entries[key]
-        for field in ("labels", "argv", "cwd", "name", "address", "kepler_id"):
+        for field in ROW_MERGE_FIELDS:
             # An unnamed hc terminal stays unnamed; a program name is not its name.
-            if field == "name" and prev.get("source") in ("hc", "hc_shell"):
+            if field == ROW_NAME and row_is_hc(prev):
                 continue
             if not prev.get(field) and e.get(field):
                 prev[field] = e[field]
-        prev.setdefault("sources", [prev.get("source")])
-        if e.get("source") not in prev["sources"]:
-            prev["sources"].append(e.get("source"))
+        prev.setdefault(ROW_SOURCES, [prev.get(ROW_SOURCE)])
+        if e.get(ROW_SOURCE) not in prev[ROW_SOURCES]:
+            prev[ROW_SOURCES].append(e.get(ROW_SOURCE))
         return
-    e["sources"] = [e.get("source")]
+    e[ROW_SOURCES] = [e.get(ROW_SOURCE)]
     entries[key] = e
 
 
@@ -169,10 +200,10 @@ class ProcessTree:
 
 
 def _stage_child_entry(entry: dict[str, Any]) -> bool:
-    argv = list(entry.get("argv") or [])
+    argv = list(entry.get(ROW_ARGV) or [])
     return (
         is_chain_launch_argv(argv)
-        or entry.get("source") == "other"
+        or row_is_other(entry)
         or effective_agent_name(argv) in AGENTS
     )
 
@@ -181,7 +212,7 @@ def _stage_descendant_rows(
     entry: dict[str, Any], agents: list[dict[str, Any]], tree: ProcessTree
 ) -> list[dict[str, Any]]:
     try:
-        pid = int(entry.get("pid"))
+        pid = int(entry.get(ROW_PID))
     except (TypeError, ValueError):
         return []
     rows: list[dict[str, Any]] = []
@@ -189,7 +220,7 @@ def _stage_descendant_rows(
         if row is entry:
             continue
         try:
-            row_pid = int(row.get("pid"))
+            row_pid = int(row.get(ROW_PID))
         except (TypeError, ValueError):
             continue
         if row_pid == pid or not _stage_child_entry(row):
@@ -215,7 +246,7 @@ def snapshot_chain_stage(
     """A launch.sh entry or a babysit-pr terminal with an agent/launch.sh row under its shell."""
     if is_chain_stage_entry(entry):
         return True
-    if entry.get("source") not in ("hc", "hc_shell") or not is_babysit_pr_terminal(entry):
+    if not row_is_hc(entry) or not is_babysit_pr_terminal(entry):
         return False
     tree = _stage_tree(tree)
     return bool(tree is not None and _stage_descendant_rows(entry, agents, tree))
@@ -224,15 +255,15 @@ def snapshot_chain_stage(
 def has_launch_stage_child(
     entry: dict[str, Any], agents: list[dict[str, Any]], tree: ProcessTree | None = None
 ) -> bool:
-    if entry.get("chain_launch_child") is True:
+    if entry.get(ROW_CHAIN_LAUNCH_CHILD) is True:
         return True
-    if entry.get("source") not in ("hc", "hc_shell") or not is_babysit_pr_terminal(entry):
+    if not row_is_hc(entry) or not is_babysit_pr_terminal(entry):
         return False
     tree = _stage_tree(tree)
     if tree is None:
         return False
     return any(
-        is_chain_launch_argv(list(row.get("argv") or []))
+        is_chain_launch_argv(list(row.get(ROW_ARGV) or []))
         for row in _stage_descendant_rows(entry, agents, tree)
     )
 
@@ -290,7 +321,7 @@ def _topmost_agent_below(
 
 
 def _is_hc_agent_row(entry: dict[str, Any]) -> bool:
-    return entry.get("source") == "hc" and entry.get("mode") in ("tui", "print")
+    return entry.get(ROW_SOURCE) == SOURCE_HC and entry.get(ROW_MODE) in ("tui", "print")
 
 
 def hc_agent_ownership(
@@ -302,10 +333,10 @@ def hc_agent_ownership(
     for entry in entries:
         if not _is_hc_agent_row(entry):
             continue
-        pid = _pid_int(entry.get("pid"))
+        pid = _pid_int(entry.get(ROW_PID))
         if pid is not None:
             owned.setdefault(pid, entry)
-        inner = resume_wrapper_argv(list(entry.get("argv") or []))
+        inner = resume_wrapper_argv(list(entry.get(ROW_ARGV) or []))
         if inner is None or pid is None:
             continue
         proc = _topmost_agent_below(tree, agent_procs, pid)
@@ -471,26 +502,24 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         pid = fg.get("pid") or t.get("pid")
         status = status_state(t.get("status") or fg.get("status"))
         # Every hc terminal is an hc entry, whatever program it runs.
-        source = "hc_shell" if mode == "shell" else "hc"
         merge(
             entries,
-            {
-                "pid": pid,
-                "source": source,
-                "address": addr,
-                "name": name,
-                "cwd": cwd,
-                "argv": argv,
-                "labels": labels,
-                "resume_id": resume,
-                "mode": mode,
-                "status": status,
-                "created_ms": t.get("created_ms"),
-            },
+            hc_row(
+                pid=pid,
+                address=addr,
+                name=name,
+                cwd=cwd,
+                argv=argv,
+                labels=labels,
+                resume_id=resume,
+                mode=mode,
+                status=status,
+                created_ms=t.get("created_ms"),
+            ),
         )
 
     agent_procs = docker_top_agents(top_procs)
-    hc_entries = [e for e in entries.values() if e.get("source") in ("hc", "hc_shell")]
+    hc_entries = [e for e in entries.values() if row_is_hc(e)]
     hc_owned, absorbed = hc_agent_ownership(hc_entries, tree, agent_procs)
 
     # A chain stage outside hc is a shell process that cannot be revived; keep
@@ -499,21 +528,20 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
     for proc in top_procs:
         if proc["host_pid"] <= 1 or not is_chain_launch_argv(proc["argv"]):
             continue
-        if any(_pid_int(e.get("pid")) == proc["pid"] for e in entries.values()):
+        if any(_pid_int(e.get(ROW_PID)) == proc["pid"] for e in entries.values()):
             continue
         merge(
             entries,
-            {
-                "pid": proc["pid"],
-                "host_pid": proc["host_pid"],
-                "source": "other",
-                "name": None,
-                "cwd": os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                "argv": proc["argv"],
-                "labels": {},
-                "resume_id": None,
-                "mode": "shell",
-            },
+            other_row(
+                pid=proc["pid"],
+                host_pid=proc["host_pid"],
+                name=None,
+                cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                argv=proc["argv"],
+                labels={},
+                resume_id=None,
+                mode="shell",
+            ),
         )
 
     for s, pid, owner, kepler_agent in kepler_session_ownership(
@@ -522,8 +550,8 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         proc = s.get("process") or {}
         if owner is not None:
             # hc wins: this is the hc row, with the Kepler id kept for the record.
-            if not owner.get("kepler_id"):
-                owner["kepler_id"] = s.get("id")
+            if not owner.get(ROW_KEPLER_ID):
+                owner[ROW_KEPLER_ID] = s.get("id")
             continue
         if kepler_agent is not None:
             absorbed.add(kepler_agent["pid"])
@@ -531,92 +559,89 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         mode, resume = classify_argv(argv_s, s.get("adapterId"))
         merge(
             entries,
-            {
-                "pid": pid,
-                "source": "kepler",
-                "kepler_id": s.get("id"),
-                "name": s.get("adapterId"),
-                "cwd": proc.get("cwd") or "",
-                "argv": argv_s,
-                "labels": {},
-                "resume_id": resume,
-                "mode": mode,
-                "kepler_label": s.get("label"),
-            },
-            key_override=("kepler", s.get("id") or pid),
+            kepler_row(
+                pid=pid,
+                kepler_id=s.get("id"),
+                name=s.get("adapterId"),
+                cwd=proc.get("cwd") or "",
+                argv=argv_s,
+                labels={},
+                resume_id=resume,
+                mode=mode,
+                kepler_label=s.get("label"),
+            ),
+            key_override=(SOURCE_KEPLER, s.get("id") or pid),
         )
 
     for proc in agent_procs:
         pid = proc["pid"]
-        if any(e.get("pid") == pid for e in entries.values()):
+        if any(e.get(ROW_PID) == pid for e in entries.values()):
             continue
         if pid in absorbed:
             continue
         merge(
             entries,
-            {
-                **proc,
-                "source": "other",
-                "cwd": os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                "labels": {},
-            },
+            other_row(
+                pid=proc["pid"],
+                host_pid=proc["host_pid"],
+                name=proc["name"],
+                cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                argv=proc["argv"],
+                labels={},
+                resume_id=proc["resume_id"],
+                mode=proc["mode"],
+            ),
         )
 
     agents = list(entries.values())
     for entry in agents:
-        if entry.get("source") not in ("hc", "hc_shell"):
+        if not row_is_hc(entry):
             continue
-        if not is_babysit_pr_terminal(entry) or is_chain_launch_argv(list(entry.get("argv") or [])):
+        if not is_babysit_pr_terminal(entry) or is_chain_launch_argv(list(entry.get(ROW_ARGV) or [])):
             continue
         rows = _stage_descendant_rows(entry, agents, tree)
         if rows:
-            entry["chain_stage"] = True
-            if any(is_chain_launch_argv(list(row.get("argv") or [])) for row in rows):
-                entry["chain_launch_child"] = True
-    counts = {"kepler": 0, "hc": 0, "other": 0, "shells": 0}
+            entry[ROW_CHAIN_STAGE] = True
+            if any(is_chain_launch_argv(list(row.get(ROW_ARGV) or [])) for row in rows):
+                entry[ROW_CHAIN_LAUNCH_CHILD] = True
+    counts = {SOURCE_KEPLER: 0, SOURCE_HC: 0, SOURCE_OTHER: 0, COUNT_SHELLS: 0}
     for a in agents:
-        src = a.get("source")
-        mode = a.get("mode")
-        if src == "kepler":
-            counts["kepler"] += 1
-        elif mode == "shell" or src == "hc_shell":
-            counts["shells"] += 1
-        elif src == "hc":
-            counts["hc"] += 1
+        src = a.get(ROW_SOURCE)
+        mode = a.get(ROW_MODE)
+        if src == SOURCE_KEPLER:
+            counts[SOURCE_KEPLER] += 1
+        elif mode == "shell" or src == SOURCE_HC_SHELL:
+            counts[COUNT_SHELLS] += 1
+        elif src == SOURCE_HC:
+            counts[SOURCE_HC] += 1
         else:
-            counts["other"] += 1
+            counts[SOURCE_OTHER] += 1
 
-    live_agents = counts["kepler"] + counts["hc"] + counts["other"]
-    return {
-        "container": container,
-        "stamp": stamp,
-        "counts": counts,
-        "live_agents": live_agents,
-        "agents": agents,
-    }
+    live_agents = counts[SOURCE_KEPLER] + counts[SOURCE_HC] + counts[SOURCE_OTHER]
+    return snapshot_document(container, stamp, counts, live_agents, agents)
 
 
 def snapshot_line(bk: str, snap: dict[str, Any]) -> str:
-    c = snap["counts"]
-    la = snap["live_agents"]
+    c = snap[DOC_COUNTS]
+    la = snap[DOC_LIVE_AGENTS]
     return (
-        f"snapshot: {la} live agent(s) (kepler {c['kepler']}, hc {c['hc']}, "
-        f"other {c['other']}) shells {c['shells']} -> {bk}"
+        f"snapshot: {la} live agent(s) ({SOURCE_KEPLER} {c[SOURCE_KEPLER]}, {SOURCE_HC} {c[SOURCE_HC]}, "
+        f"{SOURCE_OTHER} {c[SOURCE_OTHER]}) {COUNT_SHELLS} {c[COUNT_SHELLS]} -> {bk}"
     )
 
 
 def write_agents_txt(path: str, snap: dict[str, Any]) -> None:
     with open(path, "w", encoding="utf-8") as f:
-        for a in snap.get("agents", []):
-            labels = a.get("labels") or {}
+        for a in snapshot_agents(snap):
+            labels = a.get(ROW_LABELS) or {}
             sp = labels.get("herdr.space", "-")
             tab = labels.get("herdr.tab", "-")
-            argv = " ".join(a.get("argv") or [])
+            argv = " ".join(a.get(ROW_ARGV) or [])
             f.write(
-                f"{a.get('address', '-')}\t{a.get('name', '-')}\tpid={a.get('pid')}\t"
-                f"mode={a.get('mode')}\tresume={a.get('resume_id') or '-'}\t"
+                f"{a.get(ROW_ADDRESS, '-')}\t{a.get(ROW_NAME, '-')}\tpid={a.get(ROW_PID)}\t"
+                f"mode={a.get(ROW_MODE)}\tresume={a.get(ROW_RESUME_ID) or '-'}\t"
                 f"herdr.space={sp}\therdr.tab={tab}\t"
-                f"cwd={a.get('cwd', '')}\targv={argv}\n"
+                f"cwd={a.get(ROW_CWD, '')}\targv={argv}\n"
             )
 
 
@@ -624,10 +649,10 @@ def relaunch_cmd(container: str, user: str, a: dict[str, Any], snap_agents: list
     """The docker exec line that relaunches a as the instance's dev user, runnable as printed."""
     agents = list(snap_agents)
     agent = dict(a)
-    if not agent.get("mode"):
-        mode, _ = classify_argv(list(agent.get("argv") or []), agent.get("name"))
-        agent["mode"] = mode
-    base = basename_cmd(list(agent.get("argv") or []))
+    if not agent.get(ROW_MODE):
+        mode, _ = classify_argv(list(agent.get(ROW_ARGV) or []), agent.get(ROW_NAME))
+        agent[ROW_MODE] = mode
+    base = basename_cmd(list(agent.get(ROW_ARGV) or []))
     if base in AGENTS:
         agent.setdefault("agent", base)
     parts = prepare_hc_run_argv(agents, agent, outlive=True)
@@ -645,15 +670,15 @@ def unrevivable_issues(
     tmp_argv_paths: list[str],
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    agents = snap.get("agents", [])
+    agents = snapshot_agents(snap)
     tree = _stage_tree()
     for a in agents:
-        cwd = a.get("cwd") or ""
-        argv = list(a.get("argv") or [])
+        cwd = a.get(ROW_CWD) or ""
+        argv = list(a.get(ROW_ARGV) or [])
         chain_stage = snapshot_chain_stage(a, agents, tree)
         if cwd and not cwd_ok.get(cwd, True):
             issues.append({"kind": "missing_cwd", "entry": a, "detail": f"cwd missing: {cwd}"})
-        if a.get("mode") == "print":
+        if a.get(ROW_MODE) == "print":
             issues.append(
                 {
                     "kind": "print_job",
@@ -666,7 +691,7 @@ def unrevivable_issues(
         # report the launch row that names the stage process.
         covered_by_launch = (
             chain_stage
-            and a.get("source") in ("hc", "hc_shell")
+            and row_is_hc(a)
             and not is_chain_launch_argv(argv)
             and has_launch_stage_child(a, agents, tree)
         )
@@ -678,7 +703,7 @@ def unrevivable_issues(
                     "detail": f"chain stage (not revived): {' '.join(argv)}",
                 }
             )
-        if a.get("source") == "other" and not chain_stage:
+        if row_is_other(a) and not chain_stage:
             argv_s = " ".join(argv)
             issues.append(
                 {
@@ -687,13 +712,13 @@ def unrevivable_issues(
                     "detail": f"bare agent process (not under hc or kepler-server): {argv_s}",
                 }
             )
-        if a.get("source") in ("hc", "hc_shell") and a.get("mode") != "print":
+        if row_is_hc(a) and a.get(ROW_MODE) != "print":
             try:
                 launch_argv_plan(a)
             except LaunchArgvError as e:
                 issues.append({"kind": "uncertain_prompt", "entry": a, "detail": str(e)})
             else:
-                conflict = continue_conflict_reason(a, snap.get("agents", []))
+                conflict = continue_conflict_reason(a, agents)
                 if conflict:
                     issues.append({"kind": "continue_conflict", "entry": a, "detail": conflict})
     for path in tmp_handoffs:
@@ -751,19 +776,19 @@ def deploy_hc_report() -> dict[str, Any]:
         pid = _pid_int(fg.get("pid") or t.get("pid"))
         hc_entries.append(
             {
-                "pid": pid,
-                "argv": argv,
-                "source": "hc_shell" if mode == "shell" else "hc",
-                "mode": mode,
+                ROW_PID: pid,
+                ROW_ARGV: argv,
+                ROW_SOURCE: hc_source(mode),
+                ROW_MODE: mode,
             }
         )
         terminals.append(
             {
-                "address": addr,
-                "name": t.get("name") or "",
-                "labels": labels,
-                "cwd": terminal_cwd(t),
-                "argv": argv,
+                ROW_ADDRESS: addr,
+                ROW_NAME: t.get("name") or "",
+                ROW_LABELS: labels,
+                ROW_CWD: terminal_cwd(t),
+                ROW_ARGV: argv,
             }
         )
 
@@ -800,8 +825,8 @@ def deploy_hc_report() -> dict[str, Any]:
 
 def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
     paths: set[str] = set()
-    for a in snap.get("agents", []):
-        for part in a.get("argv") or []:
+    for a in snapshot_agents(snap):
+        for part in a.get(ROW_ARGV) or []:
             for m in re.findall(r"/tmp/[^\s\"']+", str(part)):
                 m = m.rstrip(".,;:)]}>`")
                 if m:

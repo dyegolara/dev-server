@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# test-upgrade-contract.sh - pins the shared upgrade snapshot contract module:
+# source enum, snapshot document shape and per-source row schema.
+set -u
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+pass=0; fail=0; skip=0
+ok()  { echo "PASS: $1"; pass=$((pass+1)); }
+bad() { echo "FAIL: $1"; fail=$((fail+1)); }
+skipd() { echo "SKIP: $1"; skip=$((skip+1)); }
+
+if ! command -v python3 >/dev/null 2>&1; then
+  skipd "python3 not available"
+  echo "PASS=$pass FAIL=$fail SKIP=$skip"
+  exit 0
+fi
+
+check() { # <case-id> <what>
+  if python3 - "$DIR" "$1" >/dev/null 2>&1 <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+case = sys.argv[2]
+sys.path.insert(0, str(root / "scripts" / "lib"))
+import upgrade_contract as c
+
+if case == "sources":
+    assert c.SOURCES == ("hc", "hc_shell", "kepler", "other")
+    assert c.SOURCE_HC in c.HC_SOURCES and c.SOURCE_HC_SHELL in c.HC_SOURCES
+    assert c.SOURCE_KEPLER not in c.HC_SOURCES and c.SOURCE_OTHER not in c.HC_SOURCES
+    assert c.is_hc_source("hc") and c.is_hc_source("hc_shell")
+    assert not c.is_hc_source("kepler") and not c.is_hc_source("other")
+    assert c.is_kepler_source("kepler") and not c.is_kepler_source("hc")
+    assert c.is_other_source("other") and not c.is_other_source("hc")
+    assert c.row_is_hc({"source": "hc"}) and c.row_is_hc({"source": "hc_shell"})
+    assert c.row_is_kepler({"source": "kepler"})
+    assert c.row_is_other({"source": "other"})
+    assert c.hc_source("shell") == c.SOURCE_HC_SHELL
+    assert c.hc_source("tui") == c.SOURCE_HC
+elif case == "document":
+    assert c.DOCUMENT_FIELDS == ("container", "stamp", "counts", "live_agents", "agents")
+    assert c.COUNT_FIELDS == ("kepler", "hc", "other", "shells")
+    assert c.validate_snapshot_document({"agents": []})
+    assert c.validate_snapshot_document({"container": "dev-box", "agents": [{"source": "hc"}]})
+    assert not c.validate_snapshot_document([])
+    assert not c.validate_snapshot_document({"agents": "no"})
+    assert c.snapshot_agents({"agents": [{"source": "hc"}]}) == [{"source": "hc"}]
+    assert c.snapshot_agents({}) == [] and c.snapshot_agents([]) == []
+    assert c.snapshot_agents({"agents": None}) == []
+    try:
+        c.snapshot_agents({"agents": "not-a-list"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("snapshot_agents accepted a non-list agents value")
+    doc = c.snapshot_document("dev-box", "s", {"kepler": 0, "hc": 0, "other": 0, "shells": 0}, 0, [])
+    assert tuple(doc) == c.DOCUMENT_FIELDS
+elif case == "schema":
+    assert set(c.ROW_FIELDS) == set(c.SOURCES)
+    assert set(c.ROW_FIELDS[c.SOURCE_HC]) == set(c.ROW_FIELDS[c.SOURCE_HC_SHELL])
+    assert "address" in c.ROW_FIELDS[c.SOURCE_HC]
+    assert "status" in c.ROW_FIELDS[c.SOURCE_HC] and "created_ms" in c.ROW_FIELDS[c.SOURCE_HC]
+    assert {"kepler_id", "kepler_label"} <= set(c.ROW_FIELDS[c.SOURCE_KEPLER])
+    assert "host_pid" in c.ROW_FIELDS[c.SOURCE_OTHER]
+    assert "address" not in c.ROW_FIELDS[c.SOURCE_KEPLER]
+    assert "address" not in c.ROW_FIELDS[c.SOURCE_OTHER]
+    assert "sources" in c.ROW_MERGE_ADDED_FIELDS
+    for source in c.SOURCES:
+        assert "sources" in c.ROW_OPTIONAL_FIELDS[source]
+    assert {"kepler_id", "chain_stage", "chain_launch_child", "live_address"} <= set(
+        c.ROW_OPTIONAL_FIELDS[c.SOURCE_HC]
+    )
+    assert c.validate_snapshot_row(
+        {"source": "hc", "address": "t1", "cwd": "/wt", "argv": ["claude"], "mode": "tui"}
+    )
+    assert c.validate_snapshot_row(
+        {"source": "hc_shell", "address": "t2", "sources": ["hc_shell"], "live_address": "n2"}
+    )
+    assert not c.validate_snapshot_row({"source": "unknown"})
+    assert not c.validate_snapshot_row({"source": "hc", "bogus": 1})
+    assert not c.validate_snapshot_row([])
+elif case == "builders":
+    hc = c.hc_row(
+        pid=1, address="t1", name="a", cwd="/wt", argv=["claude"], labels={},
+        resume_id=None, mode="tui", status="idle", created_ms=None,
+    )
+    assert tuple(hc) == c.ROW_FIELDS[c.SOURCE_HC]
+    assert hc["source"] == "hc" and c.validate_snapshot_row(hc)
+    shell = c.hc_row(
+        pid=2, address="t2", name=None, cwd="/wt", argv=["bash"], labels={},
+        resume_id=None, mode="shell", status="", created_ms=None,
+    )
+    assert tuple(shell) == c.ROW_FIELDS[c.SOURCE_HC_SHELL]
+    assert shell["source"] == "hc_shell" and c.validate_snapshot_row(shell)
+    kepler = c.kepler_row(
+        pid=3, kepler_id="k1", name="grok", cwd="/k", argv=["grok"], labels={},
+        resume_id="k1", mode="tui", kepler_label="work",
+    )
+    assert tuple(kepler) == c.ROW_FIELDS[c.SOURCE_KEPLER]
+    assert kepler["source"] == "kepler" and c.validate_snapshot_row(kepler)
+    other = c.other_row(
+        pid=4, host_pid=40, name="bash", cwd="", argv=["bash"], labels={},
+        resume_id=None, mode="shell",
+    )
+    assert tuple(other) == c.ROW_FIELDS[c.SOURCE_OTHER]
+    assert other["source"] == "other" and c.validate_snapshot_row(other)
+elif case == "goldens":
+    rows = []
+    for rel in ("snapshot-rows/agents.json", "resume-wrapper/agents.json"):
+        doc = json.loads((root / "scripts" / "goldens" / rel).read_text(encoding="utf-8"))
+        assert c.validate_snapshot_document(doc)
+        rows.extend(c.snapshot_agents(doc))
+    for path in sorted((root / "scripts" / "goldens" / "revive-phases").glob("*.jsonl")):
+        rows.extend(json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
+    assert {row["source"] for row in rows} == set(c.SOURCES)
+    assert all(c.validate_snapshot_row(row) for row in rows)
+else:
+    raise AssertionError(f"unknown case {case}")
+PY
+  then ok "$2"; else bad "$2"; fi
+}
+
+check sources "contract owns the source enum and its predicates"
+check document "contract owns the snapshot document shape and tolerates minimal snapshots"
+check schema "contract owns per-source row fields, optional fields and merge-added fields"
+check builders "contract row builders emit the schema fields with the source derived from mode"
+check goldens "golden snapshot rows validate against the contract schema"
+
+echo "PASS=$pass FAIL=$fail SKIP=$skip"
+[ "$fail" -eq 0 ]
