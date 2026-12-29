@@ -15,6 +15,7 @@ from upgrade_contract import (  # noqa: E402
     COUNT_SHELLS,
     DOC_COUNTS,
     DOC_LIVE_AGENTS,
+    LIVE_READ_LENIENT,
     ROW_ADDRESS,
     ROW_ARGV,
     ROW_CHAIN_LAUNCH_CHILD,
@@ -33,10 +34,12 @@ from upgrade_contract import (  # noqa: E402
     SOURCE_HC_SHELL,
     SOURCE_KEPLER,
     SOURCE_OTHER,
+    LiveReadModeError,
     hc_row,
     hc_source,
     kepler_row,
     other_row,
+    parse_live_read_mode,
     row_is_hc,
     row_is_other,
     snapshot_agents,
@@ -414,15 +417,16 @@ class LiveListError(Exception):
     """hc ls or hc get printed something that is not a terminal list or a terminal."""
 
 
-def ls_addresses(raw: str, strict: bool) -> list[str]:
+def ls_addresses(raw: str, mode: str = LIVE_READ_LENIENT) -> list[str]:
     """Terminal addresses from an hc ls --json body; an unparsable body is no terminals unless strict."""
+    read = parse_live_read_mode(mode)
     try:
         d = json.loads(raw)
     except json.JSONDecodeError:
         d = None
     terms = d.get("terminals") if isinstance(d, dict) else d
     if not isinstance(terms, list):
-        if strict:
+        if read.strict:
             raise LiveListError("hc ls printed unparsable output")
         return []
     out = []
@@ -433,16 +437,17 @@ def ls_addresses(raw: str, strict: bool) -> list[str]:
     return out
 
 
-def gets_map(dirpath: str, strict: bool, skip_finished: bool = False) -> dict[str, dict[str, Any]]:
+def gets_map(dirpath: str, mode: str = LIVE_READ_LENIENT) -> dict[str, dict[str, Any]]:
     """{address: hc get body} from upgrade_write_live_gets' dir: ls, then 1, 2, ... per address.
 
     An address without a body file ended before its hc get and is left out.
-    With skip_finished, so is an address whose body has state "finished"; a
-    body without state is live.
+    With strict-skip-ended, so is an address whose body has state "finished";
+    a body without state is live.
     """
+    read = parse_live_read_mode(mode)
     d = Path(dirpath)
     gets: dict[str, dict[str, Any]] = {}
-    for i, addr in enumerate(ls_addresses((d / "ls").read_text(encoding="utf-8"), strict), start=1):
+    for i, addr in enumerate(ls_addresses((d / "ls").read_text(encoding="utf-8"), read.name), start=1):
         body = d / str(i)
         if not body.exists():
             continue
@@ -452,10 +457,10 @@ def gets_map(dirpath: str, strict: bool, skip_finished: bool = False) -> dict[st
         except json.JSONDecodeError:
             t = None
         if not isinstance(t, dict):
-            if strict:
+            if read.strict:
                 raise LiveListError(f"hc get {addr} printed unparsable output")
             t = {}
-        if skip_finished and t.get("state") == "finished":
+        if read.skip_finished and t.get("state") == "finished":
             continue
         gets[addr] = t
     return gets
@@ -876,16 +881,17 @@ def main() -> None:
         for proc in docker_top_processes():
             print(proc["host_pid"])
     elif cmd in ("ls-addresses", "gets-map"):
-        mode = sys.argv[3] if len(sys.argv) > 3 else ""
-        strict = mode in ("strict", "strict-skip-ended")
+        # A missing mode argument keeps the historical lenient default; an
+        # explicit mode is validated by the contract owner.
+        mode = sys.argv[3] if len(sys.argv) > 3 else LIVE_READ_LENIENT
         try:
             if cmd == "ls-addresses":
                 with open(sys.argv[2], encoding="utf-8") as f:
-                    for a in ls_addresses(f.read(), strict):
+                    for a in ls_addresses(f.read(), mode):
                         print(a)
             else:
-                print(json.dumps(gets_map(sys.argv[2], strict, mode == "strict-skip-ended")))
-        except LiveListError as e:
+                print(json.dumps(gets_map(sys.argv[2], mode)))
+        except (LiveReadModeError, LiveListError) as e:
             sys.exit(str(e))
     elif cmd == "layout-doc":
         # layout-doc <out> -- <hc connect argv...>: the layout document to <out>.

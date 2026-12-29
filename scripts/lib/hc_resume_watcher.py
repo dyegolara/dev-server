@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (
+    RECORD_ADDRESS,
+    RECORD_AGENT,
+    RECORD_ARGV,
+    RECORD_CWD,
+    RECORD_LABELS,
+    RECORD_SESSION_ID,
+    RECORD_SHELL,
+    parse_record_row,
+)
 from upgrade_hc_shared import (
     LaunchArgvError,
     assign_herdr_labels,
@@ -56,21 +66,25 @@ def load_preassigned_rows() -> list[dict[str, Any]]:
 
 
 def order_rows(rows: list[dict[str, Any]], git_map: dict[str, str]) -> list[dict[str, Any]]:
+    parsed = [parse_record_row(r) for r in rows]
     if not git_map:
-        shells = [r for r in rows if r.get("agent") == "shell"]
-        others = [r for r in rows if r.get("agent") != "shell"]
+        shells = [r for r, p in zip(rows, parsed) if p[RECORD_AGENT] == RECORD_SHELL]
+        others = [r for r, p in zip(rows, parsed) if p[RECORD_AGENT] != RECORD_SHELL]
         return shells + others
 
-    def is_repo_main_shell(r: dict[str, Any]) -> bool:
-        if r.get("agent") != "shell":
+    def is_repo_main_shell(p: dict[str, Any]) -> bool:
+        if p[RECORD_AGENT] != RECORD_SHELL:
             return False
-        cwd = r.get("cwd") or ""
+        cwd = p[RECORD_CWD]
         main = git_map.get(cwd)
         return bool(main and cwd == main)
 
-    repo_shells = [r for r in rows if is_repo_main_shell(r)]
-    other_shells = [r for r in rows if r.get("agent") == "shell" and r not in repo_shells]
-    agents = [r for r in rows if r.get("agent") != "shell"]
+    repo_shells = [r for r, p in zip(rows, parsed) if is_repo_main_shell(p)]
+    other_shells = [
+        r for r, p in zip(rows, parsed)
+        if p[RECORD_AGENT] == RECORD_SHELL and r not in repo_shells
+    ]
+    agents = [r for r, p in zip(rows, parsed) if p[RECORD_AGENT] != RECORD_SHELL]
     return repo_shells + agents + other_shells
 
 
@@ -96,14 +110,20 @@ def foreground_agent(term: dict[str, Any]) -> dict[str, Any] | None:
     session = parse_resume(argv)
     if not session:
         return None
-    return {"agent": agent, "session_id": session, "cwd": cwd, "argv": argv}
+    return {
+        RECORD_AGENT: agent,
+        RECORD_SESSION_ID: session,
+        RECORD_CWD: cwd,
+        RECORD_ARGV: argv,
+    }
 
 
 def foreground_matches_row(term: dict[str, Any], row: dict[str, Any]) -> bool:
-    row_agent = row.get("agent") or ""
-    row_argv = list(row.get("argv") or [])
-    row_session = row.get("session_id") or row.get("resume_id")
-    if row_agent == "shell":
+    record = parse_record_row(row)
+    row_agent = record[RECORD_AGENT]
+    row_argv = record[RECORD_ARGV]
+    row_session = record[RECORD_SESSION_ID]
+    if row_agent == RECORD_SHELL:
         inner = resume_wrapper_argv(row_argv)
         if inner is None:
             return False
@@ -139,14 +159,15 @@ def _shell_live_match(
 
 
 def match_live_address(row: dict[str, Any], live_gets: dict[str, dict[str, Any]]) -> str | None:
-    want_labels = labels_from_terminal(row)
-    want_cwd = row.get("cwd") or ""
-    want_argv = list(row.get("argv") or [])
-    normalized = resume_row_as_agent(row)
+    record = parse_record_row(row)
+    want_labels = record[RECORD_LABELS]
+    want_cwd = record[RECORD_CWD]
+    want_argv = record[RECORD_ARGV]
+    normalized = resume_row_as_agent(record)
     want_session = normalized.get("session_id")
     want_agent = normalized.get("agent")
 
-    if want_agent == "shell":
+    if want_agent == RECORD_SHELL:
         for addr, t in live_gets.items():
             argv = terminal_argv(t)
             cwd = terminal_cwd(t)
@@ -185,26 +206,29 @@ def plan_rows(rows: list[dict[str, Any]], live_gets: dict[str, dict[str, Any]]) 
     more Herdr labels, or an unchanged launch argv claim before looser rows,
     via the shared row_specificity helper.
     """
-    claimed = {r.get("address") for r in rows if r.get("address") in live_gets}
+    parsed = [parse_record_row(r) for r in rows]
+    claimed = {
+        record[RECORD_ADDRESS] for record in parsed if record[RECORD_ADDRESS] in live_gets
+    }
     actions: dict[int, dict[str, Any]] = {}
     pending: list[int] = []
-    for i, row in enumerate(rows):
-        if row.get("address") in live_gets:
-            actions[i] = {"action": "live", "row": row}
+    for i, record in enumerate(parsed):
+        if record[RECORD_ADDRESS] in live_gets:
+            actions[i] = {"action": "live", "row": rows[i]}
         else:
             pending.append(i)
     pending.sort(
-        key=lambda i: row_specificity(resume_row_as_agent(rows[i])),
+        key=lambda i: row_specificity(resume_row_as_agent(parsed[i])),
         reverse=True,
     )
     for i in pending:
         row = rows[i]
         free = {a: t for a, t in live_gets.items() if a not in claimed}
-        found = match_live_address(row, free)
+        found = match_live_address(parsed[i], free)
         if found:
             claimed.add(found)
             actions[i] = {"action": "rebind", "row": row, "to": found}
-        elif match_live_address(row, live_gets):
+        elif match_live_address(parsed[i], live_gets):
             actions[i] = {"action": "drop", "row": row}
         else:
             actions[i] = {"action": "launch", "row": row}
@@ -214,11 +238,12 @@ def plan_rows(rows: list[dict[str, Any]], live_gets: dict[str, dict[str, Any]]) 
 def preassign_row_labels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fill missing herdr.space/herdr.tab on every row, so the rows one tick
     launches share one space per cwd. Used for launches only."""
-    agents = [resume_row_as_agent(r) for r in rows]
+    parsed = [parse_record_row(r) for r in rows]
+    agents = [resume_row_as_agent(p) for p in parsed]
     for ag in agents:
         assign_herdr_labels(agents, ag)
     for i, r in enumerate(rows):
-        r["labels"] = dict(agents[i].get("labels") or {})
+        r[RECORD_LABELS] = dict(agents[i].get(RECORD_LABELS) or {})
     return rows
 
 
@@ -302,7 +327,8 @@ def rewrite_layout_after_tick(layout: LayoutDoc, change: TickChange, rpc: DocRpc
 
 def print_job_block_reason(row: dict[str, Any]) -> str | None:
     """Print-job rows keep their argv for matching and record but never relaunch."""
-    if is_print_job(effective_argv(list(row.get("argv") or []))):
+    record = parse_record_row(row)
+    if is_print_job(effective_argv(record[RECORD_ARGV])):
         return "print job (not relaunched)"
     return None
 
@@ -317,16 +343,18 @@ def hc_run_parts(row: dict[str, Any], *, outlive: bool, all_rows: list[dict[str,
     reason = print_job_block_reason(row) or launch_block_reason(row, all_rows)
     if reason is not None:
         raise LaunchArgvError(reason)
-    agents = [resume_row_as_agent(r) for r in all_rows]
+    parsed_rows = [parse_record_row(r) for r in all_rows]
+    record = parse_record_row(row)
+    agents = [resume_row_as_agent(r) for r in parsed_rows]
     for ag in agents:
         assign_herdr_labels(agents, ag)
-    agent = resume_row_as_agent(row)
-    for r, ag in zip(all_rows, agents):
-        if r.get("address") == row.get("address"):
-            agent["labels"] = dict(ag.get("labels") or {})
+    agent = resume_row_as_agent(record)
+    for r, ag in zip(parsed_rows, agents):
+        if r[RECORD_ADDRESS] == record[RECORD_ADDRESS]:
+            agent[RECORD_LABELS] = dict(ag.get(RECORD_LABELS) or {})
             break
     parts = prepare_hc_run_argv(agents, agent, outlive=outlive)
-    return {"argv": parts[1:], "labels": agent["labels"]}
+    return {"argv": parts[1:], "labels": agent[RECORD_LABELS]}
 
 
 def main() -> None:
@@ -381,8 +409,10 @@ def main() -> None:
         found = foreground_agent(json.loads(sys.stdin.read()))
         if not found:
             sys.exit(1)
-        argv_json = json.dumps(found["argv"], separators=(",", ":"))
-        print("\t".join([found["agent"], found["session_id"], found["cwd"], argv_json]))
+        argv_json = json.dumps(found[RECORD_ARGV], separators=(",", ":"))
+        print("\t".join([
+            found[RECORD_AGENT], found[RECORD_SESSION_ID], found[RECORD_CWD], argv_json
+        ]))
     elif cmd == "foreground-matches-row":
         term = json.loads(sys.stdin.read())
         row = json.loads(sys.argv[2])
@@ -400,8 +430,8 @@ def main() -> None:
             sys.exit(1)
         print(json.dumps(out))
     elif cmd == "typed-command":
-        row = json.loads(sys.stdin.read())
-        rows = load_preassigned_rows()
+        row = parse_record_row(json.loads(sys.stdin.read()))
+        rows = [parse_record_row(r) for r in load_preassigned_rows()]
         reason = print_job_block_reason(row) or launch_block_reason(row, rows)
         if reason is not None:
             print(reason, file=sys.stderr)
