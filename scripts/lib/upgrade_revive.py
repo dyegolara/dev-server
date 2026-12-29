@@ -13,6 +13,22 @@ from pathlib import Path
 from typing import Any, Callable, Literal, NamedTuple, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (  # noqa: E402
+    DOC_AGENTS,
+    ROW_ADDRESS,
+    ROW_ARGV,
+    ROW_CWD,
+    ROW_KEPLER_ID,
+    ROW_LABELS,
+    ROW_LIVE_ADDRESS,
+    ROW_MODE,
+    ROW_NAME,
+    ROW_PID,
+    row_is_hc,
+    row_is_hc_shell,
+    row_is_kepler,
+    snapshot_agents,
+)
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
     MATCH_LABELS,
@@ -134,7 +150,7 @@ def is_attach_argv(argv: list[str]) -> bool:
 
 
 def is_attach_row(row: dict[str, Any]) -> bool:
-    return is_attach_argv(row.get("argv") or [])
+    return is_attach_argv(row.get(ROW_ARGV) or [])
 
 
 def attach_target_index(argv: list[str]) -> int | None:
@@ -171,10 +187,10 @@ class AttachGraph:
         self.addr_idx: dict[str, int] = {}
         self.name_idx: dict[str, list[int]] = defaultdict(list)
         for i, r in enumerate(rows):
-            a = r.get("address")
+            a = r.get(ROW_ADDRESS)
             if a:
                 self.addr_idx[str(a)] = i
-            n = r.get("name")
+            n = r.get(ROW_NAME)
             if n:
                 self.name_idx[str(n)].append(i)
         # An unparseable attach argv degrades that row, not the whole plan.
@@ -184,7 +200,7 @@ class AttachGraph:
             if not is_attach_row(r):
                 continue
             try:
-                attach_target_index(r.get("argv") or [])
+                attach_target_index(r.get(ROW_ARGV) or [])
             except ValueError as e:
                 self.errors[i] = str(e)
 
@@ -195,7 +211,7 @@ class AttachGraph:
         """Resolve row i's attach target through the cascade both callers share."""
         if i in self.errors:
             return ResolvedTarget("error", error=self.errors[i])
-        argv = self.rows[i].get("argv") or []
+        argv = self.rows[i].get(ROW_ARGV) or []
         ti = attach_target_index(argv)
         if ti is None:
             return ResolvedTarget("none")
@@ -226,7 +242,7 @@ class AttachGraph:
 
     def attach_info(self, i: int, found: dict[int, str]) -> AttachInfo:
         """Expected argv and missing target for attach row i given matched live addresses."""
-        argv = list(self.rows[i].get("argv") or [])
+        argv = list(self.rows[i].get(ROW_ARGV) or [])
         resolved = self.resolve_target(i)
         if resolved.kind == "error":
             return AttachInfo(expected_argv=argv, missing_target=None, error=resolved.error)
@@ -284,10 +300,10 @@ def match_terminal(
     Without a resume id the argv is the snapshot's or the one the revive launches;
     a terminal with the snapshot's own argv wins.
     """
-    sargv = snap.get("argv") or []
+    sargv = snap.get(ROW_ARGV) or []
     sresume = snapshot_resume_id(snap)
-    scwd = snap.get("cwd")
-    slabels = snap.get("labels") or {}
+    scwd = snap.get(ROW_CWD)
+    slabels = snap.get(ROW_LABELS) or {}
 
     def matches(argv: list[str], t: dict[str, Any]) -> bool:
         cwd = terminal_cwd(t)
@@ -313,7 +329,7 @@ def match_terminal(
 
 def revive_match(live_gets: dict[str, dict], row: dict[str, Any]) -> str | None:
     """match_terminal as the revive uses it: a resumed terminal that only lacks labels is back."""
-    resumable = bool(snapshot_resume_id(row) and row.get("cwd"))
+    resumable = bool(snapshot_resume_id(row) and row.get(ROW_CWD))
     return match_terminal(live_gets, row, check_labels=not resumable)
 
 
@@ -344,7 +360,7 @@ def _snapshot_row_for_live_term(agents: list[dict[str, Any]], term: dict[str, An
     addr = term.get("address")
     if addr:
         for row in agents:
-            if row.get("address") == addr:
+            if row.get(ROW_ADDRESS) == addr:
                 return row
     live_gets = {str(addr): _report_term_to_get_body(term)} if addr else {}
     if not live_gets:
@@ -357,13 +373,13 @@ def _snapshot_row_for_live_term(agents: list[dict[str, Any]], term: dict[str, An
 
 def snapshot_covers_live_labels(snap: dict[str, Any], report: dict[str, Any]) -> bool:
     """A fresh full snapshot must carry every Herdr label the live terminals have."""
-    agents = [a for a in (snap.get("agents") or []) if a.get("source") in ("hc", "hc_shell")]
+    agents = [a for a in snapshot_agents(snap) if row_is_hc(a)]
     for term in report.get("terminals") or []:
         live_lb = labels_from_terminal(term)
         if not any(live_lb.get(k) for k in MATCH_LABELS):
             continue
         row = _snapshot_row_for_live_term(agents, term)
-        if not row or not _live_labels_required_in_snap(row.get("labels") or {}, live_lb):
+        if not row or not _live_labels_required_in_snap(row.get(ROW_LABELS) or {}, live_lb):
             return False
     return True
 
@@ -379,7 +395,7 @@ def match_attach_row(
     if detail.missing_target is not None or detail.error is not None:
         return None
     trial = dict(row)
-    trial["argv"] = detail.expected_argv
+    trial[ROW_ARGV] = detail.expected_argv
     return match({a: t for a, t in live_gets.items() if a not in used}, trial)
 
 
@@ -487,16 +503,16 @@ class AttachPlan:
 
         A pending target absent from launched failed its own launch.
         """
-        addresses = {str((rec.get("row") or {}).get("address")) for rec in launched}
+        addresses = {str((rec.get("row") or {}).get(ROW_ADDRESS)) for rec in launched}
         return any(
-            j in self.pending and str(self.rows[j].get("address")) in addresses
+            j in self.pending and str(self.rows[j].get(ROW_ADDRESS)) in addresses
             for j in self.graph.resolve_target(i).row_indices
         )
 
 
 def attach_phase_plan(snap: dict[str, Any], live_gets: dict[str, dict]) -> AttachPlan:
     """One attach-phase plan: revived rows, attach graph, matching and launch order."""
-    revived = [a for a in snap.get("agents", []) if is_revived_by_hc(a)]
+    revived = [a for a in snapshot_agents(snap) if is_revived_by_hc(a)]
     graph = AttachGraph(revived)
     found = match_snapshot_rows(live_gets, revived, match_terminal, graph=graph)
     attach_idx = graph.attach_indices()
@@ -537,17 +553,17 @@ def is_chain_stage_row(row: dict[str, Any]) -> bool:
 
 def is_revived_by_hc(row: dict[str, Any]) -> bool:
     return (
-        row.get("source") in ("hc", "hc_shell")
-        and row.get("mode") != "print"
+        row_is_hc(row)
+        and row.get(ROW_MODE) != "print"
         and not is_chain_stage_row(row)
     )
 
 
 def is_deploy_excluded_shell(agent: dict[str, Any]) -> bool:
     """Plain hc shells with no Herdr labels: deploy N/N never reports them missing."""
-    if agent.get("source") != "hc_shell":
+    if not row_is_hc_shell(agent):
         return False
-    lb = agent.get("labels") or {}
+    lb = agent.get(ROW_LABELS) or {}
     if not isinstance(lb, dict):
         return True
     return not lb.get("herdr.space") and not lb.get("herdr.tab")
@@ -560,14 +576,14 @@ def nn_matches(
 ) -> tuple[list[dict], dict[int, str]]:
     """The N/N rows and {row index: live address}: the one matching the verifier and the layout map share."""
     expected = []
-    for a in before.get("agents", []):
+    for a in snapshot_agents(before):
         # Kepler rows are verified by the Kepler revive's own `revived N/M`.
-        if a.get("source") == "kepler":
+        if row_is_kepler(a):
             continue
         # A chain stage is unrevivable end to end and is never required back.
         if is_chain_stage_row(a):
             continue
-        if a.get("mode") == "print" and not acked_print:
+        if a.get(ROW_MODE) == "print" and not acked_print:
             continue
         expected.append(a)
     return expected, match_snapshot_rows(live_gets, expected, match_terminal)
@@ -614,9 +630,9 @@ def _approved_loss_rows(
     stage_by_pid: dict[int, int] = {}
     for i, item in primary.items():
         row = rows[i]
-        if item.get("kind") == "chain stage" and row.get("source") in ("hc", "hc_shell"):
+        if item.get("kind") == "chain stage" and row_is_hc(row):
             try:
-                stage_by_pid[int(row.get("pid"))] = i
+                stage_by_pid[int(row.get(ROW_PID))] = i
             except (TypeError, ValueError):
                 continue
     folded = {
@@ -630,13 +646,13 @@ def _approved_nn_matches(
     live_gets: dict[str, dict],
     loss_items: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[int, str], list[dict[str, Any]], list[dict[str, Any]]]:
-    agents = list(before.get("agents") or [])
+    agents = list(snapshot_agents(before))
     loss_map, folded = _approved_loss_rows(agents, loss_items)
     expected: list[dict[str, Any]] = []
     loss_rows: list[dict[str, Any]] = []
     loss_items_by_row: list[dict[str, Any]] = []
     for i, row in enumerate(agents):
-        if row.get("source") == "kepler":
+        if row_is_kepler(row):
             continue
         if i in loss_map:
             loss_rows.append(row)
@@ -738,11 +754,11 @@ def verify_final(
             if m and int(m.group(1)) == 0:
                 missing_kepler_ids = set(expected_ids)
     kepler_rows = {
-        str(row.get("kepler_id")): row
-        for row in before.get("agents") or []
-        if row.get("source") == "kepler"
-        and row.get("kepler_id") is not None
-        and str(row.get("kepler_id")) != ""
+        str(row.get(ROW_KEPLER_ID)): row
+        for row in snapshot_agents(before)
+        if row_is_kepler(row)
+        and row.get(ROW_KEPLER_ID) is not None
+        and str(row.get(ROW_KEPLER_ID)) != ""
     }
     missing_kepler: list[dict[str, Any]] = []
     for kid in sorted(missing_kepler_ids):
@@ -798,7 +814,7 @@ def revive_address_map(
         expected, found, _, _ = _approved_nn_matches(before, live_gets, loss_items)
     else:
         expected, found = nn_matches(before, live_gets, acked_print)
-    return {str(expected[i]["address"]): addr for i, addr in found.items() if expected[i].get("address")}
+    return {str(expected[i][ROW_ADDRESS]): addr for i, addr in found.items() if expected[i].get(ROW_ADDRESS)}
 
 
 def format_layout_mismatch(m: dict[str, Any]) -> str:
@@ -844,13 +860,13 @@ MISSING_LINE_STYLE = {
 
 def format_missing_line(a: dict[str, Any], style: str, error_reason: str | None = None) -> str:
     prefix, step = MISSING_LINE_STYLE[style]
-    lb = a.get("labels") or {}
+    lb = a.get(ROW_LABELS) or {}
     labels_s = ",".join(f"{k}={v}" for k, v in sorted(lb.items()) if v) or "-"
-    argv_s = " ".join(a.get("argv") or [])
+    argv_s = " ".join(a.get(ROW_ARGV) or [])
     reason = error_reason or f"not live after {step}"
     line = (
-        f"{prefix} address={a.get('address') or '-'} name={a.get('name') or '-'} "
-        f"labels={labels_s} cwd={a.get('cwd')} argv={argv_s} reason={reason}"
+        f"{prefix} address={a.get(ROW_ADDRESS) or '-'} name={a.get(ROW_NAME) or '-'} "
+        f"labels={labels_s} cwd={a.get(ROW_CWD)} argv={argv_s} reason={reason}"
     )
     # One physical line per row, so grep keeps the reason when a prompt has newlines.
     return line.replace("\n", "\\n")
@@ -1066,8 +1082,8 @@ def is_repo_space_row(a: dict[str, Any], git_worktree: dict[str, str]) -> bool:
     """
     if is_attach_row(a):
         return False
-    cwd = a.get("cwd") or ""
-    return bool(cwd) and git_worktree.get(cwd) == cwd and bool((a.get("labels") or {}).get("herdr.space"))
+    cwd = a.get(ROW_CWD) or ""
+    return bool(cwd) and git_worktree.get(cwd) == cwd and bool((a.get(ROW_LABELS) or {}).get("herdr.space"))
 
 
 def repo_spaces_needed(
@@ -1090,13 +1106,13 @@ def repo_spaces_needed(
                 return sp
         return None
 
-    agents = [a for a in snap.get("agents", []) if not is_chain_stage_row(a)]
+    agents = [a for a in snapshot_agents(snap) if not is_chain_stage_row(a)]
     for a in agents:
         if is_repo_space_row(a, git_worktree):
-            main = a["cwd"]
-            by_main[main] = {"main": main, "space": a["labels"]["herdr.space"], "from_snapshot": True}
+            main = a[ROW_CWD]
+            by_main[main] = {"main": main, "space": a[ROW_LABELS]["herdr.space"], "from_snapshot": True}
         elif is_attach_row(a):
-            main = a.get("cwd") or ""
+            main = a.get(ROW_CWD) or ""
             space = labels_from_terminal(a).get("herdr.space")
             if main and git_worktree.get(main) == main and space:
                 attach_spaces.setdefault(main, space)
@@ -1104,7 +1120,7 @@ def repo_spaces_needed(
     needed: list[dict[str, Any]] = []
     worktree_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for a in agents:
-        cwd = a.get("cwd") or ""
+        cwd = a.get(ROW_CWD) or ""
         main = git_worktree.get(cwd)
         if not main or cwd == main:
             continue
@@ -1124,26 +1140,26 @@ def repo_spaces_needed(
                 by_main[main] = {"main": main, "space": space, "from_snapshot": False}
         for a in group_agents:
             assign_herdr_labels(agents, a)
-            labels = dict(a.get("labels") or {})
+            labels = dict(a.get(ROW_LABELS) or {})
             if labels.get("herdr.space") != space:
                 labels["herdr.space"] = space
-                a["labels"] = labels
+                a[ROW_LABELS] = labels
     return needed
 
 
 def find_attach_row_index(rows: list[dict[str, Any]], row: dict[str, Any]) -> int | None:
     """Index of an attach row in rows: by address, else by cwd, name and argv."""
-    addr = row.get("address")
+    addr = row.get(ROW_ADDRESS)
     if addr:
         for i, a in enumerate(rows):
-            if is_attach_row(a) and str(a.get("address")) == str(addr):
+            if is_attach_row(a) and str(a.get(ROW_ADDRESS)) == str(addr):
                 return i
     for i, a in enumerate(rows):
         if (
             is_attach_row(a)
-            and a.get("cwd") == row.get("cwd")
-            and a.get("name") == row.get("name")
-            and (a.get("argv") or []) == (row.get("argv") or [])
+            and a.get(ROW_CWD) == row.get(ROW_CWD)
+            and a.get(ROW_NAME) == row.get(ROW_NAME)
+            and (a.get(ROW_ARGV) or []) == (row.get(ROW_ARGV) or [])
         ):
             return i
     return None
@@ -1165,7 +1181,7 @@ def cmd_fallback_cmd(args: list[str]) -> None:
     with open(os.environ["UPGRADE_SNAPSHOT_FILE"], encoding="utf-8") as f:
         snap = json.load(f)
     row = json.load(sys.stdin)
-    agents = list(snap.get("agents", []))
+    agents = list(snapshot_agents(snap))
     if launch_block_reason(row, agents) is not None or launch_argv_plan(row).had_prompt:
         sys.exit(NO_FALLBACK_EXIT)
     launched = prepare_hc_run_argv(
@@ -1201,16 +1217,16 @@ def cmd_attach_rewrite(args: list[str]) -> None:
     plan = AttachPlan.load(plan_path)
 
     def fail(kind: str, message: str) -> NoReturn:
-        write_revive_error(row.get("address"), message, kind)
+        write_revive_error(row.get(ROW_ADDRESS), message, kind)
         sys.exit(1)
 
     idx = find_attach_row_index(plan.rows, row)
     if idx is None:
         try:
-            attach_target_index(row.get("argv") or [])
+            attach_target_index(row.get(ROW_ARGV) or [])
         except ValueError as e:
             fail(KIND_UNPARSEABLE_ATTACH, str(e))
-        ident = row.get("address") or row.get("name") or "-"
+        ident = row.get(ROW_ADDRESS) or row.get(ROW_NAME) or "-"
         fail(KIND_MISSING_PLAN_ENTRY, f"attach row {ident} has no entry in the attach plan")
     detail = plan.attach_info(idx)
     if detail.error is not None:
@@ -1227,7 +1243,7 @@ def cmd_attach_rewrite(args: list[str]) -> None:
     if detail.missing_target:
         fail(KIND_MISSING_TARGET, f"target {detail.missing_target} was not revived")
     out = dict(row)
-    out["argv"] = list(detail.expected_argv)
+    out[ROW_ARGV] = list(detail.expected_argv)
     plan.add_pending(idx, plan_path)
     print(json.dumps(out))
 
@@ -1236,7 +1252,7 @@ def cmd_launched_record(args: list[str]) -> None:
     row = json.load(sys.stdin)
     addr = run_output_address(os.environ.get("UPGRADE_HC_OUTPUT", ""))
     if not addr:
-        write_revive_error(row.get("address"), NO_ADDRESS_REASON, KIND_NO_ADDRESS)
+        write_revive_error(row.get(ROW_ADDRESS), NO_ADDRESS_REASON, KIND_NO_ADDRESS)
         sys.exit(1)
     print(json.dumps({"address": addr, "row": row}))
 
@@ -1251,17 +1267,17 @@ def cmd_settle_not_live_errors(args: list[str]) -> None:
     # Records a not_live revive error for each launched row no longer live.
     for rec in settle_missing(args[0], args[1]):
         row = rec.get("row") or {}
-        write_revive_error(row.get("address"), NOT_LIVE_REASON, KIND_NOT_LIVE)
+        write_revive_error(row.get(ROW_ADDRESS), NOT_LIVE_REASON, KIND_NOT_LIVE)
 
 
 def cmd_not_live_error(args: list[str]) -> None:
     row = json.load(sys.stdin)
-    write_revive_error(row.get("address"), NOT_LIVE_REASON, KIND_NOT_LIVE)
+    write_revive_error(row.get(ROW_ADDRESS), NOT_LIVE_REASON, KIND_NOT_LIVE)
 
 
 def cmd_no_argv_error(args: list[str]) -> None:
     row = json.load(sys.stdin)
-    write_revive_error(row.get("address"), NO_ARGV_REASON, KIND_NO_ARGV)
+    write_revive_error(row.get(ROW_ADDRESS), NO_ARGV_REASON, KIND_NO_ARGV)
 
 
 def cmd_builder_error(args: list[str]) -> None:
@@ -1273,7 +1289,7 @@ def cmd_builder_error(args: list[str]) -> None:
         os.environ.get("UPGRADE_BUILDER_RC", "?"),
         os.environ.get("UPGRADE_BUILDER_STDERR", ""),
     )
-    write_revive_error(row.get("address"), reason, KIND_BUILDER_ERROR)
+    write_revive_error(row.get(ROW_ADDRESS), reason, KIND_BUILDER_ERROR)
     print(reason)
 
 
@@ -1284,7 +1300,7 @@ def cmd_live_refresh_errors(args: list[str]) -> None:
     reason = live_refresh_reason(args[1].strip() if len(args) > 1 else "")
     for rec in load_launched(args[0]):
         row = rec.get("row") or {}
-        write_revive_error(row.get("address"), reason, KIND_LIVE_REFRESH)
+        write_revive_error(row.get(ROW_ADDRESS), reason, KIND_LIVE_REFRESH)
 
 
 def cmd_hc_cmd(args: list[str]) -> None:
@@ -1292,7 +1308,7 @@ def cmd_hc_cmd(args: list[str]) -> None:
     with open(os.environ["UPGRADE_SNAPSHOT_FILE"], encoding="utf-8") as f:
         snap = json.load(f)
     agent = json.load(sys.stdin)
-    agents = list(snap.get("agents", []))
+    agents = list(snapshot_agents(snap))
     reason = launch_block_reason(agent, agents)
     if reason is not None:
         print(reason, file=sys.stderr)
@@ -1308,12 +1324,12 @@ def cmd_missing_labels(args: list[str]) -> None:
     # A row assign-labels matched: "matched", its live address, then each
     # row label the live terminal does not carry (k=v), one per line.
     row = json.load(sys.stdin)
-    addr = row.get("live_address")
+    addr = row.get(ROW_LIVE_ADDRESS)
     if addr:
         have = labels_from_terminal(load_live_gets("UPGRADE_LIVE_GETS_FILE").get(addr, {}))
         print("matched")
         print(addr)
-        for k, v in (row.get("labels") or {}).items():
+        for k, v in (row.get(ROW_LABELS) or {}).items():
             if have.get(k) != str(v):
                 print(f"{k}={v}")
 
@@ -1352,7 +1368,7 @@ def cmd_revive_rows(args: list[str]) -> None:
     snap = json.load(sys.stdin)
     rows = [
         a
-        for a in snap.get("agents", [])
+        for a in snapshot_agents(snap)
         if is_revived_by_hc(a)
         and not is_attach_row(a)
         and is_repo_space_row(a, wt) == (phase == "repo-space")
@@ -1371,7 +1387,7 @@ def cmd_snapshot_covers_labels(args: list[str]) -> None:
 
 def cmd_has_revivable(_args: list[str]) -> None:
     snap = json.load(sys.stdin)
-    print("yes" if any(is_revived_by_hc(a) for a in snap.get("agents", [])) else "no")
+    print("yes" if any(is_revived_by_hc(a) for a in snapshot_agents(snap)) else "no")
 
 
 def cmd_verify_final(_args: list[str]) -> None:
@@ -1445,7 +1461,7 @@ def cmd_print_missing(args: list[str]) -> None:
     data = json.load(sys.stdin)
     run_errors = load_run_errors(os.environ.get("UPGRADE_REVIVE_ERRORS"))
     for a in data.get("missing", []):
-        print(format_missing_line(a, style, run_errors.get(str(a.get("address")))))
+        print(format_missing_line(a, style, run_errors.get(str(a.get(ROW_ADDRESS)))))
     prefix = MISSING_LINE_STYLE[style][0]
     for item in data.get("missing_kepler") or []:
         if isinstance(item, dict):
@@ -1459,7 +1475,7 @@ def cmd_print_missing(args: list[str]) -> None:
 def cmd_run_error(args: list[str]) -> None:
     row = json.loads(sys.stdin.read())
     err = hc_run_error_text(os.environ.get("UPGRADE_HC_OUTPUT", ""), os.environ.get("UPGRADE_HC_RC", "?"))
-    write_revive_error(row.get("address"), err, KIND_HC_RUN)
+    write_revive_error(row.get(ROW_ADDRESS), err, KIND_HC_RUN)
 
 
 def cmd_run_error_text(args: list[str]) -> None:
@@ -1471,25 +1487,25 @@ def cmd_assign_labels(args: list[str]) -> None:
     # live address that backs it.
     snap = json.load(sys.stdin)
     live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
-    agents = list(snap.get("agents", []))
+    agents = list(snapshot_agents(snap))
     revived = [a for a in agents if is_revived_by_hc(a)]
     found = match_snapshot_rows(live_gets, revived, revive_match)
     for i, a in enumerate(revived):
-        a.pop("live_address", None)
+        a.pop(ROW_LIVE_ADDRESS, None)
         if i in found:
-            a["live_address"] = found[i]
+            a[ROW_LIVE_ADDRESS] = found[i]
     # A row without herdr.tab, launched or matched (the boot-time watcher may
     # have relaunched it with a minted one), takes the snapshot document tab that
     # held its pane, unless its space is not that tab's space.
     layout = load_layout(os.environ.get("UPGRADE_LAYOUT_FILE"))
     doc = layout["value"] if layout else None
-    panes = [("", "") if (a.get("labels") or {}).get("herdr.tab")
-             else document_tab_of(doc, a.get("address") or "") or ("", "") for a in revived]
+    panes = [("", "") if (a.get(ROW_LABELS) or {}).get("herdr.tab")
+             else document_tab_of(doc, a.get(ROW_ADDRESS) or "") or ("", "") for a in revived]
     # A row without herdr.space takes its folder's: a snapshot one (its
     # pane's when the folder has several), else a pane's, else one a matched
     # terminal has. This runs before any id is minted.
-    cwds = [a.get("cwd") or "" for a in revived]
-    snapshot = [(c, (a.get("labels") or {}).get("herdr.space")) for c, a in zip(cwds, revived)]
+    cwds = [a.get(ROW_CWD) or "" for a in revived]
+    snapshot = [(c, (a.get(ROW_LABELS) or {}).get("herdr.space")) for c, a in zip(cwds, revived)]
     document = [(c, space_id) for c, (space_id, _) in zip(cwds, panes)]
     live = [(cwds[i], labels_from_terminal(live_gets[found[i]]).get("herdr.space")) for i in sorted(found)]
     folder_space: dict[str, str] = {}
@@ -1497,14 +1513,14 @@ def cmd_assign_labels(args: list[str]) -> None:
         if space:
             folder_space.setdefault(cwd, space)
     for a, cwd, (space_id, tab_id) in zip(revived, cwds, panes):
-        labels = dict(a.get("labels") or {})
+        labels = dict(a.get(ROW_LABELS) or {})
         if not labels.get("herdr.space"):
             space = space_id if space_id and (cwd, space_id) in snapshot else folder_space.get(cwd)
             if space:
                 labels["herdr.space"] = space
         if tab_id and (labels.get("herdr.space") or space_id) == space_id:
             labels["herdr.tab"] = tab_id
-        a["labels"] = labels
+        a[ROW_LABELS] = labels
     # Ids are minted only for rows to launch.
     launch = [a for i, a in enumerate(revived) if i not in found]
     launch_ids = {id(a) for a in launch}
@@ -1512,17 +1528,17 @@ def cmd_assign_labels(args: list[str]) -> None:
         a
         for a in agents
         if not is_chain_stage_row(a)
-        and (id(a) in launch_ids or (a.get("labels") or {}).get("herdr.space"))
+        and (id(a) in launch_ids or (a.get(ROW_LABELS) or {}).get("herdr.space"))
     ]
     for a in launch:
         assign_herdr_labels(group, a)
-    snap["agents"] = agents
+    snap[DOC_AGENTS] = agents
     print(json.dumps(snap))
 
 
 def cmd_gets_cwds(args: list[str]) -> None:
     # {"agents": [{"cwd"}]} for upgrade_git_worktree_map, from a live gets map on stdin.
-    print(json.dumps({"agents": [{"cwd": terminal_cwd(t)} for t in json.load(sys.stdin).values()]}))
+    print(json.dumps({DOC_AGENTS: [{ROW_CWD: terminal_cwd(t)} for t in json.load(sys.stdin).values()]}))
 
 
 def cmd_herdr_payload(args: list[str]) -> None:
