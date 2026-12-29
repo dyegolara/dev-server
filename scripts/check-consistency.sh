@@ -68,7 +68,7 @@ fi
 # internal test-seam names: the seam registry's TEST_SEAM_ENV_KEYS is the single
 # source and docker/seam-clearing.sh is the generated boot-clearing artifact.
 # Regenerate and compare (lockfile-style freshness); nothing parses entrypoint
-# bash or README (ADR-0022 decision 2).
+# bash or docs/api.md (ADR-0022 decision 2).
 seam_pin_skipped=0
 if command -v node >/dev/null 2>&1; then
   generated_seams="$(mktemp)"

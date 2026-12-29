@@ -579,3 +579,4 @@ Tests pass these overrides as CLI flags on the process invocation:
 - `OPENCODE_GO_API_KEY` is accepted as a first-boot import alias only
   (ADR-0022 decision 7); it is never stored as a provider or published.
   `OPENCODE_API_KEY` is `opencode-go`'s own key variable and the only one
+  written to the session env.

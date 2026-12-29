@@ -34,7 +34,7 @@ cannot run them. The guard itself is still covered in the image through
 evaporates on recreation; the image-gap path is `doctor --report-gap`, not a
 live install), and moving the cases to a make-only script (the same coverage
 loss with an extra file). This decision needs a durable record; this
-paragraph, the test's header and the README's
+paragraph, the test's header and CONTRIBUTING.md's
 local-checks note are that record. The rest of the suite uses the same
 host-conditional pattern: the lifecycle test skips without PostgreSQL server
 binaries, without a free port, or when a server already listens on 5432, that
@@ -98,5 +98,5 @@ named behavior. A new check joins the suite by matching `test-*.sh`; a new
 host-dependent skip names its missing tool and reason in one `SKIP` line; a
 Local Postgres connection parameter changes one library helper, while a
 negative-contract token or file changes its two test sites; and the deploy
-test's header and the README's local-checks note point here for the rules they
+test's header and CONTRIBUTING.md's local-checks note point here for the rules they
 state.
