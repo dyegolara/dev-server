@@ -3,7 +3,7 @@
 # Fixtures never touch the real daemon: every case builds a fake bin dir.
 # Skips the Makefile build and version-guard cases when make is not installed.
 # That skip is accepted on purpose: the repo checks must also
-# run inside the image, which has no make, so reverting it would break them.
+# run on a host without make, so reverting it would break them there.
 # ADR-0013 records the suite's shape: the runner, this skip and the helpers.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"

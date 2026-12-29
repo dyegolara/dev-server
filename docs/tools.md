@@ -52,6 +52,10 @@ The image ships a working browser stack (ADR-0003): a fresh instance drives a br
   into the home at boot and registered as OpenCode commands.
 - **Cost.** Roughly 615 MB: 51 MB for agent-browser, 379 MB for Maestro, and
   184 MB for the JRE. Regenerate the counts inside the image with `du -sm /usr/local/lib/node_modules/agent-browser /opt/maestro /usr/lib/jvm/java-17-openjdk-*`.
+  [ADR-0014](adr/0014-agent-browser-and-maestro-in-the-image.md) states an
+  earlier measurement of roughly 680 MB: 116 MB for agent-browser, 379 MB for
+  Maestro, and 185 MB for the JRE. That ADR stays unchanged under decision 7
+  of spec #31.
 
 ## Local Postgres
 
