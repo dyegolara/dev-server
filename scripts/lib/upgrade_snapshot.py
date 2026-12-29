@@ -44,6 +44,7 @@ from upgrade_contract import (  # noqa: E402
     row_is_other,
     snapshot_agents,
     snapshot_document,
+    validate_snapshot_document,
 )
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
@@ -839,9 +840,22 @@ def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
     return sorted(paths)
 
 
+def _read_json_file(path: str, command: str, *, stdin_dash: bool = False) -> Any:
+    """Read a JSON payload for a named subcommand, failing with its name and cause."""
+    try:
+        raw = sys.stdin.read() if stdin_dash and path == "-" else Path(path).read_text(encoding="utf-8")
+        return json.loads(raw)
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
+        sys.exit(f"upgrade_snapshot.py {command}: {e}")
+
+
 def main() -> None:
     if len(sys.argv) < 2:
-        sys.exit("usage: upgrade_snapshot.py build|line|txt|issues|argv-tmp <args>")
+        sys.exit(
+            "usage: upgrade_snapshot.py build|line|txt|issues|argv-tmp|kepler-csv|"
+            "validate-hc-get|validate-kepler|validate-snapshot|validate-issues|"
+            "snapshot-cwds|cwd-ok-json|copy-issue-rows|pairs-map <args>"
+        )
     cmd = sys.argv[1]
     if cmd == "build":
         container = sys.argv[2]
@@ -900,6 +914,119 @@ def main() -> None:
         handoffs = [ln for ln in os.environ.get("UPGRADE_TMP_HANDOFFS", "").splitlines() if ln.strip()]
         argv_paths = [ln for ln in os.environ.get("UPGRADE_TMP_ARGV", "").splitlines() if ln.strip()]
         print(json.dumps(unrevivable_issues(snap, container, user, stamp, cwd_ok, handoffs, argv_paths), indent=2))
+    elif cmd == "kepler-csv":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py kepler-csv <snapshot-file>")
+        snap = _read_json_file(sys.argv[2], cmd)
+        try:
+            if not validate_snapshot_document(snap):
+                raise ValueError("snapshot is not an object with an agents list")
+            raw = sys.stdin.read()
+            sessions = [] if not raw.strip() else json.loads(raw)
+            if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
+                raise ValueError("kepler sessions must be a JSON list of objects")
+            excluded = set()
+            for a in snapshot_agents(snap):
+                if not isinstance(a, dict):
+                    raise ValueError("snapshot agent row is not an object")
+                if row_is_hc(a) and a.get(ROW_KEPLER_ID):
+                    excluded.add(str(a[ROW_KEPLER_ID]))
+            rows = []
+            for s in sessions:
+                if not s.get("process"):
+                    continue
+                try:
+                    sid, adapter, state = s["id"], s["adapterId"], s["state"]
+                except KeyError as e:
+                    raise ValueError(f"kepler session missing field {e.args[0]!r}") from None
+                label = (s.get("label") or "").replace(",", " ")
+                if str(sid) not in excluded:
+                    rows.append((sid, adapter, state, label))
+        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
+            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+        print("id,adapter,state,label")
+        for row in rows:
+            print(*row, sep=",")
+    elif cmd == "validate-hc-get":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py validate-hc-get <file>")
+        if not isinstance(_read_json_file(sys.argv[2], cmd), dict):
+            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON object")
+    elif cmd == "validate-kepler":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py validate-kepler <file>")
+        body = _read_json_file(sys.argv[2], cmd)
+        if not isinstance(body, list) or not all(isinstance(s, dict) for s in body):
+            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON list of session objects")
+    elif cmd == "validate-snapshot":
+        if len(sys.argv) > 3:
+            sys.exit("usage: upgrade_snapshot.py validate-snapshot [<file>|-]")
+        src = sys.argv[2] if len(sys.argv) > 2 else "-"
+        snap = _read_json_file(src, cmd, stdin_dash=True)
+        if not validate_snapshot_document(snap):
+            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON object with an agents list")
+    elif cmd == "validate-issues":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py validate-issues <file>")
+        issues = _read_json_file(sys.argv[2], cmd)
+        if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
+            sys.exit(f"upgrade_snapshot.py {cmd}: expected a JSON list of issue objects")
+    elif cmd == "snapshot-cwds":
+        args = sys.argv[2:]
+        if args not in ([], ["--unique"]):
+            sys.exit("usage: upgrade_snapshot.py snapshot-cwds [--unique]")
+        try:
+            snap = json.load(sys.stdin)
+            if not validate_snapshot_document(snap):
+                raise ValueError("snapshot is not an object with an agents list")
+            cwds = []
+            for a in snapshot_agents(snap):
+                if not isinstance(a, dict):
+                    raise ValueError("snapshot agent row is not an object")
+                cwd = a.get(ROW_CWD) or ""
+                if cwd:
+                    cwds.append(cwd)
+            if args == ["--unique"]:
+                cwds = list(dict.fromkeys(cwds))
+        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
+            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+        for cwd in cwds:
+            print(cwd)
+    elif cmd == "cwd-ok-json":
+        if len(sys.argv) != 3:
+            sys.exit("usage: upgrade_snapshot.py cwd-ok-json <cwd-file>")
+        out: dict[str, bool] = {}
+        try:
+            with open(sys.argv[2], encoding="utf-8") as f:
+                for lineno, line in enumerate(f, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if "\t" not in line:
+                        raise ValueError(f"line {lineno} is not cwd<TAB>0|1: {line!r}")
+                    cwd, ok = line.split("\t", 1)
+                    out[cwd] = ok == "1"
+            print(json.dumps(out))
+        except (OSError, UnicodeError, ValueError) as e:
+            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+    elif cmd == "copy-issue-rows":
+        try:
+            issues = json.load(sys.stdin)
+            if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
+                raise ValueError("expected a JSON list of issue objects")
+            rows = []
+            for i in issues:
+                if i.get("old") and i.get("new"):
+                    rows.append((i.get("kind") or "") + "\t" + i["old"] + "\t" + i["new"])
+        except (UnicodeError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            sys.exit(f"upgrade_snapshot.py {cmd}: {e}")
+        for row in rows:
+            print(row)
+    elif cmd == "pairs-map":
+        a = sys.argv[2:]
+        if len(a) % 2:
+            sys.exit("upgrade_snapshot.py pairs-map: odd number of arguments (expected cwd/main pairs)")
+        print(json.dumps(dict(zip(a[::2], a[1::2]))))
     else:
         sys.exit(f"unknown command {cmd}")
 

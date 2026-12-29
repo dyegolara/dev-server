@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# test-upgrade-subcommands.sh - entry-point contracts for the python
+# subcommands the shared upgrade lib calls in place of inline JSON snippets.
+set -u
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SNAP="$DIR/scripts/lib/upgrade_snapshot.py"
+PLAN="$DIR/scripts/lib/upgrade_plan.py"
+FIX="$(mktemp -d /tmp/test-upgrade-subcommands.XXXXXX)"
+trap 'rm -rf "$FIX"' EXIT
+pass=0; fail=0; skip=0
+ok()  { echo "PASS: $1"; pass=$((pass+1)); }
+bad() { echo "FAIL: $1"; fail=$((fail+1)); }
+skipd() { echo "SKIP: $1"; skip=$((skip+1)); }
+
+if ! command -v python3 >/dev/null 2>&1; then
+  skipd "python3 not available"
+  echo "PASS=$pass FAIL=$fail SKIP=$skip"
+  exit 0
+fi
+
+cat >"$FIX/agents.json" <<'EOF'
+{
+  "container": "dev-box",
+  "stamp": "s",
+  "counts": {"kepler": 0, "hc": 0, "other": 0, "shells": 0},
+  "live_agents": 0,
+  "agents": [
+    {"source": "hc", "address": "t1", "kepler_id": "k-overlap", "cwd": "/config/a", "argv": ["claude"], "mode": "tui"},
+    {"source": "hc_shell", "address": "t2", "kepler_id": "k-shell", "cwd": "/config/a", "argv": ["bash"], "mode": "shell"},
+    {"source": "hc", "address": "t3", "cwd": "/config/b", "argv": ["grok"], "mode": "tui"}
+  ]
+}
+EOF
+cat >"$FIX/kepler.json" <<'EOF'
+[
+  {"id": "k1", "adapterId": "grok", "state": "idle", "label": "first message",
+   "process": {"pid": 201, "cwd": "/config/k", "argv": ["grok", "--resume", "k1"]}},
+  {"id": "k-overlap", "adapterId": "claude-code", "state": "idle", "label": "overlap",
+   "process": {"pid": 101, "cwd": "/config/a", "argv": ["claude", "--resume", "s1"]}},
+  {"id": "k-shell", "adapterId": "bash", "state": "idle", "label": "shell winner",
+   "process": {"pid": 102, "cwd": "/config/a", "argv": ["bash"]}},
+  {"id": "k-no-proc", "adapterId": "grok", "state": "idle", "label": "no process", "process": null},
+  {"id": "k-comma", "adapterId": "opencode", "state": "idle", "label": "PROMPT, with, commas",
+   "process": {"pid": 203, "cwd": "/config/k2", "argv": ["opencode", "--session", "s2"]}}
+]
+EOF
+cat >"$FIX/expected-kepler.csv" <<'EOF'
+id,adapter,state,label
+k1,grok,idle,first message
+k-comma,opencode,idle,PROMPT  with  commas
+EOF
+: >"$FIX/empty"
+
+echo "== upgrade_snapshot.py kepler-csv =="
+rc=0
+python3 "$SNAP" kepler-csv "$FIX/agents.json" <"$FIX/kepler.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-kepler.csv"; then
+  ok "kepler-csv prints hc winners excluded and label commas as spaces"
+else
+  bad "kepler-csv rc=$rc err=$(cat "$FIX/err") out=$(cat "$FIX/out")"
+fi
+printf '%s\n' 'id,adapter,state,label' >"$FIX/expected-header.csv"
+rc=0
+python3 "$SNAP" kepler-csv "$FIX/agents.json" <"$FIX/empty" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-header.csv"; then
+  ok "kepler-csv treats an empty session body as no Kepler server"
+else
+  bad "kepler-csv empty rc=$rc err=$(cat "$FIX/err") out=$(cat "$FIX/out")"
+fi
+printf '%s' '{not-json' >"$FIX/bad.json"
+rc=0
+python3 "$SNAP" kepler-csv "$FIX/agents.json" <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py kepler-csv' "$FIX/err" && [ -s "$FIX/err" ]; then
+  ok "kepler-csv fails malformed sessions with the subcommand named"
+else
+  bad "kepler-csv malformed rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+fi
+rc=0
+python3 "$SNAP" kepler-csv "$FIX/bad.json" <"$FIX/kepler.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py kepler-csv' "$FIX/err"; then
+  ok "kepler-csv fails a malformed snapshot file with the subcommand named"
+else
+  bad "kepler-csv bad snapshot rc=$rc err=$(cat "$FIX/err")"
+fi
+printf '%s' '[{"id":"k1","adapterId":"grok","process":{"pid":1}}]' >"$FIX/kepler-missing.json"
+rc=0
+python3 "$SNAP" kepler-csv "$FIX/agents.json" <"$FIX/kepler-missing.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py kepler-csv' "$FIX/err"; then
+  ok "kepler-csv fails a session row missing a field with the subcommand named"
+else
+  bad "kepler-csv missing row field rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+fi
+
+echo "== upgrade_snapshot.py validate-hc-get =="
+cat >"$FIX/hcget.json" <<'EOF'
+{"address": "t1", "foreground": {"pid": 101}}
+EOF
+rc=0
+python3 "$SNAP" validate-hc-get "$FIX/hcget.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && [ ! -s "$FIX/out" ] && ok "validate-hc-get accepts a JSON object" \
+  || bad "validate-hc-get valid rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-hc-get "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-hc-get' "$FIX/err" \
+  && ok "validate-hc-get fails malformed JSON naming the subcommand" \
+  || bad "validate-hc-get malformed rc=$rc err=$(cat "$FIX/err")"
+printf '%s' '[]' >"$FIX/array.json"
+rc=0
+python3 "$SNAP" validate-hc-get "$FIX/array.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-hc-get' "$FIX/err" \
+  && ok "validate-hc-get fails a non-object naming the subcommand" \
+  || bad "validate-hc-get non-object rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py validate-kepler =="
+printf '%s' '[]' >"$FIX/kepler-empty.json"
+rc=0
+python3 "$SNAP" validate-kepler "$FIX/kepler-empty.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "validate-kepler accepts a JSON session list" \
+  || bad "validate-kepler valid rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-kepler "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-kepler' "$FIX/err" \
+  && ok "validate-kepler fails malformed JSON naming the subcommand" \
+  || bad "validate-kepler malformed rc=$rc err=$(cat "$FIX/err")"
+printf '%s' '{"sessions": []}' >"$FIX/kepler-object.json"
+rc=0
+python3 "$SNAP" validate-kepler "$FIX/kepler-object.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-kepler' "$FIX/err" \
+  && ok "validate-kepler fails a non-list naming the subcommand" \
+  || bad "validate-kepler non-list rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py validate-snapshot =="
+rc=0
+python3 "$SNAP" validate-snapshot "$FIX/agents.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "validate-snapshot accepts a snapshot document file" \
+  || bad "validate-snapshot file rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-snapshot - <"$FIX/agents.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "validate-snapshot accepts a snapshot document on stdin" \
+  || bad "validate-snapshot stdin rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-snapshot "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-snapshot' "$FIX/err" \
+  && ok "validate-snapshot fails malformed JSON naming the subcommand" \
+  || bad "validate-snapshot malformed rc=$rc err=$(cat "$FIX/err")"
+printf '%s' '{"agents": "no"}' >"$FIX/agents-bad.json"
+rc=0
+python3 "$SNAP" validate-snapshot - <"$FIX/agents-bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-snapshot' "$FIX/err" \
+  && ok "validate-snapshot fails a document without an agents list naming the subcommand" \
+  || bad "validate-snapshot shape rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py validate-issues =="
+cat >"$FIX/issues.json" <<'EOF'
+[{"kind": "tmp_handoff", "old": "/tmp/handoff-a.md", "new": "/config/.dev-server/preupgrade-s/tmp/handoff-a.md", "detail": "d"}]
+EOF
+rc=0
+python3 "$SNAP" validate-issues "$FIX/issues.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "validate-issues accepts a JSON issue list" \
+  || bad "validate-issues valid rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-issues "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py validate-issues' "$FIX/err" \
+  && ok "validate-issues fails malformed JSON naming the subcommand" \
+  || bad "validate-issues malformed rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" validate-issues "$FIX/array.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "validate-issues accepts an empty issue list" \
+  || bad "validate-issues empty rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_plan.py check-plan =="
+cat >"$FIX/plan.json" <<'EOF'
+{"format": 1, "container": "dev-box", "stops": [], "comes_back": [], "cannot_come_back": [],
+ "unknown": [], "busy": false, "busy_reasons": []}
+EOF
+rc=0
+python3 "$PLAN" check-plan "$FIX/plan.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && ok "check-plan accepts a plan JSON object" \
+  || bad "check-plan valid rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$PLAN" check-plan "$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_plan.py check-plan' "$FIX/err" \
+  && ok "check-plan fails malformed JSON naming the subcommand" \
+  || bad "check-plan malformed rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$PLAN" check-plan "$FIX/empty" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_plan.py check-plan' "$FIX/err" \
+  && ok "check-plan fails an empty plan naming the subcommand" \
+  || bad "check-plan empty rc=$rc err=$(cat "$FIX/err")"
+rc=0
+python3 "$PLAN" check-plan "$FIX/array.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_plan.py check-plan' "$FIX/err" \
+  && ok "check-plan fails a non-object naming the subcommand" \
+  || bad "check-plan non-object rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py snapshot-cwds =="
+cat >"$FIX/cwds.json" <<'EOF'
+{"agents": [
+  {"source": "hc", "cwd": "/config/a"},
+  {"source": "hc", "cwd": "/config/a"},
+  {"source": "hc", "cwd": ""},
+  {"source": "hc", "cwd": "/config/b"}
+]}
+EOF
+printf '%s\n' '/config/a' '/config/a' '/config/b' >"$FIX/expected-cwds.txt"
+rc=0
+python3 "$SNAP" snapshot-cwds <"$FIX/cwds.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-cwds.txt" \
+  && ok "snapshot-cwds keeps every non-empty cwd in order" \
+  || bad "snapshot-cwds rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s\n' '/config/a' '/config/b' >"$FIX/expected-unique.txt"
+rc=0
+python3 "$SNAP" snapshot-cwds --unique <"$FIX/cwds.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-unique.txt" \
+  && ok "snapshot-cwds --unique removes duplicate cwds in order" \
+  || bad "snapshot-cwds unique rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" snapshot-cwds <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-cwds' "$FIX/err" \
+  && ok "snapshot-cwds fails malformed JSON naming the subcommand" \
+  || bad "snapshot-cwds malformed rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py cwd-ok-json =="
+printf '/config/a\t1\n/config/b\t0\n\n' >"$FIX/cwd-ok.tsv"
+printf '%s\n' '{"/config/a": true, "/config/b": false}' >"$FIX/expected-cwd-ok.json"
+rc=0
+python3 "$SNAP" cwd-ok-json "$FIX/cwd-ok.tsv" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-cwd-ok.json" \
+  && ok "cwd-ok-json prints the cwd availability map" \
+  || bad "cwd-ok-json rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '/config/a\n' >"$FIX/cwd-ok-bad.tsv"
+rc=0
+python3 "$SNAP" cwd-ok-json "$FIX/cwd-ok-bad.tsv" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py cwd-ok-json' "$FIX/err" \
+  && ok "cwd-ok-json fails a malformed line naming the subcommand" \
+  || bad "cwd-ok-json malformed rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py copy-issue-rows =="
+cat >"$FIX/copy-issues.json" <<'EOF'
+[
+  {"kind": "tmp_handoff", "old": "/tmp/handoff-a.md", "new": "/config/.dev-server/preupgrade-s/tmp/handoff-a.md", "detail": "d"},
+  {"kind": "missing_cwd", "entry": {"cwd": "/gone"}, "detail": "cwd missing"},
+  {"kind": "tmp_argv", "old": "/tmp/argv-b", "new": "/config/.dev-server/preupgrade-s/tmp/argv-b"},
+  {"old": "/tmp/no-kind", "new": "/config/.dev-server/preupgrade-s/tmp/no-kind"}
+]
+EOF
+printf 'tmp_handoff\t/tmp/handoff-a.md\t/config/.dev-server/preupgrade-s/tmp/handoff-a.md\ntmp_argv\t/tmp/argv-b\t/config/.dev-server/preupgrade-s/tmp/argv-b\n\t/tmp/no-kind\t/config/.dev-server/preupgrade-s/tmp/no-kind\n' \
+  >"$FIX/expected-copy-rows.txt"
+rc=0
+python3 "$SNAP" copy-issue-rows <"$FIX/copy-issues.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-copy-rows.txt" \
+  && ok "copy-issue-rows prints kind old new rows with old and new" \
+  || bad "copy-issue-rows rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" copy-issue-rows <"$FIX/bad.json" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py copy-issue-rows' "$FIX/err" \
+  && ok "copy-issue-rows fails malformed JSON naming the subcommand" \
+  || bad "copy-issue-rows malformed rc=$rc err=$(cat "$FIX/err")"
+
+echo "== upgrade_snapshot.py pairs-map =="
+printf '%s\n' '{"/config/a": "/config/repo", "/config/b": "/config/repo2"}' >"$FIX/expected-pairs.json"
+rc=0
+python3 "$SNAP" pairs-map /config/a /config/repo /config/b /config/repo2 >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-pairs.json" \
+  && ok "pairs-map prints the cwd to main checkout map" \
+  || bad "pairs-map rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+printf '%s\n' '{}' >"$FIX/expected-empty.json"
+rc=0
+python3 "$SNAP" pairs-map >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && cmp -s "$FIX/out" "$FIX/expected-empty.json" \
+  && ok "pairs-map prints an empty map for no pairs" \
+  || bad "pairs-map empty rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+python3 "$SNAP" pairs-map /config/a >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py pairs-map' "$FIX/err" \
+  && ok "pairs-map fails an odd argument list naming the subcommand" \
+  || bad "pairs-map odd rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+
+echo "== bash lib surfaces subcommand failures =="
+mkdir -p "$FIX/bin"
+printf '#!/bin/sh\nexit 1\n' >"$FIX/bin/docker"
+chmod +x "$FIX/bin/docker"
+rc=0
+UPGRADE_NO_SUDO=1 PATH="$FIX/bin:$PATH" bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_git_worktree_map dev-box dev "$2"
+' _ "$DIR" '{"agents":[' >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-cwds' "$FIX/err" && [ ! -s "$FIX/out" ] \
+  && ok "upgrade_git_worktree_map fails a malformed snapshot instead of swallowing it" \
+  || bad "git map malformed rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rc=0
+UPGRADE_NO_SUDO=1 PATH="$FIX/bin:$PATH" bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_report_unrevivable dev-box dev teststamp "$2"
+' _ "$DIR" '{"agents":[' >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py snapshot-cwds' "$FIX/err" \
+  && ok "upgrade_report_unrevivable fails a malformed snapshot instead of swallowing it" \
+  || bad "report malformed rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+mkdir -p "$FIX/bk"
+rc=0
+bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_write_snapshot_files "$2" "$3" "{"
+' _ "$DIR" "$FIX/bk" "$(cat "$FIX/agents.json")" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -ne 0 ] && grep -q 'upgrade_snapshot.py kepler-csv' "$FIX/err" \
+  && ok "upgrade_write_snapshot_files fails malformed Kepler JSON instead of writing a header" \
+  || bad "write snapshot malformed kepler rc=$rc out=$(cat "$FIX/out") err=$(cat "$FIX/err")"
+rm -rf "$FIX/bk"
+mkdir -p "$FIX/bk"
+rc=0
+bash -c '
+  # shellcheck disable=SC1091
+  . "$1/scripts/lib/agent-upgrade.sh"
+  upgrade_write_snapshot_files "$2" "$3" ""
+' _ "$DIR" "$FIX/bk" "$(cat "$FIX/agents.json")" >"$FIX/out" 2>"$FIX/err" || rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' 'id,adapter,state,label' | cmp -s - "$FIX/bk/live-sessions.csv" \
+  && ok "upgrade_write_snapshot_files keeps an empty Kepler body as a header-only CSV" \
+  || bad "write snapshot empty kepler rc=$rc err=$(cat "$FIX/err") csv=$(cat "$FIX/bk/live-sessions.csv" 2>/dev/null)"
+
+echo "PASS=$pass FAIL=$fail SKIP=$skip"
+[ "$fail" -eq 0 ]
