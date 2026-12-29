@@ -1,0 +1,6 @@
+builder-error exit=0
+argv builder hc-cmd failed (exit 7): boom
+no-argv-error exit=0
+print-missing upgrade exit=0
+MISSING: address=t1 name=claude labels=herdr.space=sp1,herdr.tab=tb1 cwd=/config/wt argv=claude reason=argv builder hc-cmd failed (exit 7): boom
+MISSING: address=t2 name=claude labels=- cwd=/config/wt argv=claude reason=launch argv builder produced no argv

@@ -1,0 +1,150 @@
+{
+  "revive": {
+    "resume-one-vs-two": {
+      "low-first": [
+        {
+          "address": "a1",
+          "live_address": null
+        },
+        {
+          "address": "a2",
+          "live_address": "c"
+        }
+      ],
+      "more-first": [
+        {
+          "address": "a2",
+          "live_address": "c"
+        },
+        {
+          "address": "a1",
+          "live_address": null
+        }
+      ]
+    },
+    "resume-vs-labelled": {
+      "low-first": [
+        {
+          "address": "a1",
+          "live_address": "c"
+        },
+        {
+          "address": "a2",
+          "live_address": null
+        }
+      ],
+      "more-first": [
+        {
+          "address": "a2",
+          "live_address": null
+        },
+        {
+          "address": "a1",
+          "live_address": "c"
+        }
+      ]
+    },
+    "resume-zero-vs-two": {
+      "low-first": [
+        {
+          "address": "a1",
+          "live_address": null
+        },
+        {
+          "address": "a2",
+          "live_address": "c"
+        }
+      ],
+      "more-first": [
+        {
+          "address": "a2",
+          "live_address": "c"
+        },
+        {
+          "address": "a1",
+          "live_address": null
+        }
+      ]
+    }
+  },
+  "watcher": {
+    "resume-one-vs-two": {
+      "low-first": [
+        {
+          "action": "drop",
+          "address": "a1",
+          "to": null
+        },
+        {
+          "action": "rebind",
+          "address": "a2",
+          "to": "c"
+        }
+      ],
+      "more-first": [
+        {
+          "action": "rebind",
+          "address": "a2",
+          "to": "c"
+        },
+        {
+          "action": "drop",
+          "address": "a1",
+          "to": null
+        }
+      ]
+    },
+    "resume-vs-labelled": {
+      "low-first": [
+        {
+          "action": "rebind",
+          "address": "a1",
+          "to": "c"
+        },
+        {
+          "action": "launch",
+          "address": "a2",
+          "to": null
+        }
+      ],
+      "more-first": [
+        {
+          "action": "launch",
+          "address": "a2",
+          "to": null
+        },
+        {
+          "action": "rebind",
+          "address": "a1",
+          "to": "c"
+        }
+      ]
+    },
+    "resume-zero-vs-two": {
+      "low-first": [
+        {
+          "action": "drop",
+          "address": "a1",
+          "to": null
+        },
+        {
+          "action": "rebind",
+          "address": "a2",
+          "to": "c"
+        }
+      ],
+      "more-first": [
+        {
+          "action": "rebind",
+          "address": "a2",
+          "to": "c"
+        },
+        {
+          "action": "drop",
+          "address": "a1",
+          "to": null
+        }
+      ]
+    }
+  }
+}

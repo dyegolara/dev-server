@@ -1,0 +1,1622 @@
+#!/usr/bin/env python3
+"""Revive, Herdr layout, and N/N verification for upgrade-instance.sh."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shlex
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable, Literal, NamedTuple, NoReturn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_hc_shared import (  # noqa: E402
+    AGENTS,
+    MATCH_LABELS,
+    LaunchArgvError,
+    RowSpecificity,
+    assign_herdr_labels,
+    basename_cmd,
+    effective_agent_name,
+    effective_argv,
+    is_chain_stage_entry,
+    is_print_job,
+    labels_from_terminal,
+    labels_match,
+    launch_argv,
+    launch_argv_plan,
+    launch_block_reason,
+    parse_resume,
+    prepare_hc_run_argv,
+    row_resume_id,
+    row_specificity,
+    select_live_terminal,
+    sp_id,
+    terminal_argv,
+    terminal_cwd,
+)
+from upgrade_layout_doc import (  # noqa: E402
+    DocRpc,
+    LayoutDoc,
+    document_tab_of,
+    hc_connect_rpc,
+    layout_space_mismatches,
+    remap_and_write,
+    remap_layout,
+    written_doc,
+)
+from upgrade_snapshot import load_live_gets  # noqa: E402
+import upgrade_plan as plan_lib  # noqa: E402
+
+
+def load_layout(path: str | None) -> LayoutDoc | None:
+    """The herdr-layout.json at path; None when there is no path or file (the
+    snapshot could not read the document), it does not parse, or its value is null."""
+    try:
+        with open(path or "", encoding="utf-8") as f:
+            return written_doc(json.load(f))
+    except (OSError, ValueError):
+        return None
+
+
+def snapshot_resume_id(snap: dict[str, Any]) -> str | None:
+    return row_resume_id(snap)
+
+
+# Options of `hc attach`, pinned from `hc attach --help`: --json, --observe
+# and -h/--help are flags; --history <HISTORY> is the only value-taking option.
+ATTACH_FLAG_OPTIONS = frozenset({"--json", "--observe", "-h", "--help"})
+# Source: `hc attach --help`. A new value-taking option in hc's CLI must be
+# added here (and pinned in test-upgrade-instance.sh) or target parsing fails
+# loudly instead of taking its value for the target.
+ATTACH_VALUE_OPTIONS = frozenset({"--history"})
+KIND_HC_RUN = "hc_run"
+KIND_NOT_LIVE = "not_live"
+KIND_MISSING_TARGET = "missing_target"
+KIND_UNPARSEABLE_ATTACH = "unparseable_attach"
+KIND_MISSING_PLAN_ENTRY = "missing_plan_entry"
+KIND_NO_ADDRESS = "no_address"
+KIND_NO_ARGV = "no_argv"
+KIND_BUILDER_ERROR = "builder_error"
+KIND_LIVE_REFRESH = "live_refresh"
+# Revive error kinds whose error field is the MISSING reason as written;
+# every other kind is reported as an hc run failure.
+RAW_REASON_KINDS = frozenset({
+    KIND_NOT_LIVE,
+    KIND_MISSING_TARGET,
+    KIND_UNPARSEABLE_ATTACH,
+    KIND_MISSING_PLAN_ENTRY,
+    KIND_NO_ADDRESS,
+    KIND_NO_ARGV,
+    KIND_BUILDER_ERROR,
+    KIND_LIVE_REFRESH,
+})
+NOT_LIVE_REASON = "exited right after relaunch"
+NO_ADDRESS_REASON = "hc run exited 0 without a parseable address"
+NO_ARGV_REASON = "launch argv builder produced no argv"
+LIVE_REFRESH_REASON = "live-list refresh failed"
+# fallback-cmd exits this when the row has no snapshot-form fallback; it
+# matches UPGRADE_LAUNCH_NO_FALLBACK in agent-upgrade.sh.
+NO_FALLBACK_EXIT = 4
+
+
+class AttachInfo(NamedTuple):
+    expected_argv: list[str]
+    missing_target: str | None
+    error: str | None = None
+
+
+ResolvedKind = Literal["error", "none", "passthrough", "address", "name", "missing"]
+
+
+class ResolvedTarget(NamedTuple):
+    """An attach row's target resolved once for ordering and expected argv.
+
+    kind is a ResolvedKind: "error" (unparseable argv), "none" (no target),
+    "passthrough" (`machine/`-style target stays as written), "address"
+    (snapshot address resolved to the row in row_indices), "name" (local
+    terminal name with candidate rows in row_indices), or "missing" (matched
+    nothing).
+    """
+
+    kind: ResolvedKind
+    target_index: int | None = None
+    target: str | None = None
+    row_indices: tuple[int, ...] = ()
+    error: str | None = None
+
+
+def is_attach_argv(argv: list[str]) -> bool:
+    return len(argv) >= 2 and basename_cmd(argv) == "hc" and argv[1] == "attach"
+
+
+def is_attach_row(row: dict[str, Any]) -> bool:
+    return is_attach_argv(row.get("argv") or [])
+
+
+def attach_target_index(argv: list[str]) -> int | None:
+    """Index of the target argument of `hc attach [OPTIONS] [TERMINAL]`."""
+    if not is_attach_argv(argv):
+        return None
+    i = 2
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            return i + 1 if i + 1 < len(argv) else None
+        if a in ATTACH_VALUE_OPTIONS:
+            i += 2
+            continue
+        if "=" in a and a.split("=", 1)[0] in ATTACH_VALUE_OPTIONS:
+            i += 1
+            continue
+        if a.startswith("-") and a != "-":
+            if a not in ATTACH_FLAG_OPTIONS:
+                raise ValueError(
+                    f"unknown hc attach option {a!r}; update the option sets from `hc attach --help`"
+                )
+            i += 1
+            continue
+        return i
+    return None
+
+
+class AttachGraph:
+    """Attach row targets and ordering within one snapshot row list."""
+
+    def __init__(self, rows: list[dict[str, Any]]):
+        self.rows = rows
+        self.addr_idx: dict[str, int] = {}
+        self.name_idx: dict[str, list[int]] = defaultdict(list)
+        for i, r in enumerate(rows):
+            a = r.get("address")
+            if a:
+                self.addr_idx[str(a)] = i
+            n = r.get("name")
+            if n:
+                self.name_idx[str(n)].append(i)
+        # An unparseable attach argv degrades that row, not the whole plan.
+        # attach_target_index itself still raises loudly for unknown options.
+        self.errors: dict[int, str] = {}
+        for i, r in enumerate(rows):
+            if not is_attach_row(r):
+                continue
+            try:
+                attach_target_index(r.get("argv") or [])
+            except ValueError as e:
+                self.errors[i] = str(e)
+
+    def attach_indices(self) -> set[int]:
+        return {i for i, r in enumerate(self.rows) if is_attach_row(r)}
+
+    def resolve_target(self, i: int) -> ResolvedTarget:
+        """Resolve row i's attach target through the cascade both callers share."""
+        if i in self.errors:
+            return ResolvedTarget("error", error=self.errors[i])
+        argv = self.rows[i].get("argv") or []
+        ti = attach_target_index(argv)
+        if ti is None:
+            return ResolvedTarget("none")
+        target = str(argv[ti])
+        if "/" in target:
+            return ResolvedTarget("passthrough", target_index=ti, target=target)
+        if target in self.addr_idx:
+            return ResolvedTarget(
+                "address",
+                target_index=ti,
+                target=target,
+                row_indices=(self.addr_idx[target],),
+            )
+        name_rows = self.name_idx.get(target, [])
+        if name_rows:
+            return ResolvedTarget(
+                "name", target_index=ti, target=target, row_indices=tuple(name_rows)
+            )
+        return ResolvedTarget("missing", target_index=ti, target=target)
+
+    def deps(self, i: int, attach_idx: set[int]) -> set[int]:
+        """Indices of the other attach rows row i points at."""
+        resolved = self.resolve_target(i)
+        return {j for j in resolved.row_indices if j in attach_idx and j != i}
+
+    def deps_for(self, indices: set[int]) -> dict[int, set[int]]:
+        return {i: self.deps(i, indices) for i in indices}
+
+    def attach_info(self, i: int, found: dict[int, str]) -> AttachInfo:
+        """Expected argv and missing target for attach row i given matched live addresses."""
+        argv = list(self.rows[i].get("argv") or [])
+        resolved = self.resolve_target(i)
+        if resolved.kind == "error":
+            return AttachInfo(expected_argv=argv, missing_target=None, error=resolved.error)
+        if resolved.kind == "address":
+            live = found.get(resolved.row_indices[0])
+            ti = resolved.target_index
+            if live and ti is not None:
+                expected = list(argv)
+                expected[ti] = live
+                return AttachInfo(expected_argv=expected, missing_target=None)
+            return AttachInfo(expected_argv=argv, missing_target=resolved.target)
+        if resolved.kind == "name":
+            if any(found.get(j) for j in resolved.row_indices):
+                return AttachInfo(expected_argv=argv, missing_target=None)
+            return AttachInfo(expected_argv=argv, missing_target=resolved.target)
+        if resolved.kind == "missing":
+            return AttachInfo(expected_argv=argv, missing_target=resolved.target)
+        return AttachInfo(expected_argv=argv, missing_target=None)
+
+
+def ordered_indices(
+    indices: set[int],
+    deps: dict[int, set[int]],
+    key: Callable[[int], Any],
+    *,
+    reverse: bool = False,
+) -> list[int]:
+    """Topological order; ready rows layer by key, a cycle falls back to index order."""
+    pending = set(indices)
+    processed: set[int] = set()
+    out: list[int] = []
+    while pending:
+        ready = [i for i in pending if deps.get(i, set()) <= processed]
+        if ready:
+            ready.sort(key=key, reverse=reverse)
+        else:
+            ready = sorted(pending)
+        for i in ready:
+            if i not in pending:
+                continue
+            pending.discard(i)
+            processed.add(i)
+            out.append(i)
+    return out
+
+
+def match_terminal(
+    live_gets: dict[str, dict],
+    snap: dict[str, Any],
+    *,
+    check_labels: bool = True,
+) -> str | None:
+    """Live address for a snapshot entry: resume id, else cwd + argv; labels too when check_labels.
+
+    Without a resume id the argv is the snapshot's or the one the revive launches;
+    a terminal with the snapshot's own argv wins.
+    """
+    sargv = snap.get("argv") or []
+    sresume = snapshot_resume_id(snap)
+    scwd = snap.get("cwd")
+    slabels = snap.get("labels") or {}
+
+    def matches(argv: list[str], t: dict[str, Any]) -> bool:
+        cwd = terminal_cwd(t)
+        if scwd:
+            if cwd != scwd:
+                return False
+        elif not sresume:
+            return False
+        return not check_labels or labels_match(slabels, labels_from_terminal(t))
+
+    try:
+        launched = launch_argv(snap)
+    except LaunchArgvError:
+        launched = None
+    return select_live_terminal(
+        live_gets,
+        matches=matches,
+        resume_id=sresume,
+        exact_argv=sargv,
+        launched_argv=launched,
+    )
+
+
+def revive_match(live_gets: dict[str, dict], row: dict[str, Any]) -> str | None:
+    """match_terminal as the revive uses it: a resumed terminal that only lacks labels is back."""
+    resumable = bool(snapshot_resume_id(row) and row.get("cwd"))
+    return match_terminal(live_gets, row, check_labels=not resumable)
+
+
+def _report_term_to_get_body(term: dict[str, Any]) -> dict[str, Any]:
+    argv = list(term.get("argv") or [])
+    cwd = term.get("cwd") or ""
+    base = basename_cmd(argv) if argv else ""
+    return {
+        "address": term.get("address"),
+        "cwd": cwd,
+        "labels": term.get("labels") or {},
+        "foreground": {"argv": argv, "cwd": cwd, "name": base or "bash"},
+    }
+
+
+def _live_labels_required_in_snap(snap_labels: dict[str, Any], live_labels: dict[str, str]) -> bool:
+    sl = snap_labels if isinstance(snap_labels, dict) else {}
+    for key in MATCH_LABELS:
+        live_val = live_labels.get(key)
+        if not live_val:
+            continue
+        if str(sl.get(key, "")) != str(live_val):
+            return False
+    return True
+
+
+def _snapshot_row_for_live_term(agents: list[dict[str, Any]], term: dict[str, Any]) -> dict[str, Any] | None:
+    addr = term.get("address")
+    if addr:
+        for row in agents:
+            if row.get("address") == addr:
+                return row
+    live_gets = {str(addr): _report_term_to_get_body(term)} if addr else {}
+    if not live_gets:
+        return None
+    for row in agents:
+        if match_terminal(live_gets, row, check_labels=False):
+            return row
+    return None
+
+
+def snapshot_covers_live_labels(snap: dict[str, Any], report: dict[str, Any]) -> bool:
+    """A fresh full snapshot must carry every Herdr label the live terminals have."""
+    agents = [a for a in (snap.get("agents") or []) if a.get("source") in ("hc", "hc_shell")]
+    for term in report.get("terminals") or []:
+        live_lb = labels_from_terminal(term)
+        if not any(live_lb.get(k) for k in MATCH_LABELS):
+            continue
+        row = _snapshot_row_for_live_term(agents, term)
+        if not row or not _live_labels_required_in_snap(row.get("labels") or {}, live_lb):
+            return False
+    return True
+
+
+def match_attach_row(
+    live_gets: dict[str, dict],
+    row: dict[str, Any],
+    detail: AttachInfo,
+    used: set[str],
+    match: Callable[[dict[str, dict], dict[str, Any]], str | None],
+) -> str | None:
+    """Live address for an attach row matched at its rewritten target address."""
+    if detail.missing_target is not None or detail.error is not None:
+        return None
+    trial = dict(row)
+    trial["argv"] = detail.expected_argv
+    return match({a: t for a, t in live_gets.items() if a not in used}, trial)
+
+
+def match_snapshot_rows(
+    live_gets: dict[str, dict],
+    rows: list[dict[str, Any]],
+    match: Callable[[dict[str, dict], dict[str, Any]], str | None],
+    *,
+    graph: AttachGraph | None = None,
+) -> dict[int, str]:
+    """{row index: live address}.
+
+    One live terminal per row. Rows with a resume id, then rows with more Herdr
+    labels, then rows the revive launches unchanged claim first, so a looser row
+    does not take the terminal a stricter row needs. Attach rows are matched
+    against the rewritten target address and require their local target to be
+    matched too; attach rows resolve in target order for that resolution.
+    """
+    def specificity(i: int) -> RowSpecificity:
+        return row_specificity(rows[i])
+
+    graph = graph or AttachGraph(rows)
+    attach_idx = graph.attach_indices()
+    claimed: set[str] = set()
+    found: dict[int, str] = {}
+    for i in sorted((j for j in range(len(rows)) if j not in attach_idx), key=specificity, reverse=True):
+        addr = match({a: t for a, t in live_gets.items() if a not in claimed}, rows[i])
+        if addr:
+            claimed.add(addr)
+            found[i] = addr
+
+    deps = graph.deps_for(attach_idx)
+    for i in ordered_indices(
+        attach_idx,
+        deps,
+        key=lambda i: (*specificity(i), -i),
+        reverse=True,
+    ):
+        detail = graph.attach_info(i, found)
+        addr = match_attach_row(live_gets, rows[i], detail, claimed, match)
+        if addr:
+            claimed.add(addr)
+            found[i] = addr
+    return found
+
+
+class AttachPlan:
+    """Attach-phase plan: revived rows, attach graph, matched live addresses and launch order."""
+
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        graph: AttachGraph | None = None,
+        found: dict[int, str] | None = None,
+        order: list[int] | None = None,
+        pending: list[int] | None = None,
+    ):
+        self.rows = rows
+        self.graph = graph or AttachGraph(rows)
+        self.found = dict(found or {})
+        self.order = list(order or [])
+        self.pending = list(pending or [])
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> AttachPlan:
+        rows = list(data.get("rows") or [])
+        return cls(
+            rows,
+            found={int(k): str(v) for k, v in (data.get("found") or {}).items()},
+            order=[int(i) for i in (data.get("order") or [])],
+            pending=[i for i in (data.get("pending") or []) if isinstance(i, int)],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rows": self.rows,
+            "found": {str(k): v for k, v in self.found.items()},
+            "order": list(self.order),
+            "pending": list(self.pending),
+        }
+
+    @classmethod
+    def load(cls, path: str) -> AttachPlan:
+        with open(path, encoding="utf-8") as f:
+            return cls.from_dict(json.load(f))
+
+    def save(self, path: str) -> None:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f)
+        os.replace(tmp, path)
+
+    def add_pending(self, i: int, path: str) -> None:
+        """Record a pending index once and save the plan for attach-sync."""
+        if i not in self.pending:
+            self.pending.append(i)
+        self.save(path)
+
+    def attach_info(self, i: int) -> AttachInfo:
+        return self.graph.attach_info(i, self.found)
+
+    def target_awaits_sync(self, i: int, launched: list[dict[str, Any]]) -> bool:
+        """Row i's target launched, but no live list was read since then.
+
+        A pending target absent from launched failed its own launch.
+        """
+        addresses = {str((rec.get("row") or {}).get("address")) for rec in launched}
+        return any(
+            j in self.pending and str(self.rows[j].get("address")) in addresses
+            for j in self.graph.resolve_target(i).row_indices
+        )
+
+
+def attach_phase_plan(snap: dict[str, Any], live_gets: dict[str, dict]) -> AttachPlan:
+    """One attach-phase plan: revived rows, attach graph, matching and launch order."""
+    revived = [a for a in snap.get("agents", []) if is_revived_by_hc(a)]
+    graph = AttachGraph(revived)
+    found = match_snapshot_rows(live_gets, revived, match_terminal, graph=graph)
+    attach_idx = graph.attach_indices()
+    deps = graph.deps_for(attach_idx)
+    order = ordered_indices(attach_idx, deps, lambda i: i)
+    return AttachPlan(revived, graph=graph, found=found, order=order)
+
+
+def _load_live_dict(live_path: str) -> dict[str, Any]:
+    """Live gets map from a JSON file; a non-object body reads as empty."""
+    with open(live_path, encoding="utf-8") as f:
+        live = json.load(f)
+    return live if isinstance(live, dict) else {}
+
+
+def sync_attach_plan(plan_path: str, live_path: str) -> None:
+    """Match attach rows launched since the last refresh against the live list."""
+    plan = AttachPlan.load(plan_path)
+    if not plan.pending:
+        return
+    live_gets = _load_live_dict(live_path)
+    used = set(plan.found.values())
+    for i in plan.pending:
+        if not 0 <= i < len(plan.rows):
+            continue
+        detail = plan.attach_info(i)
+        addr = match_attach_row(live_gets, plan.rows[i], detail, used, match_terminal)
+        if addr:
+            plan.found[i] = addr
+            used.add(addr)
+    plan.pending = []
+    plan.save(plan_path)
+
+
+def is_chain_stage_row(row: dict[str, Any]) -> bool:
+    return is_chain_stage_entry(row)
+
+
+def is_revived_by_hc(row: dict[str, Any]) -> bool:
+    return (
+        row.get("source") in ("hc", "hc_shell")
+        and row.get("mode") != "print"
+        and not is_chain_stage_row(row)
+    )
+
+
+def is_deploy_excluded_shell(agent: dict[str, Any]) -> bool:
+    """Plain hc shells with no Herdr labels: deploy N/N never reports them missing."""
+    if agent.get("source") != "hc_shell":
+        return False
+    lb = agent.get("labels") or {}
+    if not isinstance(lb, dict):
+        return True
+    return not lb.get("herdr.space") and not lb.get("herdr.tab")
+
+
+def nn_matches(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    acked_print: bool,
+) -> tuple[list[dict], dict[int, str]]:
+    """The N/N rows and {row index: live address}: the one matching the verifier and the layout map share."""
+    expected = []
+    for a in before.get("agents", []):
+        # Kepler rows are verified by the Kepler revive's own `revived N/M`.
+        if a.get("source") == "kepler":
+            continue
+        # A chain stage is unrevivable end to end and is never required back.
+        if is_chain_stage_row(a):
+            continue
+        if a.get("mode") == "print" and not acked_print:
+            continue
+        expected.append(a)
+    return expected, match_snapshot_rows(live_gets, expected, match_terminal)
+
+
+def verify_nn(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    acked_print: bool,
+    *,
+    deploy_manual: bool = False,
+) -> tuple[bool, list[dict]]:
+    expected, found = nn_matches(before, live_gets, acked_print)
+    # An excluded shell still takes part in matching: an attach row may point at it.
+    missing = [
+        a
+        for i, a in enumerate(expected)
+        if i not in found and not (deploy_manual and is_deploy_excluded_shell(a))
+    ]
+    return not missing, missing
+
+
+def _row_base_key(row: dict[str, Any]) -> tuple[str, ...]:
+    return plan_lib.item_key(plan_lib.entry_item(row))
+
+
+def _approved_loss_rows(
+    rows: list[dict[str, Any]], loss_items: list[dict[str, Any]]
+) -> tuple[dict[int, dict[str, Any]], set[int]]:
+    """Snapshot rows that are approved losses and their folded chain descendants."""
+    primary: dict[int, dict[str, Any]] = {}
+    used: set[int] = set()
+    for item in loss_items:
+        if item.get("kind") == "file":
+            continue
+        key = plan_lib.item_key(item)
+        for i, row in enumerate(rows):
+            if i in used:
+                continue
+            if _row_base_key(row) == key:
+                used.add(i)
+                primary[i] = item
+                break
+    stage_by_pid: dict[int, int] = {}
+    for i, item in primary.items():
+        row = rows[i]
+        if item.get("kind") == "chain stage" and row.get("source") in ("hc", "hc_shell"):
+            try:
+                stage_by_pid[int(row.get("pid"))] = i
+            except (TypeError, ValueError):
+                continue
+    folded = {
+        i for i in plan_lib.fold_chain_descendants(rows, stage_by_pid) if i not in primary
+    }
+    return primary, folded
+
+
+def _approved_nn_matches(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    loss_items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[int, str], list[dict[str, Any]], list[dict[str, Any]]]:
+    agents = list(before.get("agents") or [])
+    loss_map, folded = _approved_loss_rows(agents, loss_items)
+    expected: list[dict[str, Any]] = []
+    loss_rows: list[dict[str, Any]] = []
+    loss_items_by_row: list[dict[str, Any]] = []
+    for i, row in enumerate(agents):
+        if row.get("source") == "kepler":
+            continue
+        if i in loss_map:
+            loss_rows.append(row)
+            loss_items_by_row.append(loss_map[i])
+            continue
+        if i in folded:
+            continue
+        expected.append(row)
+    found = match_snapshot_rows(live_gets, expected, match_terminal) if expected else {}
+    return expected, found, loss_rows, loss_items_by_row
+
+
+def _kepler_csv_ids(path: str) -> set[str]:
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+    ids: set[str] = set()
+    for line in lines[1:]:
+        if line.strip():
+            ids.add(line.split(",", 1)[0])
+    return ids
+
+
+def _kepler_result_all_back(path: str) -> set[str] | None:
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("all_back"), list):
+        return None
+    return {str(x) for x in data["all_back"]}
+
+
+def _kepler_fallback_verdict(
+    csv_ids: set[str], expected_ids: set[str], approved_ids: set[str], line: str
+) -> tuple[bool, set[str]]:
+    # Without the id report (a test revive script), counts alone cannot tell an
+    # approved loss from a real one: a shortfall with expected sessions stays 40.
+    m = re.search(r"revived\s+(\d+)/(\d+)", line or "")
+    if not m:
+        return False, set(approved_ids)
+    revived, total = int(m.group(1)), int(m.group(2))
+    approved_in_csv = approved_ids & csv_ids
+    if total >= len(csv_ids) and revived >= len(csv_ids):
+        return True, set()
+    if not expected_ids:
+        return True, set(approved_in_csv)
+    if total == len(expected_ids) and revived == total:
+        return True, set(approved_ids)
+    return False, set(approved_in_csv)
+
+
+def verify_final(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    approved: dict[str, Any],
+    final_plan: dict[str, Any],
+    *,
+    kepler_csv_path: str = "",
+    kepler_result_path: str = "",
+    kepler_revived_line: str = "",
+) -> dict[str, Any]:
+    """Final N/N and Kepler count with approved losses taken out of the expected set."""
+    loss_items = plan_lib.approved_loss_items(approved, final_plan)
+    expected, found, loss_rows, loss_items_by_row = _approved_nn_matches(
+        before, live_gets, loss_items
+    )
+    missing = [row for i, row in enumerate(expected) if i not in found]
+    claimed = set(found.values())
+    leftover = {a: t for a, t in live_gets.items() if a not in claimed}
+    loss_found = match_snapshot_rows(leftover, loss_rows, match_terminal) if loss_rows else {}
+    hc_not_back = [loss_items_by_row[i] for i in range(len(loss_rows)) if i not in loss_found]
+
+    kepler_items = [
+        it for it in loss_items if it.get("kind") == "Kepler session" and it.get("id")
+    ]
+    csv_ids = _kepler_csv_ids(kepler_csv_path)
+    approved_ids = {str(it["id"]) for it in kepler_items}
+    expected_ids = {i for i in csv_ids if i not in approved_ids}
+    missing_kepler_ids: set[str] = set()
+    if not csv_ids:
+        kepler_ok = True
+        kepler_not_back = set(approved_ids)
+    else:
+        all_back = _kepler_result_all_back(kepler_result_path)
+        if all_back is not None:
+            missing_kepler_ids = expected_ids - all_back
+            kepler_ok = not missing_kepler_ids
+            kepler_not_back = approved_ids - all_back
+        else:
+            kepler_ok, kepler_not_back = _kepler_fallback_verdict(
+                csv_ids, expected_ids, approved_ids, kepler_revived_line
+            )
+            m = re.search(r"revived\s+(\d+)/", kepler_revived_line or "")
+            if m and int(m.group(1)) == 0:
+                missing_kepler_ids = set(expected_ids)
+    kepler_rows = {
+        str(row.get("kepler_id")): row
+        for row in before.get("agents") or []
+        if row.get("source") == "kepler"
+        and row.get("kepler_id") is not None
+        and str(row.get("kepler_id")) != ""
+    }
+    missing_kepler: list[dict[str, Any]] = []
+    for kid in sorted(missing_kepler_ids):
+        row = kepler_rows.get(kid)
+        if row is not None:
+            item = plan_lib.base_item(row, "Kepler session", kid)
+        else:
+            item = {"kind": "Kepler session", "id": kid, "agent": None, "name": None, "folder": None}
+        missing_kepler.append(item)
+    kepler_losses = [it for it in kepler_items if str(it.get("id")) in kepler_not_back]
+    approved_losses = sorted(
+        [it for it in hc_not_back + kepler_losses if it.get("kind") != "file"],
+        key=plan_lib.item_key,
+    )
+    nn_ok = not missing
+    return {
+        "ok": nn_ok and kepler_ok,
+        "nn_ok": nn_ok,
+        "kepler_ok": kepler_ok,
+        "missing": missing,
+        "missing_kepler": missing_kepler,
+        "approved_losses": approved_losses,
+        "approved_losses_line": plan_lib.format_approved_losses(approved_losses),
+    }
+
+
+def approved_loss_items_from_env() -> list[dict[str, Any]] | None:
+    approved_path = os.environ.get("UPGRADE_APPROVED_PLAN_FILE", "")
+    final_path = os.environ.get("UPGRADE_FINAL_PLAN_FILE", "")
+    if not approved_path or not final_path:
+        return None
+    try:
+        with open(approved_path, encoding="utf-8") as f:
+            approved = json.load(f)
+        with open(final_path, encoding="utf-8") as f:
+            final_plan = json.load(f)
+    except (OSError, ValueError):
+        return None
+    try:
+        return plan_lib.approved_loss_items(approved, final_plan)
+    except Exception:  # noqa: BLE001 - a bad plan leaves the N/N to verify-nn
+        return None
+
+
+def revive_address_map(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    acked_print: bool,
+    loss_items: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Snapshot address -> live address for every row the N/N verifier finds back."""
+    if loss_items is not None:
+        expected, found, _, _ = _approved_nn_matches(before, live_gets, loss_items)
+    else:
+        expected, found = nn_matches(before, live_gets, acked_print)
+    return {str(expected[i]["address"]): addr for i, addr in found.items() if expected[i].get("address")}
+
+
+def format_layout_mismatch(m: dict[str, Any]) -> str:
+    return (f"revive error: herdr layout pane {m.get('pane') or '-'} at {m.get('address')}: "
+            f"space {m.get('space') or '-'}, terminal herdr.space {m.get('terminal_space') or '-'}")
+
+
+def rewrite_and_check_layout(
+    before: dict[str, Any],
+    layout: LayoutDoc | None,
+    live_gets: dict[str, dict],
+    acked_print: bool,
+    rpc: DocRpc,
+    loss_items: list[dict[str, Any]] | None = None,
+) -> tuple[str | None, list[str]]:
+    """Rewrites the layout document from its snapshot copy onto the live addresses,
+    then post-checks it (ADR-0021 addendum point 4).
+
+    layout is $BK/herdr-layout.json as load_layout reads it. Nothing is read or
+    written when the snapshot holds no document. Otherwise the remapped document
+    is compared with the one the core holds right before the write, and doc.set
+    is skipped only when they are equal (ADR-0021 addendum point 2).
+    Returns the line to log (what was written, or the revive error) and one
+    revive error line per pane of the resulting document, written or already in
+    the core, that does not point at a live terminal of its space.
+    A failed read or write is not post-checked: the core still holds another document.
+    """
+    if layout is None:
+        return None, []
+    done = remap_and_write(rpc, layout["value"], revive_address_map(before, live_gets, acked_print, loss_items),
+                           against_core=True)
+    if done.failed:
+        return f"revive error: {done.failed}", []
+    labels = {a: labels_from_terminal(g) for a, g in live_gets.items() if isinstance(g, dict)}
+    return done.written, [format_layout_mismatch(m) for m in layout_space_mismatches(done.value, labels)]
+
+
+MISSING_LINE_STYLE = {
+    "upgrade": ("MISSING:", "revive"),
+    "deploy": ("deploy: missing:", "recreate"),
+}
+
+
+def format_missing_line(a: dict[str, Any], style: str, error_reason: str | None = None) -> str:
+    prefix, step = MISSING_LINE_STYLE[style]
+    lb = a.get("labels") or {}
+    labels_s = ",".join(f"{k}={v}" for k, v in sorted(lb.items()) if v) or "-"
+    argv_s = " ".join(a.get("argv") or [])
+    reason = error_reason or f"not live after {step}"
+    line = (
+        f"{prefix} address={a.get('address') or '-'} name={a.get('name') or '-'} "
+        f"labels={labels_s} cwd={a.get('cwd')} argv={argv_s} reason={reason}"
+    )
+    # One physical line per row, so grep keeps the reason when a prompt has newlines.
+    return line.replace("\n", "\\n")
+
+
+def run_output_address(output: str) -> str | None:
+    """The address from a JSON `hc run --bg` payload, ignoring surrounding log lines."""
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(output):
+        if ch != "{":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(output, i)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("address"):
+            return str(obj["address"])
+    return None
+
+
+def hc_run_error_text(output: str, rc: str) -> str:
+    """hc's own error (kind: message) from a failed hc run, else its output, else the exit code."""
+    for line in output.splitlines():
+        try:
+            err = json.loads(line).get("error")
+        except (json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(err, dict):
+            return f"{err.get('kind') or 'error'}: {err.get('message') or ''}".strip()
+    text = " ".join(output.split())
+    return text or f"exit {rc}"
+
+
+def load_launched(launched_path: str) -> list[dict[str, Any]]:
+    """The {"address", "row"} records launched-record wrote for one phase."""
+    with open(launched_path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def settle_missing(launched_path: str, live_path: str) -> list[dict[str, Any]]:
+    live = _load_live_dict(live_path)
+    return [
+        rec
+        for rec in load_launched(launched_path)
+        if not rec.get("address") or str(rec["address"]) not in live
+    ]
+
+
+def revive_errors_path() -> str:
+    """The errors file every revive error producer writes to; required."""
+    path = os.environ.get("UPGRADE_REVIVE_ERRORS")
+    if not path:
+        sys.exit("revive error needs UPGRADE_REVIVE_ERRORS")
+    return path
+
+
+def revive_error_record(address: Any, error: str, kind: str) -> dict[str, Any]:
+    return {"address": address, "error": error, "kind": kind}
+
+
+def write_revive_error(address: Any, error: str, kind: str) -> None:
+    """Append one revive error record to the revive errors file."""
+    record = revive_error_record(address, error, kind)
+    with open(revive_errors_path(), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def live_refresh_reason(detail: str) -> str:
+    """MISSING reason for a row whose live list could not be read."""
+    return f"{LIVE_REFRESH_REASON}: {detail}" if detail else LIVE_REFRESH_REASON
+
+
+def builder_error_reason(subcmd: str, rc: str, stderr: str) -> str:
+    """MISSING reason naming the argv builder, its exit code and stderr."""
+    reason = f"argv builder {subcmd} failed (exit {rc})"
+    detail = " ".join(stderr.split())
+    return f"{reason}: {detail}" if detail else reason
+
+
+def load_run_errors(path: str | None) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    if not path or not os.path.exists(path):
+        return errors
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                row = json.loads(line)
+                err = str(row.get("error") or "")
+                if row.get("kind") in RAW_REASON_KINDS:
+                    reason = err
+                else:
+                    reason = f"hc run failed: {err}"
+                errors[str(row.get("address"))] = reason
+    return errors
+
+
+def _terminal_agent(t: dict[str, Any]) -> dict[str, Any]:
+    argv = terminal_argv(t)
+    effective = effective_argv(argv)
+    base = effective_agent_name(argv)
+    if base in AGENTS:
+        mode = "print" if is_print_job(effective) else "tui"
+    else:
+        mode = "shell"
+    return {
+        "cwd": terminal_cwd(t),
+        "labels": labels_from_terminal(t),
+        "argv": argv,
+        "mode": mode,
+        "agent": base if base in AGENTS else "shell",
+        "resume_id": parse_resume(argv),
+        "name": t.get("name") or "",
+    }
+
+
+def herdr_fix_command(
+    inst: str,
+    user: str,
+    t: dict[str, Any],
+    hc_gets: dict[str, dict],
+    labels: dict[str, str] | None = None,
+    replaces: str | None = None,
+) -> str:
+    """The hc run that relaunches terminal t as itself (cwd, argv, name) with Herdr labels.
+
+    labels overrides the terminal's own; a missing herdr.space joins the space another
+    terminal holds on the same cwd, or a fresh one. With replaces, the live terminal at
+    that address is killed first: Herdr places a terminal at launch, and hc refuses a
+    second live terminal with the same name.
+    """
+    agent = _terminal_agent(t)
+    if labels is not None:
+        agent["labels"] = dict(labels)
+    group = [_terminal_agent(o) for o in hc_gets.values() if o is not t] + [agent]
+    try:
+        parts = prepare_hc_run_argv(group, agent, outlive=False)
+    except LaunchArgvError as e:
+        return f"cannot relaunch safely: {e}"
+    exec_prefix = f"docker exec -u {shlex.quote(user)} -e HOME=/config {shlex.quote(inst)}"
+    run = f"{exec_prefix} {' '.join(shlex.quote(p) for p in parts)}"
+    if replaces:
+        return f"{exec_prefix} hc kill {shlex.quote(replaces)} && {run}"
+    return run
+
+
+def herdr_check_instance(
+    inst: str,
+    hc_gets: dict[str, dict],
+    git_worktree: dict[str, str],
+    user: str,
+) -> list[str]:
+    """Herdr layout problems on one instance, each with the command that fixes it."""
+    problems: list[str] = []
+    by_cwd: dict[str, list[str]] = defaultdict(list)
+    mains_with_space: set[str] = set()
+    missing_mains: set[str] = set()
+
+    for addr, t in hc_gets.items():
+        a = _terminal_agent(t)
+        if is_repo_space_row(a, git_worktree):
+            mains_with_space.add(a["cwd"])
+
+    for addr, t in hc_gets.items():
+        a = _terminal_agent(t)
+        cwd = a["cwd"]
+        sp = a["labels"].get("herdr.space")
+        is_agent = a["mode"] in ("tui", "print") or (t.get("foreground") or {}).get("name") in AGENTS
+        if is_agent and not sp:
+            fix = herdr_fix_command(inst, user, t, hc_gets, replaces=addr)
+            problems.append(f"{inst}: agent {addr} missing herdr.space | {fix}")
+        main = git_worktree.get(cwd)
+        if main and cwd != main:
+            if sp:
+                by_cwd[cwd].append(addr)
+            if main not in mains_with_space and main not in missing_mains:
+                missing_mains.add(main)
+                shell = {"foreground": {"argv": ["bash"], "cwd": main}, "labels": {}}
+                fix = herdr_fix_command(inst, user, shell, {})
+                problems.append(f"{inst}: missing repo space for main checkout {main} | {fix}")
+
+    for cwd, addrs in by_cwd.items():
+        counts: dict[str, int] = defaultdict(int)
+        for addr in addrs:
+            counts[labels_from_terminal(hc_gets[addr])["herdr.space"]] += 1
+        if len(counts) < 2:
+            continue
+        keep = sorted(counts, key=lambda s: (-counts[s], s))[0]
+        kept_tabs = {
+            labels_from_terminal(hc_gets[x]).get("herdr.tab")
+            for x in addrs
+            if labels_from_terminal(hc_gets[x])["herdr.space"] == keep
+        }
+        for addr in addrs:
+            labels = labels_from_terminal(hc_gets[addr])
+            if labels["herdr.space"] == keep:
+                continue
+            labels["herdr.space"] = keep
+            if labels.get("herdr.tab") in kept_tabs:
+                labels.pop("herdr.tab", None)
+            fix = herdr_fix_command(inst, user, hc_gets[addr], {}, labels, replaces=addr)
+            problems.append(
+                f"{inst}: worktree {cwd} split across space ids {sorted(counts)}, {addr} moves to {keep} | {fix}"
+            )
+
+    return problems
+
+
+def is_repo_space_row(a: dict[str, Any], git_worktree: dict[str, str]) -> bool:
+    """A snapshot row in a main checkout that carries herdr.space: it is that repo's space.
+
+    An hc attach row is never the repo space; its herdr.space still names the
+    space a created repo space uses when no other row carries it.
+    """
+    if is_attach_row(a):
+        return False
+    cwd = a.get("cwd") or ""
+    return bool(cwd) and git_worktree.get(cwd) == cwd and bool((a.get("labels") or {}).get("herdr.space"))
+
+
+def repo_spaces_needed(
+    snap: dict[str, Any],
+    git_worktree: dict[str, str],
+    live_gets: dict[str, dict] | None = None,
+) -> list[dict[str, Any]]:
+    live_gets = live_gets or {}
+    by_main: dict[str, dict[str, Any]] = {}
+    attach_spaces: dict[str, str] = {}
+
+    def live_repo_space(main: str) -> str | None:
+        for t in live_gets.values():
+            if terminal_cwd(t) != main:
+                continue
+            if is_attach_argv(terminal_argv(t)):
+                continue
+            sp = labels_from_terminal(t).get("herdr.space")
+            if sp:
+                return sp
+        return None
+
+    agents = [a for a in snap.get("agents", []) if not is_chain_stage_row(a)]
+    for a in agents:
+        if is_repo_space_row(a, git_worktree):
+            main = a["cwd"]
+            by_main[main] = {"main": main, "space": a["labels"]["herdr.space"], "from_snapshot": True}
+        elif is_attach_row(a):
+            main = a.get("cwd") or ""
+            space = labels_from_terminal(a).get("herdr.space")
+            if main and git_worktree.get(main) == main and space:
+                attach_spaces.setdefault(main, space)
+
+    needed: list[dict[str, Any]] = []
+    worktree_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for a in agents:
+        cwd = a.get("cwd") or ""
+        main = git_worktree.get(cwd)
+        if not main or cwd == main:
+            continue
+        worktree_groups[main].append(a)
+
+    for main, group_agents in worktree_groups.items():
+        if main in by_main:
+            space = by_main[main]["space"]
+        else:
+            live_sp = live_repo_space(main)
+            if live_sp:
+                space = live_sp
+                by_main[main] = {"main": main, "space": space, "from_snapshot": True}
+            else:
+                space = attach_spaces.get(main) or sp_id()
+                needed.append({"main": main, "space": space, "from_snapshot": False})
+                by_main[main] = {"main": main, "space": space, "from_snapshot": False}
+        for a in group_agents:
+            assign_herdr_labels(agents, a)
+            labels = dict(a.get("labels") or {})
+            if labels.get("herdr.space") != space:
+                labels["herdr.space"] = space
+                a["labels"] = labels
+    return needed
+
+
+def find_attach_row_index(rows: list[dict[str, Any]], row: dict[str, Any]) -> int | None:
+    """Index of an attach row in rows: by address, else by cwd, name and argv."""
+    addr = row.get("address")
+    if addr:
+        for i, a in enumerate(rows):
+            if is_attach_row(a) and str(a.get("address")) == str(addr):
+                return i
+    for i, a in enumerate(rows):
+        if (
+            is_attach_row(a)
+            and a.get("cwd") == row.get("cwd")
+            and a.get("name") == row.get("name")
+            and (a.get("argv") or []) == (row.get("argv") or [])
+        ):
+            return i
+    return None
+
+
+def print_argv_nul(argv: list[str]) -> None:
+    """Print argv with each argument NUL-terminated, so an argument may hold newlines."""
+    sys.stdout.write("".join(f"{arg}\0" for arg in argv))
+
+
+def _argv_tail(parts: list[str]) -> list[str]:
+    return parts[parts.index("--") + 1:] if "--" in parts else []
+
+
+def cmd_fallback_cmd(args: list[str]) -> None:
+    # The NUL-terminated snapshot-form argv when it differs from the launched
+    # argv, else nothing.
+    outlive = os.environ.get("UPGRADE_HC_OUTLIVE") == "1"
+    with open(os.environ["UPGRADE_SNAPSHOT_FILE"], encoding="utf-8") as f:
+        snap = json.load(f)
+    row = json.load(sys.stdin)
+    agents = list(snap.get("agents", []))
+    if launch_block_reason(row, agents) is not None or launch_argv_plan(row).had_prompt:
+        sys.exit(NO_FALLBACK_EXIT)
+    launched = prepare_hc_run_argv(
+        copy.deepcopy(agents), copy.deepcopy(row), outlive=outlive
+    )
+    snapshot = prepare_hc_run_argv(
+        copy.deepcopy(agents), copy.deepcopy(row), outlive=outlive, snapshot_form=True
+    )
+    if _argv_tail(launched) == _argv_tail(snapshot):
+        sys.exit(NO_FALLBACK_EXIT)
+    print_argv_nul(snapshot)
+
+
+def cmd_attach_rewrite(args: list[str]) -> None:
+    # The row with an attach target rewritten to the target's live address
+    # from the attach phase plan, or an error record for a target that was
+    # not revived, an unparseable option, or an attach row missing from the
+    # plan (exit 1). UPGRADE_LIVE_REFRESH_ERROR is set when the last live-list
+    # refresh failed: a target launched since the last good list then gets
+    # that reason, because nobody knows whether it was revived. With
+    # --no-live-list the phase never read a list, so no row launches; a row
+    # that could not launch with a list either keeps its own reason.
+    # It also mutates the shared plan through
+    # AttachPlan.add_pending(): records the attach row index as pending and
+    # saves the plan for the later `attach-sync` to consume after the launch.
+    row = json.load(sys.stdin)
+    if not is_attach_row(row):
+        print(json.dumps(row))
+        return
+    plan_path = os.environ.get("UPGRADE_ATTACH_PLAN")
+    if not plan_path:
+        sys.exit("attach-rewrite needs UPGRADE_ATTACH_PLAN")
+    plan = AttachPlan.load(plan_path)
+
+    def fail(kind: str, message: str) -> NoReturn:
+        write_revive_error(row.get("address"), message, kind)
+        sys.exit(1)
+
+    idx = find_attach_row_index(plan.rows, row)
+    if idx is None:
+        try:
+            attach_target_index(row.get("argv") or [])
+        except ValueError as e:
+            fail(KIND_UNPARSEABLE_ATTACH, str(e))
+        ident = row.get("address") or row.get("name") or "-"
+        fail(KIND_MISSING_PLAN_ENTRY, f"attach row {ident} has no entry in the attach plan")
+    detail = plan.attach_info(idx)
+    if detail.error is not None:
+        fail(KIND_UNPARSEABLE_ATTACH, detail.error)
+    refresh_error = os.environ.get("UPGRADE_LIVE_REFRESH_ERROR", "")
+    if "--no-live-list" in args:
+        list_unknown = plan.graph.resolve_target(idx).kind != "missing"
+    else:
+        list_unknown = bool(detail.missing_target and refresh_error) and plan.target_awaits_sync(
+            idx, load_launched(os.environ["UPGRADE_ATTACH_LAUNCHED"])
+        )
+    if list_unknown:
+        fail(KIND_LIVE_REFRESH, live_refresh_reason(refresh_error))
+    if detail.missing_target:
+        fail(KIND_MISSING_TARGET, f"target {detail.missing_target} was not revived")
+    out = dict(row)
+    out["argv"] = list(detail.expected_argv)
+    plan.add_pending(idx, plan_path)
+    print(json.dumps(out))
+
+
+def cmd_launched_record(args: list[str]) -> None:
+    row = json.load(sys.stdin)
+    addr = run_output_address(os.environ.get("UPGRADE_HC_OUTPUT", ""))
+    if not addr:
+        write_revive_error(row.get("address"), NO_ADDRESS_REASON, KIND_NO_ADDRESS)
+        sys.exit(1)
+    print(json.dumps({"address": addr, "row": row}))
+
+
+def cmd_settle_dead_rows(args: list[str]) -> None:
+    # Prints the snapshot rows of a launch batch that are no longer live.
+    for rec in settle_missing(args[0], args[1]):
+        print(json.dumps(rec.get("row") or {}))
+
+
+def cmd_settle_not_live_errors(args: list[str]) -> None:
+    # Records a not_live revive error for each launched row no longer live.
+    for rec in settle_missing(args[0], args[1]):
+        row = rec.get("row") or {}
+        write_revive_error(row.get("address"), NOT_LIVE_REASON, KIND_NOT_LIVE)
+
+
+def cmd_not_live_error(args: list[str]) -> None:
+    row = json.load(sys.stdin)
+    write_revive_error(row.get("address"), NOT_LIVE_REASON, KIND_NOT_LIVE)
+
+
+def cmd_no_argv_error(args: list[str]) -> None:
+    row = json.load(sys.stdin)
+    write_revive_error(row.get("address"), NO_ARGV_REASON, KIND_NO_ARGV)
+
+
+def cmd_builder_error(args: list[str]) -> None:
+    # Single source of the builder failure reason: write the revive error
+    # record and print the same reason for the launch helper's log line.
+    row = json.load(sys.stdin)
+    reason = builder_error_reason(
+        os.environ.get("UPGRADE_BUILDER_SUBCMD", ""),
+        os.environ.get("UPGRADE_BUILDER_RC", "?"),
+        os.environ.get("UPGRADE_BUILDER_STDERR", ""),
+    )
+    write_revive_error(row.get("address"), reason, KIND_BUILDER_ERROR)
+    print(reason)
+
+
+def cmd_live_refresh_errors(args: list[str]) -> None:
+    # Every launched row of a batch whose settle could not refresh the live
+    # list gets this reason, so its MISSING line says why instead of the
+    # generic not live after revive.
+    reason = live_refresh_reason(args[1].strip() if len(args) > 1 else "")
+    for rec in load_launched(args[0]):
+        row = rec.get("row") or {}
+        write_revive_error(row.get("address"), reason, KIND_LIVE_REFRESH)
+
+
+def cmd_hc_cmd(args: list[str]) -> None:
+    outlive = os.environ.get("UPGRADE_HC_OUTLIVE") == "1"
+    with open(os.environ["UPGRADE_SNAPSHOT_FILE"], encoding="utf-8") as f:
+        snap = json.load(f)
+    agent = json.load(sys.stdin)
+    agents = list(snap.get("agents", []))
+    reason = launch_block_reason(agent, agents)
+    if reason is not None:
+        print(reason, file=sys.stderr)
+        sys.exit(1)
+    parts = prepare_hc_run_argv(agents, agent, outlive=outlive)
+    if "--nul" in args:
+        print_argv_nul(parts)
+    else:
+        print(json.dumps(parts))
+
+
+def cmd_missing_labels(args: list[str]) -> None:
+    # A row assign-labels matched: "matched", its live address, then each
+    # row label the live terminal does not carry (k=v), one per line.
+    row = json.load(sys.stdin)
+    addr = row.get("live_address")
+    if addr:
+        have = labels_from_terminal(load_live_gets("UPGRADE_LIVE_GETS_FILE").get(addr, {}))
+        print("matched")
+        print(addr)
+        for k, v in (row.get("labels") or {}).items():
+            if have.get(k) != str(v):
+                print(f"{k}={v}")
+
+
+def cmd_repo_spaces(args: list[str]) -> None:
+    snap = json.load(sys.stdin)
+    wt = json.loads(os.environ.get("UPGRADE_GIT_MAP", "{}"))
+    live = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    for item in repo_spaces_needed(snap, wt, live):
+        print(f"{item['main']}\t{item['space']}")
+
+
+def cmd_attach_plan(args: list[str]) -> None:
+    snap = json.load(sys.stdin)
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    print(json.dumps(attach_phase_plan(snap, live_gets).to_dict()))
+
+
+def cmd_attach_sync(args: list[str]) -> None:
+    sync_attach_plan(args[0], args[1])
+
+
+def cmd_revive_rows(args: list[str]) -> None:
+    # Repo-space rows launch before any repo space is created; the rest launch
+    # after; attach rows launch last, in target order from the attach plan.
+    phase = args[0]
+    if phase == "attach":
+        plan_path = os.environ.get("UPGRADE_ATTACH_PLAN")
+        if not plan_path:
+            sys.exit("revive-rows attach needs UPGRADE_ATTACH_PLAN")
+        plan = AttachPlan.load(plan_path)
+        for i in plan.order:
+            print(json.dumps(plan.rows[i]))
+        return
+    wt = json.loads(os.environ.get("UPGRADE_GIT_MAP") or "{}")
+    snap = json.load(sys.stdin)
+    rows = [
+        a
+        for a in snap.get("agents", [])
+        if is_revived_by_hc(a)
+        and not is_attach_row(a)
+        and is_repo_space_row(a, wt) == (phase == "repo-space")
+    ]
+    for a in rows:
+        print(json.dumps(a))
+
+
+def cmd_snapshot_covers_labels(args: list[str]) -> None:
+    with open(args[0], encoding="utf-8") as f:
+        snap = json.load(f)
+    with open(args[1], encoding="utf-8") as f:
+        report = json.load(f)
+    sys.exit(0 if snapshot_covers_live_labels(snap, report) else 1)
+
+
+def cmd_has_revivable(_args: list[str]) -> None:
+    snap = json.load(sys.stdin)
+    print("yes" if any(is_revived_by_hc(a) for a in snap.get("agents", [])) else "no")
+
+
+def cmd_verify_final(_args: list[str]) -> None:
+    before = json.load(sys.stdin)
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    approved_path = os.environ.get("UPGRADE_APPROVED_PLAN_FILE", "")
+    final_path = os.environ.get("UPGRADE_FINAL_PLAN_FILE", "")
+    try:
+        with open(approved_path, encoding="utf-8") as f:
+            approved = json.load(f)
+        with open(final_path, encoding="utf-8") as f:
+            final_plan = json.load(f)
+        plan_lib.validate_plan(approved)
+        plan_lib.validate_plan(final_plan, approved["container"])
+    except (OSError, ValueError) as e:
+        sys.exit(f"cannot read the approved or final plan: {e}")
+    result = verify_final(
+        before,
+        live_gets,
+        approved,
+        final_plan,
+        kepler_csv_path=os.environ.get("UPGRADE_KEPLER_CSV", ""),
+        kepler_result_path=os.environ.get("UPGRADE_KEPLER_RESULT_FILE", ""),
+        kepler_revived_line=os.environ.get("UPGRADE_KEPLER_REVIVED_LINE", ""),
+    )
+    print(json.dumps(result, indent=2))
+    sys.exit(0 if result["ok"] else 1)
+
+
+def cmd_verify_nn(args: list[str]) -> None:
+    before = json.load(sys.stdin)
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    acked = os.environ.get("UPGRADE_ACKED_PRINT") == "1"
+    deploy_manual = os.environ.get("UPGRADE_DEPLOY_VERIFY") == "1"
+    ok, missing = verify_nn(before, live_gets, acked, deploy_manual=deploy_manual)
+    print(json.dumps({"ok": ok, "missing": missing}, indent=2))
+    sys.exit(0 if ok else 1)
+
+
+def cmd_layout_map(args: list[str]) -> None:
+    # stdin snapshot -> {snapshot address: live address}, the N/N matching.
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    print(json.dumps(revive_address_map(json.load(sys.stdin), live_gets,
+                                        os.environ.get("UPGRADE_ACKED_PRINT") == "1",
+                                        approved_loss_items_from_env())))
+
+
+def cmd_remap_layout(args: list[str]) -> None:
+    # remap-layout <map-json>: stdin layout document value -> the remapped value.
+    print(json.dumps(remap_layout(json.load(sys.stdin), json.loads(args[0]))))
+
+
+def cmd_write_layout(args: list[str]) -> None:
+    # write-layout <herdr-layout.json> -- <hc connect argv...>: stdin snapshot.
+    if args[1:2] != ["--"] or len(args) < 3:
+        sys.exit("usage: upgrade_revive.py write-layout <layout-file> -- <connect argv...>")
+    before = json.load(sys.stdin)
+    line, errors = rewrite_and_check_layout(
+        before, load_layout(args[0]), load_live_gets("UPGRADE_LIVE_GETS_FILE"),
+        os.environ.get("UPGRADE_ACKED_PRINT") == "1", hc_connect_rpc(args[2:]),
+        approved_loss_items_from_env())
+    if line:
+        print(line)
+    # Post-check errors go to UPGRADE_LAYOUT_ERRORS, which print-missing reports.
+    with open(os.environ["UPGRADE_LAYOUT_ERRORS"], "w", encoding="utf-8") as f:
+        f.writelines(e + "\n" for e in errors)
+
+
+def cmd_print_missing(args: list[str]) -> None:
+    style = args[0]
+    data = json.load(sys.stdin)
+    run_errors = load_run_errors(os.environ.get("UPGRADE_REVIVE_ERRORS"))
+    for a in data.get("missing", []):
+        print(format_missing_line(a, style, run_errors.get(str(a.get("address")))))
+    prefix = MISSING_LINE_STYLE[style][0]
+    for item in data.get("missing_kepler") or []:
+        if isinstance(item, dict):
+            print(f"{prefix} {plan_lib.plan_item_label(item)} reason=not live after reconnect")
+    layout_errors = os.environ.get("UPGRADE_LAYOUT_ERRORS")
+    if layout_errors and os.path.exists(layout_errors):
+        with open(layout_errors, encoding="utf-8") as f:
+            sys.stdout.write(f.read())
+
+
+def cmd_run_error(args: list[str]) -> None:
+    row = json.loads(sys.stdin.read())
+    err = hc_run_error_text(os.environ.get("UPGRADE_HC_OUTPUT", ""), os.environ.get("UPGRADE_HC_RC", "?"))
+    write_revive_error(row.get("address"), err, KIND_HC_RUN)
+
+
+def cmd_run_error_text(args: list[str]) -> None:
+    print(hc_run_error_text(os.environ.get("UPGRADE_HC_OUTPUT", ""), os.environ.get("UPGRADE_HC_RC", "?")))
+
+
+def cmd_assign_labels(args: list[str]) -> None:
+    # Matching runs first, on the snapshot's own labels: a matched row gets the
+    # live address that backs it.
+    snap = json.load(sys.stdin)
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    agents = list(snap.get("agents", []))
+    revived = [a for a in agents if is_revived_by_hc(a)]
+    found = match_snapshot_rows(live_gets, revived, revive_match)
+    for i, a in enumerate(revived):
+        a.pop("live_address", None)
+        if i in found:
+            a["live_address"] = found[i]
+    # A row without herdr.tab, launched or matched (the boot-time watcher may
+    # have relaunched it with a minted one), takes the snapshot document tab that
+    # held its pane, unless its space is not that tab's space.
+    layout = load_layout(os.environ.get("UPGRADE_LAYOUT_FILE"))
+    doc = layout["value"] if layout else None
+    panes = [("", "") if (a.get("labels") or {}).get("herdr.tab")
+             else document_tab_of(doc, a.get("address") or "") or ("", "") for a in revived]
+    # A row without herdr.space takes its folder's: a snapshot one (its
+    # pane's when the folder has several), else a pane's, else one a matched
+    # terminal has. This runs before any id is minted.
+    cwds = [a.get("cwd") or "" for a in revived]
+    snapshot = [(c, (a.get("labels") or {}).get("herdr.space")) for c, a in zip(cwds, revived)]
+    document = [(c, space_id) for c, (space_id, _) in zip(cwds, panes)]
+    live = [(cwds[i], labels_from_terminal(live_gets[found[i]]).get("herdr.space")) for i in sorted(found)]
+    folder_space: dict[str, str] = {}
+    for cwd, space in snapshot + document + live:
+        if space:
+            folder_space.setdefault(cwd, space)
+    for a, cwd, (space_id, tab_id) in zip(revived, cwds, panes):
+        labels = dict(a.get("labels") or {})
+        if not labels.get("herdr.space"):
+            space = space_id if space_id and (cwd, space_id) in snapshot else folder_space.get(cwd)
+            if space:
+                labels["herdr.space"] = space
+        if tab_id and (labels.get("herdr.space") or space_id) == space_id:
+            labels["herdr.tab"] = tab_id
+        a["labels"] = labels
+    # Ids are minted only for rows to launch.
+    launch = [a for i, a in enumerate(revived) if i not in found]
+    launch_ids = {id(a) for a in launch}
+    group = [
+        a
+        for a in agents
+        if not is_chain_stage_row(a)
+        and (id(a) in launch_ids or (a.get("labels") or {}).get("herdr.space"))
+    ]
+    for a in launch:
+        assign_herdr_labels(group, a)
+    snap["agents"] = agents
+    print(json.dumps(snap))
+
+
+def cmd_gets_cwds(args: list[str]) -> None:
+    # {"agents": [{"cwd"}]} for upgrade_git_worktree_map, from a live gets map on stdin.
+    print(json.dumps({"agents": [{"cwd": terminal_cwd(t)} for t in json.load(sys.stdin).values()]}))
+
+
+def cmd_herdr_payload(args: list[str]) -> None:
+    # One dir per instance (name, user, error or gets.json and git_map.json) -> the herdr-check input.
+    payload: dict[str, dict[str, Any]] = {}
+    for d in sorted(Path(args[0]).iterdir()):
+        entry: dict[str, Any] = {"user": (d / "user").read_text(encoding="utf-8")}
+        if (d / "error").exists():
+            entry["error"] = (d / "error").read_text(encoding="utf-8").strip()
+        else:
+            entry["gets"] = json.loads((d / "gets.json").read_text(encoding="utf-8"))
+            entry["git_map"] = json.loads((d / "git_map.json").read_text(encoding="utf-8") or "{}")
+        payload[(d / "name").read_text(encoding="utf-8")] = entry
+    print(json.dumps(payload))
+
+
+def cmd_print_postcheck(args: list[str]) -> None:
+    # herdr-check output -> one "post-check fail:" or "post-check warn:" line per problem.
+    raw = sys.stdin.read().strip()
+    try:
+        found = json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        print(f"post-check fail: herdr-check did not run: {raw}")
+        sys.exit(0)
+    for f in found.get("fail", []):
+        print("post-check fail:", f)
+    for w in found.get("warn", []):
+        print("post-check warn:", w)
+
+
+def cmd_herdr_check(args: list[str]) -> None:
+    # The upgraded instance's problems fail the run; other instances' are warnings.
+    upgraded = args[0]
+    default_user = args[1] if len(args) > 1 else "dev"
+    data = json.load(sys.stdin)
+    found = {"fail": [], "warn": []}
+    for inst, payload in data.items():
+        bucket = found["fail" if inst == upgraded else "warn"]
+        if payload.get("error"):
+            bucket.append(f"{inst}: {payload['error']}")
+            continue
+        bucket.extend(
+            herdr_check_instance(
+                inst,
+                payload.get("gets", {}),
+                payload.get("git_map", {}),
+                payload.get("user") or default_user,
+            )
+        )
+    print(json.dumps(found, indent=2))
+    sys.exit(1 if found["fail"] else 0)
+
+
+_COMMAND_HANDLERS: dict[str, Callable[[list[str]], None]] = {
+    "fallback-cmd": cmd_fallback_cmd,
+    "attach-rewrite": cmd_attach_rewrite,
+    "launched-record": cmd_launched_record,
+    "settle-dead-rows": cmd_settle_dead_rows,
+    "settle-not-live-errors": cmd_settle_not_live_errors,
+    "not-live-error": cmd_not_live_error,
+    "no-argv-error": cmd_no_argv_error,
+    "builder-error": cmd_builder_error,
+    "live-refresh-errors": cmd_live_refresh_errors,
+    "hc-cmd": cmd_hc_cmd,
+    "missing-labels": cmd_missing_labels,
+    "repo-spaces": cmd_repo_spaces,
+    "attach-plan": cmd_attach_plan,
+    "attach-sync": cmd_attach_sync,
+    "revive-rows": cmd_revive_rows,
+    "snapshot-covers-labels": cmd_snapshot_covers_labels,
+    "has-revivable": cmd_has_revivable,
+    "verify-nn": cmd_verify_nn,
+    "verify-final": cmd_verify_final,
+    "layout-map": cmd_layout_map,
+    "remap-layout": cmd_remap_layout,
+    "write-layout": cmd_write_layout,
+    "print-missing": cmd_print_missing,
+    "run-error": cmd_run_error,
+    "run-error-text": cmd_run_error_text,
+    "assign-labels": cmd_assign_labels,
+    "gets-cwds": cmd_gets_cwds,
+    "herdr-payload": cmd_herdr_payload,
+    "print-postcheck": cmd_print_postcheck,
+    "herdr-check": cmd_herdr_check,
+}
+
+
+def main() -> None:
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    handler = _COMMAND_HANDLERS.get(cmd)
+    if handler is None:
+        sys.exit(f"unknown {cmd}")
+    handler(sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()

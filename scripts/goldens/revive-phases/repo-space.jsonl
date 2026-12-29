@@ -1,0 +1,1 @@
+{"address": "t2", "argv": ["bash"], "created_ms": null, "cwd": "/config/repo", "labels": {"herdr.space": "spRepo", "herdr.tab": "tbRepo"}, "mode": "shell", "name": null, "pid": 52, "resume_id": null, "source": "hc_shell", "sources": ["hc_shell"], "status": ""}

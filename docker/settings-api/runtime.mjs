@@ -1,0 +1,130 @@
+// Production runtime defaults and the CLI-only test seam. Deploy env
+// values for test seams are dropped and never reach the process libraries;
+// tests pass these flags directly (scripts) or as entrypoint args (container).
+import { DEFAULT_MAX_LINE, resolveMaxLine } from './validation.mjs';
+import { TEST_SEAM_ENV_KEYS } from './seams.mjs';
+
+export const DEFAULTS = Object.freeze({
+  volumeRoot: '/config',
+  versionFile: '/etc/dev-server-version',
+  entrypoint: '/usr/local/bin/entrypoint.sh',
+  sessionEnvFile: '/run/dev-server/env',
+  sessionEnvState: '/run/dev-server/dev-env-state.json',
+  hcRefreshLockFile: '/config/.dev-server/hc-refresh-v2.lock',
+  statusFile: '/run/dev-server/settings-api-status.json',
+  modelsDevUrl: 'https://models.dev/api.json',
+  cacheTtlMs: 24 * 60 * 60 * 1000,
+  cliTimeoutMs: 10000,
+  modelsDevTimeoutMs: 15000,
+  maxLine: DEFAULT_MAX_LINE,
+  chainsProcRoot: '/proc',
+  chainsCacheTtlMs: 10000,
+  chainsHcTimeoutMs: 5000,
+  host: '0.0.0.0',
+  port: 7322,
+});
+
+const VALUE_FLAGS = Object.freeze({
+  '--volume-root': ['volumeRoot', 'string'],
+  '--version-file': ['versionFile', 'string'],
+  '--entrypoint': ['entrypoint', 'string'],
+  '--session-env-file': ['sessionEnvFile', 'string'],
+  '--session-env-state': ['sessionEnvState', 'string'],
+  '--hc-refresh-lock-file': ['hcRefreshLockFile', 'string'],
+  '--status-file': ['statusFile', 'string'],
+  '--models-dev-url': ['modelsDevUrl', 'string'],
+  '--cache-ttl-ms': ['cacheTtlMs', 'positiveInt'],
+  '--cli-timeout-ms': ['cliTimeoutMs', 'positiveInt'],
+  '--models-dev-timeout-ms': ['modelsDevTimeoutMs', 'positiveInt'],
+  '--max-line': ['maxLine', 'positiveInt'],
+  '--chains-proc-root': ['chainsProcRoot', 'string'],
+  '--chains-cache-ttl-ms': ['chainsCacheTtlMs', 'positiveInt'],
+  '--chains-hc-timeout-ms': ['chainsHcTimeoutMs', 'positiveInt'],
+  '--hc-binary': ['hcBinary', 'string'],
+  '--verify-env-file': ['verifyEnvFile', 'string'],
+  '--verify-status-json': ['verifyStatusJson', 'string'],
+  '--host': ['host', 'string'],
+  '--port': ['port', 'port'],
+});
+
+function parseValue(flag, type, value) {
+  if (value === undefined || value === '') throw new Error(`missing value for ${flag}`);
+  if (type === 'string') return value;
+  if (type === 'port') {
+    if (!/^[0-9]+$/.test(value) || Number(value) > 65535) throw new Error('invalid --port');
+    return Number(value);
+  }
+  if (!/^[0-9]+$/.test(value) || Number(value) <= 0) throw new Error(`invalid ${flag}`);
+  return Number(value);
+}
+
+// Parses every settings API runtime flag. Production passes no flags; tests
+// pass only what they override. Unknown flags are refused.
+export function parseRuntimeOptions(argv = []) {
+  // maxLine stays null unless --max-line is passed so SESSION_ENV_MAX_LINE
+  // remains a deploy env knob (the CLI flag overrides it in tests).
+  const options = {
+    ...DEFAULTS,
+    maxLine: null,
+    testHarness: false,
+    hcBinary: null,
+    verifyEnvFile: null,
+    verifyStatusJson: null,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    let flag = argv[i];
+    let inline;
+    const eq = flag.indexOf('=');
+    if (eq !== -1) {
+      inline = flag.slice(eq + 1);
+      flag = flag.slice(0, eq);
+    }
+    if (flag === '--test-harness') {
+      if (inline !== undefined) throw new Error('--test-harness takes no value');
+      options.testHarness = true;
+      continue;
+    }
+    const def = VALUE_FLAGS[flag];
+    if (!def) throw new Error(`unknown argument: ${flag}`);
+    const [key, type] = def;
+    let value = inline;
+    if (value === undefined) {
+      value = argv[i + 1];
+      i += 1;
+    }
+    options[key] = parseValue(flag, type, value);
+  }
+  return options;
+}
+
+// Drops deploy-env seam values and writes the effective test-only overrides
+// (production defaults or CLI flags) back into the env object the modules
+// consume. The deploy env can still carry non-chain deploy values.
+export function buildRuntimeEnv(env = process.env, options = {}) {
+  const source = env && typeof env === 'object' ? env : {};
+  const seamKeys = new Set(TEST_SEAM_ENV_KEYS);
+  const out = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (!seamKeys.has(name)) out[name] = value;
+  }
+  const pick = (key) => (options[key] ?? DEFAULTS[key]);
+  out.DEVSERVER_HOME = pick('volumeRoot');
+  out.DEVSERVER_VERSION_FILE = pick('versionFile');
+  out.SETTINGS_API_ENTRYPOINT = pick('entrypoint');
+  out.SESSION_ENV_FILE = pick('sessionEnvFile');
+  out.SESSION_ENV_STATE = pick('sessionEnvState');
+  out.HC_REFRESH_LOCK_FILE = pick('hcRefreshLockFile');
+  out.SETTINGS_API_STATUS_FILE = pick('statusFile');
+  out.SETTINGS_API_MODELS_DEV_URL = pick('modelsDevUrl');
+  out.SETTINGS_API_CACHE_TTL_MS = String(pick('cacheTtlMs'));
+  out.SETTINGS_API_CLI_TIMEOUT_MS = String(pick('cliTimeoutMs'));
+  out.SETTINGS_API_MODELS_DEV_TIMEOUT_MS = String(pick('modelsDevTimeoutMs'));
+  out.SESSION_ENV_MAX_LINE = String(options.maxLine ?? resolveMaxLine(source));
+  if (options.testHarness) {
+    out.DEV_ENV_SYNC_TEST_HARNESS = '1';
+    if (options.hcBinary) out.DEV_ENV_SYNC_HC = options.hcBinary;
+    if (options.verifyEnvFile) out.SESSION_ENV_HC_CORE_ENV_FILE = options.verifyEnvFile;
+    if (options.verifyStatusJson) out.DEV_ENV_SYNC_HC_VERIFY_STATUS_JSON = options.verifyStatusJson;
+  }
+  return out;
+}

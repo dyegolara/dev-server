@@ -1,0 +1,2 @@
+already-launched exit=4 argv=[]
+relaunchable exit=0 argv=["hc","run","--bg","--label","herdr.space=spA","--label","herdr.tab=tbA","--name","claude","--cwd","/wt","--","claude"]

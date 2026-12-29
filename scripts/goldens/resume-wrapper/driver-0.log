@@ -1,0 +1,8 @@
+snapshot: 1 live agent(s) (kepler 0, hc 1, other 0) shells 0 -> <FIX>/bk/dev-box-preupgrade-teststamp
+plan: {"busy":false,"busy_reasons":[],"cannot_come_back":[],"comes_back":[{"agent":"claude","folder":"/config/wt","id":"w1","kind":"hc terminal","name":null}],"container":"dev-box","format":1,"stops":[{"agent":"claude","folder":"/config/wt","id":"w1","kind":"hc terminal","name":null}],"unknown":[]}
+[HH:MM:SS] dev-box: deploy rc=51: deploy: missing: address=t1 name=- labels=herdr.space=spW,herdr.tab=tbW cwd=/config/wt argv=bash -lc claude --resume w1; exec bash -l reason=not live after recreate
+[HH:MM:SS] dev-box: deploy recreated dev-box; watcher incomplete, reviving
+[HH:MM:SS] dev-box: version 1.16.0
+[HH:MM:SS] dev-box: repo spaces created 0
+[HH:MM:SS] dev-box: post-check: read 1 instance(s)
+exit=0

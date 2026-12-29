@@ -1,0 +1,21 @@
+{
+  "missing": [
+    {
+      "address": "t2",
+      "argv": [
+        "grok",
+        "fix it"
+      ],
+      "cwd": "/wt",
+      "labels": {
+        "herdr.space": "spOne",
+        "herdr.tab": "tbOne"
+      },
+      "mode": "tui",
+      "name": "grok",
+      "resume_id": null,
+      "source": "hc"
+    }
+  ],
+  "ok": false
+}

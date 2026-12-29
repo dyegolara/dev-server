@@ -1,0 +1,6 @@
+exit=41
+snapshot: 2 live agent(s) (kepler 0, hc 2, other 0) shells 1 -> <FIX>/drytmp/<DRY_RUN>/bk
+[HH:MM:SS] dev-box: post-check: read 1 instance(s)
+post-check fail: dev-box: worktree /config/wt split across space ids ['sp1', 'sp2'], a2 moves to sp1 | docker exec -u dev -e HOME=/config dev-box hc kill a2 && docker exec -u dev -e HOME=/config dev-box hc run --bg --label herdr.space=sp1 --label herdr.tab=tb2 --name work-b --cwd /config/wt -- claude --resume s2
+[HH:MM:SS] dev-box: dry-run: snapshot complete, no recreate
+plan: {"busy":false,"busy_reasons":[],"cannot_come_back":[],"comes_back":[{"agent":"bash","folder":"/config/repo","id":null,"kind":"hc terminal","name":"repo-shell"},{"agent":"claude","folder":"/config/wt","id":"s1","kind":"hc terminal","name":"work-a"},{"agent":"claude","folder":"/config/wt","id":"s2","kind":"hc terminal","name":"work-b"}],"container":"dev-box","format":1,"stops":[{"agent":"bash","folder":"/config/repo","id":null,"kind":"hc terminal","name":"repo-shell"},{"agent":"claude","folder":"/config/wt","id":"s1","kind":"hc terminal","name":"work-a"},{"agent":"claude","folder":"/config/wt","id":"s2","kind":"hc terminal","name":"work-b"}],"unknown":[]}

@@ -1,0 +1,93 @@
+{
+  "agents": [
+    {
+      "address": "t1",
+      "argv": [
+        "claude",
+        "--resume",
+        "s1"
+      ],
+      "created_ms": null,
+      "cwd": "/config/a",
+      "labels": {
+        "herdr.space": "spAgent",
+        "herdr.tab": "tbAgent"
+      },
+      "mode": "tui",
+      "name": "agent-a",
+      "pid": 101,
+      "resume_id": "s1",
+      "source": "hc",
+      "sources": [
+        "hc"
+      ],
+      "status": "running"
+    },
+    {
+      "address": "t2",
+      "argv": [
+        "bash"
+      ],
+      "created_ms": null,
+      "cwd": "/config/shell",
+      "labels": {
+        "herdr.space": "spShell"
+      },
+      "mode": "shell",
+      "name": null,
+      "pid": 102,
+      "resume_id": null,
+      "source": "hc_shell",
+      "sources": [
+        "hc_shell"
+      ],
+      "status": "running"
+    },
+    {
+      "argv": [
+        "grok",
+        "--resume",
+        "k1"
+      ],
+      "cwd": "/config/k",
+      "kepler_id": "k1",
+      "kepler_label": "work",
+      "labels": {},
+      "mode": "tui",
+      "name": "grok",
+      "pid": 201,
+      "resume_id": "k1",
+      "source": "kepler",
+      "sources": [
+        "kepler"
+      ]
+    },
+    {
+      "argv": [
+        "claude",
+        "--resume",
+        "b1"
+      ],
+      "cwd": "/config/b",
+      "host_pid": 301,
+      "labels": {},
+      "mode": "tui",
+      "name": "claude",
+      "pid": 401,
+      "resume_id": "b1",
+      "source": "other",
+      "sources": [
+        "other"
+      ]
+    }
+  ],
+  "container": "dev-box",
+  "counts": {
+    "hc": 1,
+    "kepler": 1,
+    "other": 1,
+    "shells": 1
+  },
+  "live_agents": 3,
+  "stamp": "teststamp"
+}

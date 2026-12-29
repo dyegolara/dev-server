@@ -1,0 +1,32 @@
+{
+  "revive": {
+    "cp": [
+      {
+        "address": "a1",
+        "live_address": "p"
+      }
+    ],
+    "pc": [
+      {
+        "address": "a1",
+        "live_address": "p"
+      }
+    ]
+  },
+  "watcher": {
+    "cp": [
+      {
+        "action": "rebind",
+        "address": "a1",
+        "to": "p"
+      }
+    ],
+    "pc": [
+      {
+        "action": "rebind",
+        "address": "a1",
+        "to": "p"
+      }
+    ]
+  }
+}

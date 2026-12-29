@@ -1,0 +1,12 @@
+# Changelog
+
+## 2.4.1
+
+dev-server is a Dockerized, replicable SSH development server for one user. It
+ships a pinned, floating-within-major agent and developer toolchain, headless
+browsers and UI tooling, a local PostgreSQL cluster, and a root-only settings
+API that stores chain settings and provider keys in a persistent volume and
+serves chain state at `GET /v1/chains`. Agent permissions start fully granted,
+session environment variables reach SSH sessions through PAM, and upgrade
+tooling snapshots and revives terminals and sessions around a container
+recreate.

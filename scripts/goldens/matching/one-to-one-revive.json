@@ -1,0 +1,10 @@
+[
+  {
+    "address": "t1",
+    "live_address": "n1"
+  },
+  {
+    "address": "t2",
+    "live_address": null
+  }
+]

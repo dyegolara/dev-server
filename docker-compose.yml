@@ -1,0 +1,63 @@
+# dev-server - compose template for local/manual runs.
+# Real deploys use scripts/deploy.sh with an env-file; toolchain version defaults
+# live in the Dockerfile (single source of truth), so they are not repeated here.
+services:
+  devserver:
+    build:
+      context: .
+    image: dev-server:${DEVSERVER_USER:-dev}
+    container_name: ${CONTAINER_NAME:-devserver}
+    restart: always
+    ports:
+      - "${DEVSERVER_PORT:-2222}:22"
+      - "${DEVSERVER_API_BIND:-127.0.0.1}:${DEVSERVER_API_PORT:-7322}:7322"
+    volumes:
+      # /config = user HOME and ALL recoverable state
+      - ${VOLUME_PATH:-./data}:/config
+    # .env reaches the container so DEV_ENV_* chain variables (and any other
+    # declared deploy variable) are seen by first-boot import; explicit
+    # mappings below win on collision.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DEVSERVER_USER: ${DEVSERVER_USER:-dev}
+      DEVSERVER_UID: ${DEVSERVER_UID:-1000}
+      DEVSERVER_GID: ${DEVSERVER_GID:-1000}
+      # keys: base64 of a file, one key per line (see .env.example)
+      DEVSERVER_AUTHORIZED_KEYS_B64: ${DEVSERVER_AUTHORIZED_KEYS_B64:-}
+      DEVSERVER_GIT_TUNING: ${DEVSERVER_GIT_TUNING:-1}
+      DEVSERVER_PATH_MIRROR: ${DEVSERVER_PATH_MIRROR:-0}
+      DEVSERVER_PATH_MIRROR_TARGET: ${DEVSERVER_PATH_MIRROR_TARGET:-}
+      DEVSERVER_API_TOKEN: ${DEVSERVER_API_TOKEN:-}
+      # local postgres: installed in the image, cluster in the volume, stopped
+      # by default; no deploy-time variables (start it with pg_ctl, see README)
+      # per-instance keys and agent identity: supplied from outside at deploy
+      # time and bridged into SSH sessions at boot. Unmanaged injected keys
+      # (GH_TOKEN, GEMINI_API_KEY, PI_*, COPILOT_PROVIDER_*) are never written
+      # to the volume; provider keys are imported once into the root-only
+      # settings database in the volume (ADR-0022; see .env.example)
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      COPILOT_GITHUB_TOKEN: ${COPILOT_GITHUB_TOKEN:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GH_TOKEN: ${GH_TOKEN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      COPILOT_PROVIDER_BASE_URL: ${COPILOT_PROVIDER_BASE_URL:-}
+      COPILOT_PROVIDER_TYPE: ${COPILOT_PROVIDER_TYPE:-}
+      COPILOT_PROVIDER_API_KEY: ${COPILOT_PROVIDER_API_KEY:-}
+      COPILOT_MODEL: ${COPILOT_MODEL:-}
+      # pi identity (not secrets): model, provider, reasoning level
+      PI_MODEL: ${PI_MODEL:-}
+      PI_PROVIDER: ${PI_PROVIDER:-}
+      PI_REASONING_LEVEL: ${PI_REASONING_LEVEL:-}
+    # DNS resolvers: compose reads one single-address variable per list item;
+    # scripts/deploy.sh reads comma-separated DEVSERVER_DNS (see .env.example).
+    dns:
+      - ${DEVSERVER_DNS_PRIMARY:-1.1.1.1}
+      - ${DEVSERVER_DNS_SECONDARY:-9.9.9.9}

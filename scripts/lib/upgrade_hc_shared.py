@@ -1,0 +1,927 @@
+#!/usr/bin/env python3
+"""Shared hc argv classification and Herdr label assignment."""
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import shlex
+from collections import defaultdict
+from typing import Any, Callable, NamedTuple
+
+AGENTS = frozenset(
+    {
+        "claude",
+        "grok",
+        "opencode",
+        "codex",
+        "cursor-agent",
+        "gemini",
+        "pi",
+        "copilot",
+        "hermes",
+    }
+)
+SHELLS = frozenset({"bash", "sh", "zsh", "dash", "fish", "ksh", "tcsh", "csh"})
+# The labels a restored terminal carries: the resume record keeps these two only.
+# Other labels (where, herdr.seen) are passed at relaunch but do not decide a match.
+MATCH_LABELS = ("herdr.space", "herdr.tab")
+
+# Known option tables from each CLI's `--help`. Kinds:
+# flag (no value), value (one value), optional ([value]), variadic (<values...>),
+# prompt (the prompt option and its value, dropped from the launch form).
+_FLAG = "flag"
+_VALUE = "value"
+_OPTIONAL = "optional"
+_VARIADIC = "variadic"
+_PROMPT = "prompt"
+
+
+def _option_table(*, flags=(), values=(), optional=(), variadic=(), prompt=()):
+    table: dict[str, str] = {}
+    for names, kind in (
+        (flags, _FLAG),
+        (values, _VALUE),
+        (optional, _OPTIONAL),
+        (variadic, _VARIADIC),
+        (prompt, _PROMPT),
+    ):
+        for name in names:
+            table[name] = kind
+    return table
+
+
+CLAUDE_OPTIONS = _option_table(
+    flags=(
+        "--allow-account-switch",
+        "--allow-dangerously-skip-permissions",
+        "--ax-screen-reader",
+        "--bg", "--background",
+        "--bare",
+        "--brief",
+        "--chrome",
+        "-c", "--continue",
+        "--dangerously-skip-permissions",
+        "--desktop",
+        "--disable-slash-commands",
+        "--exclude-dynamic-system-prompt-sections",
+        "--fork-session",
+        "--forward-subagent-text",
+        "-h", "--help",
+        "--ide",
+        "--include-hook-events",
+        "--include-partial-messages",
+        "--no-chrome",
+        "--no-session-persistence",
+        "-p", "--print",
+        "--replay-user-messages",
+        "--restricted",
+        "--safe-mode",
+        "--strict-mcp-config",
+        "--tmux",
+        "--verbose",
+        "-v", "--version",
+    ),
+    values=(
+        "--agent",
+        "--agents",
+        "--append-system-prompt",
+        "--autocompact",
+        "--debug-file",
+        "--effort",
+        "--environment",
+        "--fallback-model",
+        "--input-format",
+        "--json-schema",
+        "--max-budget-usd",
+        "--model",
+        "-n", "--name",
+        "--output-format",
+        "--permission-mode",
+        "--permission-prompts",
+        "--plugin-dir",
+        "--plugin-url",
+        "--remote-control-session-name-prefix",
+        "--session-id",
+        "--setting-sources",
+        "--settings",
+        "--system-prompt",
+        "--system-prompt-snapshot",
+    ),
+    optional=(
+        "--cloud",
+        "-d", "--debug",
+        "--from-pr",
+        "--prompt-suggestions",
+        "--remote-control",
+        "-r", "--resume",
+        "--teleport",
+        "-w", "--worktree",
+    ),
+    variadic=(
+        "--add-dir",
+        "--allowedTools", "--allowed-tools",
+        "--betas",
+        "--disallowedTools", "--disallowed-tools",
+        "--file",
+        "--mcp-config",
+        "--tools",
+    ),
+)
+
+GROK_OPTIONS = _option_table(
+    flags=(
+        "--always-approve",
+        "-c", "--continue",
+        "--debug",
+        "--disable-web-search",
+        "--fork-session",
+        "--fullscreen",
+        "-h", "--help",
+        "--include-partial-messages",
+        "--memory-flush",
+        "--minimal",
+        "--no-alt-screen",
+        "--no-memory",
+        "--no-plan",
+        "--no-subagents",
+        "--oauth",
+        "--restore-code",
+        "-v", "--version",
+        "--verbatim",
+    ),
+    values=(
+        "--add-dir",
+        "--agent",
+        "--agents",
+        "--allow", "--allowedTools", "--allowed-tools",
+        "--cwd",
+        "--debug-file",
+        "--deny", "--disallowedTools",
+        "--disallowed-tools",
+        "--json-schema",
+        "--leader-socket",
+        "-m", "--model",
+        "--max-turns",
+        "--output-format",
+        "--permission-mode",
+        "--reasoning-effort", "--effort",
+        "--rules",
+        "-s", "--session-id",
+        "--sandbox",
+        "--system-prompt",
+        "--system-prompt-file",
+        "--system-prompt-override",
+        "--tools",
+        "--worktree-ref", "--ref",
+    ),
+    optional=(
+        "--fork",
+        "-p", "--single",
+        "-r", "--resume",
+        "-w", "--worktree",
+    ),
+    prompt=(
+        "--prompt-file",
+        "--prompt-json",
+    ),
+)
+
+OPENCODE_OPTIONS = _option_table(
+    flags=(
+        "--standalone",
+        "--auto",
+        "--continue", "-c",
+        "--help", "-h",
+        "--version", "-v",
+        "--wizard",
+        "--print-logs",
+    ),
+    values=(
+        "--server",
+        "--session", "-s",
+        "--completions",
+        "--log-level",
+    ),
+    prompt=(
+        "--prompt", "-p",
+    ),
+)
+
+# pi --help options, used only to tell an option's value from a print flag in
+# is_print_job. pi is not in OPTION_TABLES, so prompt rows for pi are not
+# launched through the shared table parser (ADR-0021 decision 4).
+PI_OPTIONS = _option_table(
+    flags=(
+        "--print", "-p",
+        "--continue", "-c",
+        "--resume", "-r",
+        "--no-session",
+        "--no-tools", "-nt",
+        "--no-builtin-tools", "-nbt",
+        "--no-extensions", "-ne",
+        "--no-mcp",
+        "--no-skills", "-ns",
+        "--no-prompt-templates", "-np",
+        "--no-themes",
+        "--no-context-files", "-nc",
+        "--verbose",
+        "--approve", "-a",
+        "--no-approve", "-na",
+        "--offline",
+        "--help", "-h",
+        "--version", "-v",
+    ),
+    values=(
+        "--provider",
+        "--model",
+        "--api-key",
+        "--system-prompt",
+        "--append-system-prompt",
+        "--mode",
+        "--session",
+        "--session-id",
+        "--fork",
+        "--session-dir",
+        "--agent-dir",
+        "--name", "-n",
+        "--models",
+        "--tools", "-t",
+        "--exclude-tools", "-xt",
+        "--thinking",
+        "--extension", "-e",
+        "--skill",
+        "--prompt-template",
+        "--theme",
+        "--use-theme",
+        "--export",
+        "--tui-mode",
+    ),
+    optional=(
+        "--list-models",
+    ),
+)
+
+OPTION_TABLES = {
+    "claude": CLAUDE_OPTIONS,
+    "grok": GROK_OPTIONS,
+    "opencode": OPENCODE_OPTIONS,
+}
+CONTINUE_AGENTS = frozenset(OPTION_TABLES)
+_PRINT_OPTION_TABLES = {**OPTION_TABLES, "pi": PI_OPTIONS}
+_PRINT_FLAGS = {
+    "claude": frozenset({"-p", "--print"}),
+    "grok": frozenset({"-p", "--single", "--prompt-file", "--prompt-json"}),
+    "pi": frozenset({"-p", "--print"}),
+}
+_AGENT_ALIASES = {"claude-code": "claude", "grok-build": "grok"}
+
+
+def labels_match(want_labels: Any, live_labels: dict[str, str]) -> bool:
+    """Shared Herdr label match for a row and a live terminal (ADR-0021 decision 4).
+
+    Only the MATCH_LABELS keys the row carries are compared, so a legacy row
+    with no labels to compare matches any live terminal.
+    """
+    wanted = want_labels if isinstance(want_labels, dict) else {}
+    for key in MATCH_LABELS:
+        if key in wanted and live_labels.get(key) != str(wanted[key]):
+            return False
+    return True
+
+
+def sp_id() -> str:
+    return "sp" + secrets.token_hex(16)
+
+
+def tab_id() -> str:
+    return "tb" + secrets.token_hex(16)
+
+
+def basename_cmd(argv: list[str]) -> str:
+    return os.path.basename(argv[0]) if argv else ""
+
+
+def terminal_argv(t: dict[str, Any]) -> list[str]:
+    """The foreground argv, else the launch argv: real hc omits foreground until it samples one."""
+    return list((t.get("foreground") or {}).get("argv") or t.get("argv") or [])
+
+
+def terminal_cwd(t: dict[str, Any]) -> str:
+    """The foreground cwd, else the launch cwd."""
+    return (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
+
+
+def labels_from_terminal(t: dict[str, Any]) -> dict[str, str]:
+    """A terminal's labels as {key: value}: hc payloads carry an object map or a
+    list of {key, val} objects (or "k=v" strings)."""
+    labels: dict[str, str] = {}
+    raw = t.get("labels") or t.get("label") or {}
+    if isinstance(raw, dict):
+        labels = {str(k): str(v) for k, v in raw.items()}
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                key = item.get("key")
+                val = item.get("val")
+                if key is not None and val is not None:
+                    labels[str(key)] = str(val)
+                    continue
+            s = str(item)
+            if "=" in s:
+                k, v = s.split("=", 1)
+                labels[k] = v
+    return labels
+
+
+def is_shell_name(name: str | None) -> bool:
+    return os.path.basename(name or "") in SHELLS
+
+
+def _opencode_runs(argv: list[str]) -> bool:
+    """True when `run` is opencode's subcommand, skipping known global options and their values."""
+    table = OPENCODE_OPTIONS
+    i, n = 1, len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            return False
+        if not _is_option_token(tok):
+            return tok == "run"
+        name, eq_value = _split_opt_value(tok)
+        kind = table.get(name)
+        if kind is None:
+            return False
+        if kind == _FLAG or eq_value is not None:
+            i += 1
+        elif kind in (_VALUE, _PROMPT):
+            if i + 1 >= n or argv[i + 1] == "--":
+                return False
+            i += 2
+        elif kind == _OPTIONAL:
+            i += 1 if i + 1 >= n or _is_option_token(argv[i + 1]) else 2
+        else:
+            i += 1
+            while i < n and not _is_option_token(argv[i]):
+                i += 1
+    return False
+
+
+def _print_flag_in_argv(
+    argv: list[str], table: dict[str, str], names: frozenset[str]
+) -> bool:
+    """True when a print flag is an actual option, walking tokens like launch_argv."""
+    i, n = 1, len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            return False
+        if not _is_option_token(tok):
+            i += 1
+            continue
+        name, eq_value = _split_opt_value(tok)
+        if name in names:
+            return True
+        kind = table.get(name)
+        if eq_value is not None or kind is None or kind == _FLAG:
+            i += 1
+            continue
+        if kind == _OPTIONAL:
+            i += 1
+            if i < n and argv[i] != "--" and not _is_option_token(argv[i]):
+                i += 1
+            continue
+        if kind == _VARIADIC:
+            i += 1
+            while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
+                i += 1
+            continue
+        # Value and prompt options consume the next token even when it looks
+        # like an option (`--model -p`, `--rules --single`).
+        i += 1
+        if i < n and argv[i] != "--":
+            i += 1
+    return False
+
+
+def is_print_job(argv: list[str]) -> bool:
+    if not argv:
+        return False
+    base = basename_cmd(argv)
+    if base == "opencode":
+        return _opencode_runs(argv)
+    names = _PRINT_FLAGS.get(base)
+    if names is None:
+        return False
+    return _print_flag_in_argv(argv, _PRINT_OPTION_TABLES[base], names)
+
+
+CHAIN_LAUNCH_RE = re.compile(r"skillbook-chain-[^/\s\"']+/launch\.sh")
+
+
+def chain_launch_paths(argv: list[str]) -> set[str]:
+    return {str(a) for a in argv[1:] if CHAIN_LAUNCH_RE.search(str(a))}
+
+
+def is_chain_launch_argv(argv: list[str]) -> bool:
+    """True for a shell running a skillbook-chain launch.sh."""
+    return bool(argv) and basename_cmd(argv) in SHELLS and bool(chain_launch_paths(argv))
+
+
+CHAIN_TITLE_RE = re.compile(r"^chain #\d+: ")
+BABYSIT_TITLE_RE = re.compile(r"^chain #\d+: babysit-pr$")
+CHAIN_NAME_RE = re.compile(r"^chain-\d+-")
+BABYSIT_NAME_RE = re.compile(r"^chain-\d+-babysit-pr$")
+
+
+def is_babysit_pr_terminal(entry: dict[str, Any]) -> bool:
+    """True only when title label and name don't conflict on the babysit-pr stage."""
+    labels = labels_from_terminal(entry)
+    title = labels.get("title")
+    if isinstance(title, str):
+        title = title.strip()
+    else:
+        raw = entry.get("title")
+        title = raw.strip() if isinstance(raw, str) else ""
+    name = entry.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    yes = False
+    if title:
+        if BABYSIT_TITLE_RE.match(title):
+            yes = True
+        elif CHAIN_TITLE_RE.match(title):
+            return False
+    if name:
+        if BABYSIT_NAME_RE.match(name):
+            yes = True
+        elif CHAIN_NAME_RE.match(name):
+            return False
+    return yes
+
+
+def is_chain_stage_entry(entry: dict[str, Any]) -> bool:
+    """True for launch.sh argv or a babysit-pr terminal with a stage process under its shell."""
+    return bool(
+        is_chain_launch_argv(terminal_argv(entry))
+        or (is_babysit_pr_terminal(entry) and entry.get("chain_stage") is True)
+    )
+
+
+WRAPPER_TAIL = "; exec bash -l"
+
+
+def resume_wrapper_argv(argv: list[str]) -> list[str] | None:
+    """The inner agent argv of `bash -lc '<agent> --resume <id>; exec bash -l'`.
+
+    Only that exact wrapper shape counts: bash or its path, -lc, one agent in
+    AGENTS, `--resume <id>`, and nothing else before the shell tail.
+    """
+    if (
+        len(argv) != 3
+        or basename_cmd(argv[:1]) != "bash"
+        or argv[1] != "-lc"
+        or not isinstance(argv[2], str)
+        or not argv[2].endswith(WRAPPER_TAIL)
+    ):
+        return None
+    try:
+        inner = shlex.split(argv[2][:-len(WRAPPER_TAIL)])
+    except ValueError:
+        return None
+    if (
+        len(inner) != 3
+        or inner[1] != "--resume"
+        or basename_cmd(inner[:1]) not in AGENTS
+        or not inner[2]
+    ):
+        return None
+    return inner
+
+
+def effective_argv(argv: list[str]) -> list[str]:
+    inner = resume_wrapper_argv(argv)
+    return inner if inner is not None else argv
+
+
+def effective_agent_name(argv: list[str]) -> str:
+    return basename_cmd(effective_argv(argv))
+
+
+_LONG_RESUME_OPTIONS = ("--resume", "--session-id", "--session")
+_SHORT_RESUME_OPTIONS = {
+    "claude": ("-r",),
+    "grok": ("-r", "-s"),
+    "opencode": ("-s",),
+}
+
+
+def parse_resume(argv: list[str]) -> str | None:
+    """The one resume id parser: --resume/--session-id/--session, with = or space.
+
+    Parsing stops at `--`. Before it, the known option tables tell an option's
+    value from prompt words, so a non-resume option's value is never taken as
+    the resume id.
+    """
+    argv = effective_argv(argv)
+    base = basename_cmd(argv)
+    names = _LONG_RESUME_OPTIONS + _SHORT_RESUME_OPTIONS.get(base, ())
+    table = OPTION_TABLES.get(base)
+    i = 1
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            break
+        if not _is_option_token(tok):
+            i += 1
+            continue
+        name, eq_value = _split_opt_value(tok)
+        if name in names:
+            if eq_value is not None:
+                if eq_value:
+                    return eq_value
+                i += 1
+                continue
+            if i + 1 < n and not _is_option_token(argv[i + 1]) and argv[i + 1]:
+                return argv[i + 1]
+            i += 1
+            continue
+        if table is not None:
+            kind = table.get(name)
+            if eq_value is not None or kind is None or kind == _FLAG:
+                i += 1
+                continue
+            if kind == _OPTIONAL:
+                i += 1
+                if i < n and argv[i] != "--" and not _is_option_token(argv[i]):
+                    i += 1
+                continue
+            if kind == _VARIADIC:
+                i += 1
+                while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
+                    i += 1
+                continue
+            # A value or prompt option takes the next token as its value, even
+            # when that value looks like an option (`--model --resume id`).
+            i += 1
+            if i < n and argv[i] != "--":
+                i += 1
+            continue
+        i += 1
+    return None
+
+
+def classify_argv(argv: list[str], name: str | None) -> tuple[str, str | None]:
+    inner = resume_wrapper_argv(argv)
+    if inner is not None:
+        return ("print" if is_print_job(inner) else "tui"), parse_resume(inner)
+    base = basename_cmd(argv) if argv else (name or "")
+    nm = name or base
+    if not argv and nm in SHELLS:
+        return "shell", None
+    if base in SHELLS or nm in SHELLS:
+        return "shell", parse_resume(argv)
+    if base in AGENTS or nm in AGENTS:
+        return ("print" if is_print_job(argv) else "tui"), parse_resume(argv)
+    if argv:
+        return "other", parse_resume(argv)
+    return "shell", None
+
+
+def cwd_terminal_groups(agents: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ag in agents:
+        key = ag.get("cwd") or ""
+        groups[key].append(ag)
+    return groups
+
+
+def assign_herdr_labels(agents: list[dict[str, Any]], agent: dict[str, Any]) -> dict[str, str]:
+    """One herdr.space per cwd; one herdr.tab per terminal. Mutates agent dicts."""
+    labels = dict(agent.get("labels") or {})
+    cwd = agent.get("cwd") or ""
+    group = cwd_terminal_groups(agents).get(cwd, [agent])
+
+    space = labels.get("herdr.space")
+    if not space:
+        for g in group:
+            sp = (g.get("labels") or {}).get("herdr.space")
+            if sp:
+                space = sp
+                break
+    if not space:
+        space = sp_id()
+        for g in group:
+            gl = dict(g.get("labels") or {})
+            if not gl.get("herdr.space"):
+                gl["herdr.space"] = space
+                g["labels"] = gl
+
+    labels["herdr.space"] = space
+    if not labels.get("herdr.tab"):
+        labels["herdr.tab"] = tab_id()
+    al = dict(agent.get("labels") or {})
+    al.update(labels)
+    agent["labels"] = al
+    return labels
+
+
+class LaunchArgvError(ValueError):
+    """The launch argv cannot be built without guessing the prompt or session."""
+
+
+class LaunchArgv(NamedTuple):
+    argv: list[str]
+    had_prompt: bool
+    uses_continue: bool
+
+
+def _split_opt_value(tok: str) -> tuple[str, str | None]:
+    if "=" in tok and tok.startswith("-"):
+        name, value = tok.split("=", 1)
+        return name, value
+    return tok, None
+
+
+def _is_option_token(tok: str) -> bool:
+    return tok.startswith("-") and tok != "-"
+
+
+def _parse_table_argv(argv: list[str], table: dict[str, str]) -> LaunchArgv:
+    out = [argv[0]]
+    had_prompt = False
+    i = 1
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            had_prompt = had_prompt or i + 1 < n
+            break
+        if not _is_option_token(tok):
+            had_prompt = True
+            i += 1
+            continue
+        name, eq_value = _split_opt_value(tok)
+        kind = table.get(name)
+        if kind is None:
+            raise LaunchArgvError(
+                f"prompt cannot be told apart with certainty: unknown option {name}"
+            )
+        if kind == _PROMPT:
+            had_prompt = True
+            if eq_value is None:
+                if i + 1 >= n or argv[i + 1] == "--":
+                    raise LaunchArgvError(
+                        f"prompt cannot be told apart with certainty: option {name} has no value"
+                    )
+                i += 2
+            else:
+                i += 1
+            continue
+        if kind == _FLAG:
+            out.append(tok)
+            i += 1
+            continue
+        if eq_value is not None:
+            out.append(tok)
+            i += 1
+            continue
+        if kind == _VALUE:
+            if i + 1 >= n or argv[i + 1] == "--":
+                raise LaunchArgvError(
+                    f"prompt cannot be told apart with certainty: option {name} has no value"
+                )
+            out.extend([tok, argv[i + 1]])
+            i += 2
+            continue
+        if kind == _OPTIONAL:
+            out.append(tok)
+            if i + 1 < n and not _is_option_token(argv[i + 1]):
+                out.append(argv[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if kind == _VARIADIC:
+            out.append(tok)
+            j = i + 1
+            while j < n and not _is_option_token(argv[j]):
+                out.append(argv[j])
+                j += 1
+            if j == i + 1:
+                raise LaunchArgvError(
+                    f"prompt cannot be told apart with certainty: option {name} has no value"
+                )
+            i = j
+            continue
+        raise AssertionError(kind)
+    return LaunchArgv(out, had_prompt, False)
+
+
+def launch_argv_plan(agent: dict[str, Any]) -> LaunchArgv:
+    """The launched argv, whether it dropped a prompt and whether it uses --continue.
+
+    Raises LaunchArgvError when the prompt or options cannot be told apart with
+    certainty. Print jobs, shells and other programs keep their argv.
+    """
+    argv = list(agent.get("argv") or [])
+    if not argv:
+        return LaunchArgv(["bash"], False, False)
+    if resume_wrapper_argv(argv) is not None:
+        return LaunchArgv(argv, False, False)
+    base = basename_cmd(argv)
+    if is_print_job(argv):
+        return LaunchArgv(argv, False, False)
+    table = OPTION_TABLES.get(base)
+    if table is None:
+        if base in AGENTS and len(argv) > 1:
+            raise LaunchArgvError(
+                f"prompt cannot be told apart with certainty: agent {base} has no option table and has arguments"
+            )
+        return LaunchArgv(argv, False, False)
+    plan = _parse_table_argv(argv, table)
+    kept = plan.argv
+    has_id = bool(
+        agent.get("resume_id") or agent.get("session_id") or parse_resume(kept)
+    )
+    uses_continue = base in CONTINUE_AGENTS and not has_id
+    if uses_continue and not any(tok in ("--continue", "-c") for tok in kept[1:]):
+        kept.insert(1, "--continue")
+    return LaunchArgv(kept or ["bash"], plan.had_prompt, uses_continue)
+
+
+def launch_argv(agent: dict[str, Any]) -> list[str]:
+    """The argv the upgrade and the watcher launch for a row.
+
+    The only place that knows the prompt and --continue rules: the known option
+    tables tell an option's value from the prompt; prompt words and prompt
+    options are dropped; options, values and the resume/session id stay in
+    order; a claude, grok or opencode TUI row without an id gets --continue;
+    print jobs, shells and other programs keep their argv. A row whose prompt
+    cannot be told apart raises LaunchArgvError.
+    """
+    return launch_argv_plan(agent).argv
+
+
+def row_agent_name(row: dict[str, Any]) -> str:
+    """The agent binary a row runs: wrapper inner, argv[0], or the agent/name field."""
+    argv = list(row.get("argv") or [])
+    name = effective_agent_name(argv) if argv else str(row.get("agent") or row.get("name") or "")
+    return _AGENT_ALIASES.get(name, name)
+
+
+def _same_row(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    if a is b:
+        return True
+    aa, ba = a.get("address"), b.get("address")
+    if aa is not None and ba is not None:
+        return str(aa) == str(ba)
+    return a == b
+
+
+def continue_conflict_reason(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """Reason a no-id row cannot use --continue beside another row of its agent in its cwd."""
+    try:
+        plan = launch_argv_plan(row)
+    except LaunchArgvError:
+        return None
+    if not plan.uses_continue:
+        return None
+    agent = row_agent_name(row)
+    cwd = row.get("cwd") or ""
+    for other in rows:
+        if _same_row(row, other):
+            continue
+        if (other.get("cwd") or "") != cwd:
+            continue
+        if row_agent_name(other) != agent:
+            continue
+        return f"--continue cannot be told apart: another {agent} row has the same cwd {cwd}"
+    return None
+
+
+def launch_block_reason(row: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """The reason a row must not launch, or None when launch_argv can build it."""
+    if is_chain_stage_entry(row):
+        return "chain stage (not revived)"
+    try:
+        launch_argv_plan(row)
+    except LaunchArgvError as e:
+        return str(e)
+    return continue_conflict_reason(row, rows)
+
+
+def row_resume_id(row: dict[str, Any]) -> str | None:
+    """The row's resume id: its resume/session id field, else parsed from argv."""
+    return row.get("resume_id") or row.get("session_id") or parse_resume(row.get("argv") or [])
+
+
+class RowSpecificity(NamedTuple):
+    """Claim order for live-terminal matching: resume id, Herdr labels, unchanged launch argv."""
+
+    has_resume_id: bool
+    herdr_label_count: int
+    unchanged_launch_argv: bool
+
+
+def row_specificity(row: dict[str, Any]) -> RowSpecificity:
+    """Claim order for live-terminal matching: resume id, Herdr labels, unchanged launch argv.
+
+    Takes one row in the agent shape `launch_argv` expects: a snapshot row as
+    it is, or a resume-record row through `resume_row_as_agent(row)`. The
+    resume predicate, Herdr label count and launched argv all come from it.
+    """
+    raw_labels = row.get("labels")
+    labels = raw_labels if isinstance(raw_labels, dict) else {}
+    try:
+        unchanged = launch_argv(row) == list(row.get("argv") or [])
+    except LaunchArgvError:
+        unchanged = False
+    return RowSpecificity(
+        has_resume_id=bool(row_resume_id(row)),
+        herdr_label_count=sum(1 for k in MATCH_LABELS if k in labels),
+        unchanged_launch_argv=unchanged,
+    )
+
+
+def select_live_terminal(
+    live_gets: dict[str, dict[str, Any]],
+    *,
+    matches: Callable[[list[str], dict[str, Any]], bool],
+    resume_id: str | None,
+    exact_argv: list[str],
+    launched_argv: list[str] | None,
+) -> str | None:
+    """The live address for a row: resume id first, else exact argv over launched argv.
+
+    `matches(argv, terminal)` is the caller's terminal filter (cwd, agent or
+    labels). A row with a resume id matches by that id alone among matching
+    terminals. Without one, a terminal running `exact_argv` (the snapshot argv)
+    wins over one running `launched_argv`; the launched form is the fallback
+    when only it is live. launched_argv is None when the row has no launch form.
+    """
+    launched_addr: str | None = None
+    for addr, t in live_gets.items():
+        argv = terminal_argv(t)
+        if not matches(argv, t):
+            continue
+        if resume_id:
+            if parse_resume(argv) == resume_id:
+                return addr
+            continue
+        if argv == exact_argv:
+            return addr
+        if launched_argv is not None and argv == launched_argv and launched_addr is None:
+            launched_addr = addr
+    return launched_addr
+
+
+def prepare_hc_run_argv(
+    agents: list[dict[str, Any]],
+    agent: dict[str, Any],
+    *,
+    outlive: bool,
+    snapshot_form: bool = False,
+) -> list[str]:
+    labels = assign_herdr_labels(agents, agent)
+    cwd = agent.get("cwd") or "/config"
+    parts = ["hc", "run", "--bg"]
+    if outlive:
+        parts.append("--outlive-parent")
+    for k, v in sorted(labels.items()):
+        parts.extend(["--label", f"{k}={v}"])
+    # The terminal's own name; hc refuses a second live terminal with it.
+    name = agent.get("name")
+    if name:
+        parts.extend(["--name", name])
+    parts.extend(["--cwd", cwd, "--"])
+    # snapshot_form leaves the row's own argv unchanged for the revive fallback.
+    parts.extend((list(agent.get("argv") or []) or ["bash"]) if snapshot_form else launch_argv(agent))
+    return parts
+
+
+def resume_row_as_agent(row: dict[str, Any]) -> dict[str, Any]:
+    argv = list(row.get("argv") or [])
+    inner = resume_wrapper_argv(argv)
+    agent_name = row.get("agent") or ""
+    session_id = row.get("session_id") or row.get("resume_id")
+    if inner is not None:
+        agent_name = basename_cmd(inner)
+        session_id = session_id or parse_resume(inner)
+        mode = "print" if is_print_job(inner) else "tui"
+    elif agent_name == "shell":
+        mode = "shell"
+    elif is_print_job(argv):
+        mode = "print"
+    else:
+        mode = "tui"
+    return {
+        "cwd": row.get("cwd") or "",
+        "labels": dict(row.get("labels") or {}),
+        "argv": argv,
+        "mode": mode,
+        "agent": agent_name,
+        "session_id": session_id,
+        "resume_id": session_id,
+        "name": row.get("name") or "",
+    }

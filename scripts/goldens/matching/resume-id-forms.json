@@ -1,0 +1,25 @@
+{
+  "map": {
+    "s1": "t1",
+    "s2": "t2",
+    "s3": "t3"
+  },
+  "revive": [
+    {
+      "address": "s1",
+      "live_address": "t1"
+    },
+    {
+      "address": "s2",
+      "live_address": "t2"
+    },
+    {
+      "address": "s3",
+      "live_address": "t3"
+    }
+  ],
+  "verify_nn": {
+    "missing": [],
+    "ok": true
+  }
+}

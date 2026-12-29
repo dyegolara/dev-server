@@ -1,0 +1,1 @@
+{"address": "t1", "argv": ["claude", "--resume", "s1"], "created_ms": null, "cwd": "/config/wt", "labels": {"herdr.space": "spW", "herdr.tab": "tbA"}, "mode": "tui", "name": "claude", "pid": 51, "resume_id": "s1", "source": "hc", "sources": ["hc"], "status": ""}

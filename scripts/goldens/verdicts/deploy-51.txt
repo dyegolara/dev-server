@@ -1,0 +1,2 @@
+exit=51
+deploy: missing: address=t1 name=a1 labels=herdr.space=sp1,herdr.tab=tb1 cwd=/wt argv=grok --resume s1 reason=not live after recreate

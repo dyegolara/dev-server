@@ -1,0 +1,11 @@
+{
+  "address": "ts",
+  "agent": "shell",
+  "argv": [
+    "bash"
+  ],
+  "cwd": "/config/repo",
+  "labels": {
+    "herdr.space": "spRepo"
+  }
+}

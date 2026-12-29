@@ -1,0 +1,302 @@
+// Catalog definitions and mode delivery policy: stages, slot positions,
+// providers, agents, documented mode rules. Node built-ins only.
+import {
+  parseGrokModels,
+  parseOpencodeModels,
+  parsePiModels,
+} from './catalog-parsers.mjs';
+
+export const STAGES = Object.freeze([
+  'GRILL',
+  'DEV_FLOW',
+  'IMPLEMENT_SPEC',
+  'CODE_REVIEW_LOOP',
+  'CREATE_PR',
+  'BABYSIT_PR',
+]);
+
+export const SLOT_POSITIONS = Object.freeze(['primary', 'fallback_1', 'fallback_2']);
+
+export const PROVIDERS = Object.freeze([
+  'openrouter',
+  'opencode-go',
+  'openai',
+  'xai',
+  'anthropic',
+  'copilot',
+  'nousresearch/portal',
+]);
+
+export const SOURCE_AGENT_CLI = 'agent-cli';
+export const SOURCE_MODELS_DEV = 'models.dev';
+export const SOURCE_NONE = 'none';
+
+export const MODE_DELIVERY_MODEL_ID = 'model-id';
+export const MODE_DELIVERY_MODES_VARIABLE = 'modes-variable';
+
+const ALL_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+// Pairs, favored providers, CLI list commands and effort caps confirmed
+// 2026-12-24 against local CLI help/output and agent docs:
+// - opencode 2.6.7: `opencode models --standalone` prints provider/model;
+//   https://opencode.ai/docs/providers (opencode-go and openrouter); variants
+//   come from model catalog metadata (toggle => none).
+// - pi 1.11.0: local docs/providers.md (OpenRouter, OPENROUTER_API_KEY) and
+//   docs/subscriptions.md (opencode-go); docs/cli.md `--thinking
+//   off|minimal|low|medium|high|xhigh|max`.
+// - codex (binary absent here): learn.chatgpt.com config reference
+//   model_reasoning_effort low|medium|high|xhigh|max|ultra and openai provider.
+// - grok-build (grok 2.0.25): `grok models`; docs.x.ai CLI reference
+//   `--reasoning-effort none|minimal|low|medium|high|xhigh|max`; xai provider.
+// - claude-code 2.1.358: `claude --help` `--effort low|medium|high|xhigh|max`;
+//   code.claude.com/docs/en/cli-reference; ultracode is a mode.
+// - copilot 1.0.129: `copilot --help` `--reasoning-effort
+//   none|minimal|low|medium|high|xhigh|max`; models.dev github-copilot
+//   (env COPILOT_GITHUB_TOKEN) maps onto repo provider copilot.
+// - hermes (binary absent here): docs use provider nous / portal; `hermes
+//   chat` documents no effort flag, so launch effort support is empty.
+// Model ids and effort metadata come from models.dev (see catalog-lists.mjs).
+export const AGENT_DEFS = Object.freeze([
+  Object.freeze({
+    id: 'opencode',
+    binary: 'opencode',
+    favoredProvider: 'opencode-go',
+    providers: Object.freeze(['opencode-go', 'openrouter']),
+    efforts: ALL_EFFORTS,
+    effortAliases: Object.freeze({}),
+    cliList: Object.freeze({
+      name: 'opencode models --standalone',
+      args: Object.freeze(['models', '--standalone']),
+      parse: parseOpencodeModels,
+    }),
+  }),
+  Object.freeze({
+    id: 'pi',
+    binary: 'pi',
+    favoredProvider: 'openrouter',
+    providers: Object.freeze(['openrouter', 'opencode-go']),
+    efforts: ALL_EFFORTS,
+    effortAliases: Object.freeze({ none: 'off' }),
+    cliList: Object.freeze({
+      name: 'pi --list-models',
+      args: Object.freeze(['--list-models']),
+      parse: parsePiModels,
+    }),
+  }),
+  Object.freeze({
+    id: 'codex',
+    binary: 'codex',
+    favoredProvider: 'openai',
+    providers: Object.freeze(['openai']),
+    efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
+    effortAliases: Object.freeze({}),
+    cliList: null,
+  }),
+  Object.freeze({
+    id: 'grok-build',
+    binary: 'grok',
+    favoredProvider: 'xai',
+    providers: Object.freeze(['xai']),
+    efforts: ALL_EFFORTS,
+    effortAliases: Object.freeze({}),
+    cliList: Object.freeze({
+      name: 'grok models',
+      args: Object.freeze(['models']),
+      parse: (text) => ({ xai: parseGrokModels(text) }),
+    }),
+  }),
+  Object.freeze({
+    id: 'claude-code',
+    binary: 'claude',
+    favoredProvider: 'anthropic',
+    providers: Object.freeze(['anthropic']),
+    efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
+    effortAliases: Object.freeze({}),
+    cliList: null,
+  }),
+  Object.freeze({
+    id: 'copilot',
+    binary: 'copilot',
+    favoredProvider: 'copilot',
+    providers: Object.freeze(['copilot']),
+    efforts: ALL_EFFORTS,
+    effortAliases: Object.freeze({}),
+    cliList: null,
+  }),
+  Object.freeze({
+    id: 'hermes',
+    binary: 'hermes',
+    favoredProvider: 'nousresearch/portal',
+    providers: Object.freeze(['nousresearch/portal']),
+    efforts: Object.freeze([]),
+    effortAliases: Object.freeze({}),
+    cliList: null,
+  }),
+]);
+
+const AGENTS_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
+
+// Static documented mode rules, checked 2026-12-24. Sources:
+// - Claude Code fast: code.claude.com/docs/en/fast-mode.md lists Fable 5.2,
+//   Opus 5.5 and Opus 5; Opus 5.6 is not generally available (standard speed)
+//   and Opus 4.8 was removed.
+// - Claude Code ultracode: code.claude.com/docs/en/settings-reference.md and
+//   commands.md (setting key or --effort ultracode, needs xhigh-capable model).
+// - Codex fast: learn.chatgpt.com/docs/agent-configuration/speed.md lists
+//   GPT-6.3 Astra and GPT-6.2 Sol in Codex; other model/plan support unknown.
+// - Codex ultrafast: developers.openai.com/api/docs/guides/ultrafast-mode
+//   lists GPT-6.2 Astra, GPT-6.2 Sol, GPT-6 Astra and GPT-6.1 Sol.
+// xAI fast is intentionally absent: installed grok 2.0.25 has no fast flag
+// and no real run confirmed its selection mechanism.
+// Model-id fast delivery is the general sibling rule checked at validation:
+// a provider model list containing both <model> and <model>-fast offers fast
+// on <model> and publishes <model>-fast.
+export const MODE_RULES = Object.freeze({
+  'claude-code': Object.freeze({
+    anthropic: Object.freeze({
+      fast: Object.freeze({
+        delivery: MODE_DELIVERY_MODES_VARIABLE,
+        source: 'docs',
+        date: '2026-12-24',
+        supportedModels: Object.freeze(['claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5']),
+        unsupportedModels: Object.freeze(['claude-opus-5-6', 'claude-opus-4-8']),
+      }),
+      ultracode: Object.freeze({
+        delivery: MODE_DELIVERY_MODES_VARIABLE,
+        source: 'docs',
+        date: '2026-12-24',
+        requiresEffort: 'xhigh',
+      }),
+    }),
+  }),
+  codex: Object.freeze({
+    openai: Object.freeze({
+      fast: Object.freeze({
+        delivery: MODE_DELIVERY_MODES_VARIABLE,
+        source: 'docs',
+        date: '2026-12-24',
+        supportedModels: Object.freeze(['gpt-6.3-astra', 'gpt-6.2-sol']),
+      }),
+      ultrafast: Object.freeze({
+        delivery: MODE_DELIVERY_MODES_VARIABLE,
+        source: 'docs',
+        date: '2026-12-24',
+        supportedModels: Object.freeze(['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol']),
+      }),
+    }),
+  }),
+});
+
+// Chain Stages are the launch Stages from dev-flow on; GRILL is interactive
+// and has no Chain terminal. Kebab names derive from the catalog Stage ids.
+export const CHAIN_STAGES = Object.freeze(
+  STAGES.filter((stage) => stage !== 'GRILL')
+);
+export const STAGE_KEBAB = Object.freeze(
+  Object.fromEntries(
+    CHAIN_STAGES.map((stage) => [stage, stage.toLowerCase().replaceAll('_', '-')])
+  )
+);
+export const KEBAB_STAGE = Object.freeze(
+  Object.fromEntries(
+    Object.entries(STAGE_KEBAB).map(([stage, kebab]) => [kebab, stage])
+  )
+);
+
+export function stageKebab(stage) {
+  return Object.hasOwn(STAGE_KEBAB, stage) ? STAGE_KEBAB[stage] : null;
+}
+
+export function stageFromKebab(kebab) {
+  return Object.hasOwn(KEBAB_STAGE, kebab) ? KEBAB_STAGE[kebab] : null;
+}
+
+// Trimmed non-empty string, or null.
+export function nonEmptyString(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+export function explicitModeRule(agent, provider, mode) {
+  return MODE_RULES[agent]?.[provider]?.[mode] ?? null;
+}
+
+export function getAgentDefinition(agentId) {
+  return AGENTS_BY_ID.get(agentId) ?? null;
+}
+
+// Canonical catalog Effort key: trimmed, lowercased, with the documented
+// synonym off mapped to none.
+export function canonicalEffortKey(value) {
+  if (typeof value !== 'string') return '';
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'off' ? 'none' : normalized;
+}
+
+// Stored and published Effort for one agent: the canonical catalog key with
+// the agent's declared delivery alias applied (pi: none -> off).
+export function canonicalEffortForAgent(agentId, value) {
+  const key = canonicalEffortKey(value);
+  const def = typeof agentId === 'string' ? getAgentDefinition(agentId) : null;
+  const aliases = def && def.effortAliases ? def.effortAliases : null;
+  if (!aliases) return key;
+  for (const [canonical, alias] of Object.entries(aliases)) {
+    if (key === canonical || key === alias) return alias;
+  }
+  return key;
+}
+
+export function agentSupportsProvider(agentId, providerId) {
+  const def = getAgentDefinition(agentId);
+  return Boolean(def && def.providers.includes(providerId));
+}
+
+export function modesConflict(modes) {
+  return Array.isArray(modes) && modes.includes('fast') && modes.includes('ultrafast');
+}
+
+// Generic fast delivery uses the <model>-fast sibling model id. xAI/grok is
+// excluded until a real grok run confirms its mechanism; explicit
+// documented rules (Claude Code, Codex) take precedence.
+function modelIdFastSupported(agent, provider) {
+  if (agent === 'grok-build' || provider === 'xai') return false;
+  const def = getAgentDefinition(agent);
+  return Boolean(def && PROVIDERS.includes(provider) && def.providers.includes(provider));
+}
+
+// Delivery kind for a mode by agent/provider/mode. Explicit documented rules
+// publish in the slot's modes variable; generic fast uses the <model>-fast
+// sibling model id when the catalog list contains that pair.
+export function modeDeliveryKind(agent, provider, mode) {
+  const rule = explicitModeRule(agent, provider, mode);
+  if (rule) return rule.delivery;
+  if (mode === 'fast' && modelIdFastSupported(agent, provider)) {
+    return MODE_DELIVERY_MODEL_ID;
+  }
+  return MODE_DELIVERY_MODES_VARIABLE;
+}
+
+// Applies model-id delivered modes once and drops them from the modes
+// variable. Without a model id the mode stays in the modes variable because
+// there is no model id to rewrite.
+export function deliverSlotModes({ agent, provider, model, modes } = {}) {
+  const baseModel = typeof model === 'string' ? model : '';
+  const inputModes = Array.isArray(modes)
+    ? modes.filter((mode) => typeof mode === 'string' && mode !== '')
+    : [];
+  let deliveredModel = baseModel;
+  const remainingModes = [];
+  for (const mode of inputModes) {
+    if (
+      mode === 'fast'
+      && baseModel !== ''
+      && modeDeliveryKind(agent, provider, mode) === MODE_DELIVERY_MODEL_ID
+    ) {
+      if (!deliveredModel.endsWith('-fast')) deliveredModel = `${deliveredModel}-fast`;
+      continue;
+    }
+    remainingModes.push(mode);
+  }
+  return { model: deliveredModel, modes: remainingModes };
+}

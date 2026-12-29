@@ -1,0 +1,4 @@
+upgrade_revive.py revive-rows repo-space
+upgrade_revive.py revive-rows rest
+upgrade_revive.py attach-plan
+upgrade_revive.py revive-rows attach

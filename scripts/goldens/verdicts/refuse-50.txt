@@ -1,0 +1,5 @@
+exit=50
+deploy: refusing recreate without a fresh upgrade snapshot for this container
+deploy: snapshot must include hc terminals with labels and live agent counts
+  terminal t1 name=a1 labels=herdr.space=sp1,herdr.tab=tb1 cwd=/wt argv=grok --resume s1
+deploy: set DEVSERVER_DEPLOY_SNAPSHOT to a fresh upgrade-instance backup dir, or re-run with --snapshot

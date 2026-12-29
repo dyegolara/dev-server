@@ -1,0 +1,9 @@
+# dev-server: Chromium container flags, sourced by Debian's launcher.
+#
+# The browser sandbox cannot start in this container (no user namespaces), so
+# every driver that launches Chromium needs --no-sandbox. Playwright already
+# launches that way; Maestro's web driver does not pass the flag itself.
+# Owning it here makes the posture identical for every driver and the raw CLI
+# (ADR-0003, ADR-0014). --disable-dev-shm-usage avoids crashes from Docker's
+# small /dev/shm.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --disable-dev-shm-usage"

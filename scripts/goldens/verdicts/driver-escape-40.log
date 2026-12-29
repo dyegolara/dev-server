@@ -1,0 +1,8 @@
+exit=40
+snapshot: 1 live agent(s) (kepler 0, hc 1, other 0) shells 0 -> <FIX>/bk/dev-box-preupgrade-teststamp
+plan: {"busy":false,"busy_reasons":[],"cannot_come_back":[],"comes_back":[{"agent":"claude","folder":"/config/wt","id":"sess-abc-1","kind":"hc terminal","name":"review-1"}],"container":"dev-box","format":1,"stops":[{"agent":"claude","folder":"/config/wt","id":"sess-abc-1","kind":"hc terminal","name":"review-1"}],"unknown":[]}
+[HH:MM:SS] dev-box: deploy rc=51: deploy: missing: address=t1 name=review-1 labels=herdr.space=sp1,herdr.tab=tb1 cwd=/config/wt argv=claude --resume sess-abc-1 reason=not live after recreate
+[HH:MM:SS] dev-box: deploy recreated dev-box; watcher incomplete, reviving
+[HH:MM:SS] dev-box: version 1.16.0
+[HH:MM:SS] dev-box: repo spaces created 0
+MISSING: address=t1 name=review-1 labels=herdr.space=sp1,herdr.tab=tb1 cwd=/config/wt argv=claude --resume sess-abc-1 reason=hc run failed: name_taken: a live terminal is already named "review-1"

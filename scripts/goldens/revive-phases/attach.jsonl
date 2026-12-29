@@ -1,0 +1,1 @@
+{"address": "t3", "argv": ["hc", "attach", "t1"], "created_ms": null, "cwd": "/config/wt", "labels": {"herdr.space": "spW", "herdr.tab": "tbB"}, "mode": "other", "name": "attacher", "pid": 53, "resume_id": null, "source": "hc", "sources": ["hc"], "status": ""}

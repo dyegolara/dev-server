@@ -1,0 +1,3 @@
+run --bg --label herdr.space=spRepo --label herdr.tab=tbRepo --cwd /config/repo -- bash
+run --bg --label herdr.space=spW --label herdr.tab=tbA --name claude --cwd /config/wt -- claude --resume s1
+run --bg --label herdr.space=spW --label herdr.tab=tbB --name attacher --cwd /config/wt -- hc attach t2

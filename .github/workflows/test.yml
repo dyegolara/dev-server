@@ -1,0 +1,42 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-all:
+    # The full suite runs here, never on a dev-server. The runner has a
+    # Docker daemon, so the suites that build or start a container run too.
+    runs-on: ubuntu-latest
+    # A full run takes about 35 to 45 minutes, mostly the image build.
+    timeout-minutes: 60
+    env:
+      # resolve-toolchain asks the GitHub API; shared runners exhaust the
+      # unauthenticated quota.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      # The image build needs more than the stock runner has free (about 14 GB);
+      # a full disk kills the runner and the log with it.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      # test-upgrade-docker.sh boots a local dev-server:* image and skips without
+      # one. test-hc-doctor.sh reuses this build's cache.
+      - name: Build the image
+        run: make build IMAGE_TAG="$(cat VERSION)"
+      - run: bash scripts/test-all.sh
+      - name: Disk left
+        if: always()
+        run: df -h /

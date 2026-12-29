@@ -1,0 +1,1 @@
+deploy: missing: address=t1 name=- labels=herdr.space=spW,herdr.tab=tbW cwd=/config/wt argv=bash -lc claude --resume w1; exec bash -l reason=not live after recreate

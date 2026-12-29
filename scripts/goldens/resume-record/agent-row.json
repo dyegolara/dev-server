@@ -1,0 +1,16 @@
+{
+  "address": "t1",
+  "agent": "grok",
+  "argv": [
+    "grok",
+    "--resume",
+    "sess-golden-1"
+  ],
+  "cwd": "/config/wt",
+  "labels": {
+    "herdr.space": "spA",
+    "herdr.tab": "tbA"
+  },
+  "name": "wt-agent",
+  "session_id": "sess-golden-1"
+}

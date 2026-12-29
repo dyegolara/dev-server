@@ -1,0 +1,1 @@
+run --bg --label herdr.space=spRel --label herdr.tab=tbRel --name claude --cwd /wt -- claude --resume s1

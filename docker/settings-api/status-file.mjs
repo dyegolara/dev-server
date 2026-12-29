@@ -1,0 +1,39 @@
+// Status JSON for /v1/status and the status fallback file. Never a secret.
+import { atomicWriteFile } from './atomic-write.mjs';
+import { readHcRefresh, readMeta, readPublishedRevision, readRevision } from './meta.mjs';
+import { DEFAULTS } from './runtime.mjs';
+import { readVersion } from './version.mjs';
+
+export const DEFAULT_STATUS_FILE = DEFAULTS.statusFile;
+
+export function statusFilePath(env = process.env) {
+  return env.SETTINGS_API_STATUS_FILE || DEFAULT_STATUS_FILE;
+}
+
+export function buildStatus(db, { env = process.env } = {}) {
+  const publishProblem = readMeta(db, 'publish_problem', '');
+  const savedRevision = readRevision(db);
+  const publishedRevision = readPublishedRevision(db);
+  let hcRefresh = readHcRefresh(db);
+  if (hcRefresh.state === 'applied' && publishedRevision < savedRevision) {
+    hcRefresh = { state: 'pending', reason: null };
+  }
+  const status = {
+    version: readVersion(env),
+    ok: true,
+    savedRevision,
+    publishedRevision,
+    hcRefresh,
+  };
+  if (publishProblem !== '') {
+    return { ...status, ok: false, problem: publishProblem, problemKind: 'publish' };
+  }
+  return status;
+}
+
+export function writeStatusFile(status, { env = process.env } = {}) {
+  atomicWriteFile(statusFilePath(env), `${JSON.stringify(status, null, 2)}\n`, {
+    mode: 0o600,
+    dirMode: 0o700,
+  });
+}

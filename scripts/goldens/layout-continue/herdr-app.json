@@ -1,0 +1,55 @@
+{
+  "value": {
+    "spaces": [
+      {
+        "color": "teal",
+        "folder": "/config/wt",
+        "id": "spA",
+        "name": "work",
+        "tabs": [
+          {
+            "id": "tbA",
+            "name": "main",
+            "root": {
+              "children": [
+                {
+                  "content": {
+                    "terminal": "t1"
+                  },
+                  "id": "pA",
+                  "size": {
+                    "weight": 0.6
+                  },
+                  "type": "block"
+                }
+              ],
+              "id": "tbA",
+              "type": "row"
+            }
+          },
+          {
+            "id": "tbB",
+            "name": "second",
+            "root": {
+              "children": [
+                {
+                  "content": {
+                    "terminal": "t2"
+                  },
+                  "id": "pB",
+                  "size": {
+                    "weight": 0.4
+                  },
+                  "type": "block"
+                }
+              ],
+              "id": "tbB",
+              "type": "row"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "version": 153
+}

@@ -1,0 +1,45 @@
+name: leak-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leak-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  leak-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Run the checker from the base commit, not from the pull request, so a
+      # pull request cannot disable the check that reviews it. The first push
+      # to main has no base commit and comes from the owner.
+      - name: Leak check
+        env:
+          LEAK_PATTERNS: ${{ secrets.LEAK_PATTERNS }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base="$PR_BASE_SHA"
+          if [ -z "$base" ]; then base="$PUSH_BEFORE_SHA"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit; using scripts/leak-check.sh from the checked-out tree" >&2
+            checker="$GITHUB_WORKSPACE/scripts/leak-check.sh"
+          else
+            if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$base"
+            fi
+            checker="$RUNNER_TEMP/leak-check.sh"
+            git show "$base:scripts/leak-check.sh" >"$checker"
+          fi
+          bash "$checker" "$GITHUB_WORKSPACE"
