@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.6.0
+
+The Settings API gains a stateless MCP endpoint at `POST /mcp` on the same
+server and port, built-ins only, with single JSON responses and no SSE or
+server sessions. It implements protocol 2026-07-28 and answers the
+`initialize` handshake of 2025-11-25 and 2025-06-18 for older clients;
+`GET /mcp` and `DELETE /mcp` get `405`, and requests with an `Origin` header
+get `403`. The tools `get_status`, `list_chains`, `get_settings` and
+`get_options` call the same functions as the REST reads (`GET /v1/status`,
+`GET /v1/chains`, `GET /v1/settings`, `GET /v1/options`), and `update_settings`
+mirrors `PATCH /v1/settings` with the optional `revision` for the admin token.
+Provider keys stay on the REST key routes, and a refused change returns an
+`isError` tool result naming the field.
+
+A read token is accepted on the REST GET routes and on MCP read tools.
+`DEVSERVER_API_READ_TOKEN` in the deploy env wins; otherwise the first boot
+generates one and keeps it in the volume, mirrored for the dev user at
+`/run/dev-server/api-read-token`. With the read token, changing REST routes
+get `403`, `tools/list` omits `update_settings` and a call to it is refused,
+and equal read and admin tokens are refused at start. The admin token keeps
+its value, location and full access; the read token prevents accidents, not a
+security boundary inside the container. The image ships the `dev-server-api`
+skill with what an agent can read, the read-token path, REST and MCP examples,
+the registration commands for the image's Claude Code and OpenCode clients,
+and that settings change only when the user asks. ADR-0023 records the
+decisions and amends the one-token part of ADR-0022.
+
 ## 2.5.1
 
 During an upgrade, only the upgrade script relaunches terminals. It takes a
@@ -31,33 +58,6 @@ reporting `applied`. The upgrade waits for boot and for the refresh before
 reviving terminals, so relaunched terminals receive the published session
 environment, and exits 41 if the core still does not match. The saved settings
 and the `GET /v1/chains` response are unchanged.
-
-## 2.5.0
-
-The Settings API gains a stateless MCP endpoint at `POST /mcp` on the same
-server and port, built-ins only, with single JSON responses and no SSE or
-server sessions. It implements protocol 2026-07-28 and answers the
-`initialize` handshake of 2025-11-25 and 2025-06-18 for older clients;
-`GET /mcp` and `DELETE /mcp` get `405`, and requests with an `Origin` header
-get `403`. The tools `get_status`, `list_chains`, `get_settings` and
-`get_options` call the same functions as the REST reads (`GET /v1/status`,
-`GET /v1/chains`, `GET /v1/settings`, `GET /v1/options`), and `update_settings`
-mirrors `PATCH /v1/settings` with the optional `revision` for the admin token.
-Provider keys stay on the REST key routes, and a refused change returns an
-`isError` tool result naming the field.
-
-A read token is accepted on the REST GET routes and on MCP read tools.
-`DEVSERVER_API_READ_TOKEN` in the deploy env wins; otherwise the first boot
-generates one and keeps it in the volume, mirrored for the dev user at
-`/run/dev-server/api-read-token`. With the read token, changing REST routes
-get `403`, `tools/list` omits `update_settings` and a call to it is refused,
-and equal read and admin tokens are refused at start. The admin token keeps
-its value, location and full access; the read token prevents accidents, not a
-security boundary inside the container. The image ships the `dev-server-api`
-skill with what an agent can read, the read-token path, REST and MCP examples,
-the registration commands for the image's Claude Code and OpenCode clients,
-and that settings change only when the user asks. ADR-0023 records the
-decisions and amends the one-token part of ADR-0022.
 
 ## 2.5.0
 
