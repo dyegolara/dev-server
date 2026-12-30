@@ -150,6 +150,26 @@ if [ -f "$ADR" ]; then
     bad "ADR does not record the one-token amendment of ADR-0022"
   fi
 fi
+echo "== ADR-0016 records the /run/dev-server traversal mode =="
+pam="$DIR/docs/adr/0016-dev-env-arrives-through-pam.md"
+has "$pam" 'root-owned `0711` (traverse-only)' \
+  "ADR-0016 records /run/dev-server as root-owned 0711 traverse-only"
+has "$pam" '/run/dev-server/api-read-token' \
+  "ADR-0016 ties the mode to the dev-user-readable read token"
+has "$pam" 'without `sudo`' \
+  "ADR-0016 keeps the remaining files unreadable without sudo"
+if grep -q 'stays root `0700`' "$pam" 2>/dev/null; then
+  bad "ADR-0016 still says /run/dev-server stays root 0700"
+else
+  ok "ADR-0016 no longer says /run/dev-server stays root 0700"
+fi
+if grep -q 'stays root 0700' "$DIR/docker/hc-refresh-lock.sh" 2>/dev/null; then
+  bad "hc-refresh-lock.sh still says the session env directory stays root 0700"
+else
+  ok "hc-refresh-lock.sh no longer says the session env directory stays root 0700"
+fi
+has "$ADR" 'also amends the `/run/dev-server` mode rule in ADR-0016' \
+  "ADR-0023 status amends the /run/dev-server mode rule in ADR-0016"
 has "$DIR/docs/adr/0022-dev-server-owns-its-settings.md" 'ADR-0023' \
   "ADR-0022 points at the amending ADR-0023"
 
