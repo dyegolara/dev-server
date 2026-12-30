@@ -237,12 +237,12 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
 echo "== base utilities: tmux =="
 tmux_probe() { # <label> <runner...>
   local tmux_label="$1"; shift
-  local tmux_path_out rc
-  tmux_path_out="$("$@" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
-  [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_path_out" | grep -q '/tmux$' \
-    && printf '%s\n' "$tmux_path_out" | grep -q '^tmux ' \
+  local tmux_probe_out rc
+  tmux_probe_out="$("$@" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_probe_out" | grep -q '/tmux$' \
+    && printf '%s\n' "$tmux_probe_out" | grep -q '^tmux ' \
     && ok "tmux is on PATH for $tmux_label and tmux -V succeeds" \
-    || bad "tmux as $tmux_label (rc=$rc): $tmux_path_out"
+    || bad "tmux as $tmux_label (rc=$rc): $tmux_probe_out"
 }
 tmux_probe root in_root sh -c
 tmux_probe "the container user" ssh_run "$HOST_PORT"
