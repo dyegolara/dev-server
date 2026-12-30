@@ -11,7 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 revive_hc_from_snapshot() {
   local c="$1" u="$2" bk="$3"
-  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out
+  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out label_failed=0
   work="$(mktemp -d)"
   snap="$work/agents.json"
   live="$work/live-gets.json"
@@ -59,12 +59,19 @@ revive_hc_from_snapshot() {
   nn_out="$(UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked_print" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" verify-nn <"$snap")" || nn_ok=0
   upgrade_write_herdr_layout "$c" "$u" "$work" "$snap" "$live" "$acked_print" || true
-  if [ "$nn_ok" -eq 0 ] || [ -s "$work/layout-errors.txt" ]; then
+  upgrade_write_label_errors "$work" "$snap" "$live" "$acked_print"
+  if [ "$nn_ok" -eq 0 ] || [ -s "$work/layout-errors.txt" ] || [ -s "$work/label-errors.txt" ]; then
     printf '%s' "$nn_out" | UPGRADE_REVIVE_ERRORS="$errors" UPGRADE_LAYOUT_ERRORS="$work/layout-errors.txt" \
+      UPGRADE_LABEL_ERRORS="$work/label-errors.txt" \
       python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" print-missing upgrade || true
   fi
+  [ ! -s "$work/label-errors.txt" ] || label_failed=1
   rm -rf "$work"
-  [ "$nn_ok" -eq 1 ]
+  if [ "$nn_ok" -ne 1 ]; then
+    return 1
+  fi
+  [ "$label_failed" -eq 0 ] || return "$UPGRADE_RC_HERDR_LAYOUT"
+  return 0
 }
 
 hc_rc=0

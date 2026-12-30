@@ -73,7 +73,7 @@ echo "== layout-map and remap drop a chain-stage row, even with a fresh chain st
 chain_snap="$(jq -nc '{agents:[
   {address:"t1",cwd:"/w/c",name:"chain-501-babysit-pr",labels:{"herdr.space":"spC","herdr.tab":"tbC2"},
    argv:["bash","/opt/skillbook-chain-501/launch.sh"],source:"hc_shell",mode:"shell"},
-  {address:"t2",cwd:"/w/c",name:"claude",labels:{"herdr.space":"spC","herdr.tab":"tbC1"},
+  {address:"t2",cwd:"/w/c",name:null,labels:{"herdr.space":"spC","herdr.tab":"tbC1"},
    argv:["claude","--resume","sc"],resume_id:"sc",source:"hc",mode:"tui"}
 ]}')"
 jq -nc '{
