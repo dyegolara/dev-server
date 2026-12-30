@@ -210,45 +210,63 @@ export function publishFailureResponse(publish) {
   return { status: 500, body: { error: problem, problem } };
 }
 
-export function main(argv = process.argv.slice(2), env = process.env) {
-  process.umask(0o077);
-  const log = (message) => console.error(`[settings-api] ${message}`);
+// One boot sequence for both entries: parse runtime options, resolve the API
+// token, open the settings DB, import the deploy env once and publish the
+// session env. The entries keep their own exit codes.
+//
+// The corrupt-database divergence is deliberate and lives here: the boot
+// writer writes unmanaged deploy values (never managed names) plus the status
+// file and exits 0 so SSH can start; the API writes the status file only and
+// keeps serving degraded endpoints. An unavailable token stops only the API
+// (nonzero exit); the boot writer tolerates it and still publishes.
+export function runBootSequence({
+  argv = process.argv.slice(2),
+  env = process.env,
+  entry = 'boot-writer',
+  log = defaultLog,
+} = {}) {
+  const logFn = typeof log === 'function' ? log : defaultLog;
   let options;
   try {
     options = parseRuntimeOptions(argv, env);
   } catch (err) {
-    log(sanitizeReason(err));
-    return 2;
+    const problem = sanitizeReason(err);
+    logFn(problem);
+    return { stage: 'options', problem };
   }
   const deployEnv = filterDeployEnv(env);
-  const entrypoint = options.entrypoint;
-  const sessionEnvFile = options.sessionEnvFile;
-  const maxLine = options.maxLine;
-  const root = options.volumeRoot;
+  const { entrypoint, sessionEnvFile, maxLine, volumeRoot: root } = options;
 
+  let token = null;
+  let tokenProblem = null;
   try {
-    resolveApiToken({ volumeRoot: root, env: deployEnv });
+    token = resolveApiToken({ volumeRoot: root, env: deployEnv });
   } catch (err) {
-    log(`API token unavailable: ${sanitizeReason(err)}`);
+    tokenProblem = sanitizeReason(err);
+    if (entry === 'api') {
+      logFn(tokenProblem);
+      return { stage: 'token', problem: tokenProblem, options, token: null };
+    }
+    logFn(`API token unavailable: ${tokenProblem}`);
   }
 
   const opened = openSettingsDb({ volumeRoot: root, env: deployEnv });
   if (!opened.ok) {
-    // Corrupt DB: never touch it; leave every managed name out and still
-    // write unmanaged deploy values so SSH can start.
-    const entries = unmanagedEntries({
-      entrypoint,
-      env: deployEnv,
-      managed: managedEnvNames(),
-      maxLine,
-      log,
-    });
     const problem = opened.problem;
-    log(problem);
-    try {
-      atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
-    } catch (err) {
-      log(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
+    logFn(problem);
+    if (entry === 'boot-writer') {
+      const entries = unmanagedEntries({
+        entrypoint,
+        env: deployEnv,
+        managed: managedEnvNames(),
+        maxLine,
+        log: logFn,
+      });
+      try {
+        atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
+      } catch (err) {
+        logFn(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
+      }
     }
     try {
       rewriteStatusFile({
@@ -258,32 +276,58 @@ export function main(argv = process.argv.slice(2), env = process.env) {
         versionFile: options.versionFile,
       });
     } catch (err) {
-      log(`cannot write status file: ${sanitizeReason(err)}`);
+      logFn(`cannot write status file: ${sanitizeReason(err)}`);
     }
-    return 0;
+    return {
+      stage: 'database',
+      problem,
+      options,
+      token,
+      tokenProblem,
+      opened,
+      published: null,
+    };
   }
 
-  const db = opened.db;
   try {
     // Idempotent by the persisted imported marker: retries after a failed
     // first import even when the DB file already existed.
-    importDeployEnv(db, deployEnv, { log, maxLine });
-    const result = publishSessionEnv({
-      db,
+    importDeployEnv(opened.db, deployEnv, { log: logFn, maxLine });
+    const published = publishSessionEnv({
+      db: opened.db,
       env: deployEnv,
       entrypoint,
       sessionEnvFile,
       maxLine,
       statusFile: options.statusFile,
       versionFile: options.versionFile,
-      log,
+      log: logFn,
     });
-    return result.ok ? 0 : 1;
+    return {
+      stage: 'ready',
+      problem: published.problem ?? null,
+      options,
+      token,
+      tokenProblem,
+      opened,
+      published,
+    };
   } finally {
-    try {
-      db.close();
-    } catch {}
+    if (entry === 'boot-writer') {
+      try {
+        opened.db.close();
+      } catch {}
+    }
   }
+}
+
+export function main(argv = process.argv.slice(2), env = process.env) {
+  process.umask(0o077);
+  const log = (message) => console.error(`[settings-api] ${message}`);
+  const boot = runBootSequence({ argv, env, entry: 'boot-writer', log });
+  if (boot.stage === 'options') return 2;
+  if (boot.stage === 'database') return 0;
+  return boot.published.ok ? 0 : 1;
 }
 
 function isMain() {
