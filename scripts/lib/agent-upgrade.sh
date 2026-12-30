@@ -286,6 +286,104 @@ upgrade_upgrade_hold_active() {
   [ "$((10#$content))" -gt "$(date +%s)" ]
 }
 
+# _upgrade_hc_resume_record_file <container>: the volume resume record path.
+_upgrade_hc_resume_record_file() {
+  local vol
+  vol="$(upgrade_volume_path "$1")" || return 1
+  case "$vol" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s/.dev-server/hc-resume-record.json' "$vol"
+}
+
+# _upgrade_write_resume_record <container> <file> <new-content>
+# Atomic replace in the same directory, keeping the old file's owner and mode.
+_upgrade_write_resume_record() {
+  local file="$2" new="$3" tmp mode uid_gid
+  if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
+    mkdir -p "$(dirname "$file")" || return 1
+    mode=""
+    [ -e "$file" ] && mode="$(stat -c '%a' "$file" 2>/dev/null || true)"
+    tmp="$(mktemp "$(dirname "$file")/.hc-resume-record.XXXXXX")" || return 1
+    if ! cp "$new" "$tmp" || ! chmod "${mode:-644}" "$tmp" || ! mv -f "$tmp" "$file"; then
+      rm -f "$tmp"
+      return 1
+    fi
+    return 0
+  fi
+  _upgrade_sudo mkdir -p "$(dirname "$file")" || return 1
+  tmp="${file}.tmp.$$"
+  _upgrade_sudo cp "$new" "$tmp" || return 1
+  uid_gid=""
+  mode=""
+  if _upgrade_sudo test -e "$file" 2>/dev/null; then
+    uid_gid="$(_upgrade_sudo stat -c '%u:%g' "$file" 2>/dev/null || true)"
+    mode="$(_upgrade_sudo stat -c '%a' "$file" 2>/dev/null || true)"
+  fi
+  [ -n "$uid_gid" ] || uid_gid="${UPGRADE_DEV_UID:-1000}:${UPGRADE_DEV_GID:-1000}"
+  _upgrade_sudo chown "$uid_gid" "$tmp" 2>/dev/null || true
+  _upgrade_sudo chmod "${mode:-644}" "$tmp" 2>/dev/null || true
+  _upgrade_sudo mv -f "$tmp" "$file" || {
+    _upgrade_sudo rm -f "$tmp" 2>/dev/null || true
+    return 1
+  }
+}
+
+# upgrade_rekey_hc_resume_record <container> <work-dir>
+# After the recreate and before the first launch, gives every record row a
+# unique address the new core cannot hand out. Only the address changes; a
+# missing record is left absent. Reason on stderr when it fails.
+upgrade_rekey_hc_resume_record() {
+  local c="$1" work="$2"
+  local file old="$work/hc-resume-record.old.json" new="$work/hc-resume-record.rekey.json" err="$work/hc-resume-record.err"
+  file="$(_upgrade_hc_resume_record_file "$c")" || { echo "volume path unavailable" >&2; return 1; }
+  if [ ! -e "$file" ] \
+    && { [ "${UPGRADE_NO_SUDO:-0}" = 1 ] || ! _upgrade_sudo test -e "$file" 2>/dev/null; }; then
+    return 0
+  fi
+  if [ -f "$file" ] && [ -r "$file" ]; then
+    cat "$file" >"$old" 2>/dev/null || { echo "cannot read resume record" >&2; return 1; }
+  elif ! _upgrade_sudo cat "$file" >"$old" 2>/dev/null; then
+    echo "cannot read resume record" >&2
+    return 1
+  fi
+  if ! python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" rekey-record "$old" >"$new" 2>"$err"; then
+    cat "$err" >&2 2>/dev/null || true
+    [ -s "$err" ] || echo "cannot rekey resume record" >&2
+    return 1
+  fi
+  _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
+}
+
+# upgrade_rewrite_hc_resume_record <container> <user> <snapshot> <live-gets> <nn-json> <work-dir>
+# Rebinds the volume resume record to the live terminals from a strict live
+# list, keeping old rows only for final N/N missing sessions. A missing old
+# record is an empty one; any read or write failure leaves the record untouched.
+# Reason on stderr when it fails.
+upgrade_rewrite_hc_resume_record() {
+  local c="$1" u="$2" snap="$3" live="$4" nn="$5" work="$6"
+  local file old="$work/hc-resume-record.old.json" new="$work/hc-resume-record.new.json" err="$work/hc-resume-record.err"
+  [ -f "$snap" ] && [ -f "$live" ] && [ -f "$nn" ] || { echo "missing rewrite input" >&2; return 1; }
+  file="$(_upgrade_hc_resume_record_file "$c")" || { echo "volume path unavailable" >&2; return 1; }
+  if [ ! -e "$file" ] \
+    && { [ "${UPGRADE_NO_SUDO:-0}" = 1 ] || ! _upgrade_sudo test -e "$file" 2>/dev/null; }; then
+    printf '%s' '{"rows":[]}' >"$old" || return 1
+  elif [ -f "$file" ] && [ -r "$file" ]; then
+    cat "$file" >"$old" 2>/dev/null || { echo "cannot read resume record" >&2; return 1; }
+  elif ! _upgrade_sudo cat "$file" >"$old" 2>/dev/null; then
+    echo "cannot read resume record" >&2
+    return 1
+  fi
+  if ! python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" rewrite-record \
+      "$snap" "$live" "$nn" "$old" >"$new" 2>"$err"; then
+    cat "$err" >&2 2>/dev/null || true
+    [ -s "$err" ] || echo "cannot rewrite resume record" >&2
+    return 1
+  fi
+  _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
+}
+
 upgrade_kepler_csv() {
   printf '%s' "$1" | python3 -c 'import json,sys
 try: L=json.load(sys.stdin)

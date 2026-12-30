@@ -418,6 +418,14 @@ else
   upgrade_upgrade_hold_renew
 fi
 
+# The new core reuses old address numbers: under the hold, before the first
+# launch, give every record row a unique address it cannot hand out.
+record_rekey_err="$PLAN_WORK/hc-resume-record-rekey.err"
+if ! upgrade_rekey_hc_resume_record "$C" "$PLAN_WORK" 2>"$record_rekey_err"; then
+  record_rekey_reason="$(tr '\n' ' ' <"$record_rekey_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  log "resume record not rekeyed: ${record_rekey_reason:-unknown error}"
+fi
+
 final_count_error=""
 if [ "$APPROVED_PLAN_SET" = 1 ]; then
   # The final snapshot plan is the last plan line deploy printed (ADR-0021
@@ -574,6 +582,26 @@ else
   nn_ok=1
   nn_out="$(UPGRADE_LIVE_GETS_FILE="$LIVE" UPGRADE_ACKED_PRINT="$acked_print" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" verify-nn <"$SNAP")" || nn_ok=0
+fi
+# The resume record follows the revive: rewrite it from a strict live list
+# after N/N, keeping rows for sessions the final N/N reports missing. Any
+# earlier end or unreadable live list leaves the record as it was.
+record_live="$PLAN_WORK/hc-resume-record-live.json"
+record_nn="$PLAN_WORK/hc-resume-record-nn.json"
+record_err="$PLAN_WORK/hc-resume-record-rewrite.err"
+printf '%s' "$nn_out" >"$record_nn"
+record_reason=""
+if [ ! -s "$record_nn" ]; then
+  record_reason="no N/N result"
+elif ! upgrade_write_live_gets "$C" "$U" "$record_live" strict-skip-ended 2>"$record_err"; then
+  record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  [ -n "$record_reason" ] || record_reason="live list unreadable"
+elif ! upgrade_rewrite_hc_resume_record "$C" "$U" "$SNAP" "$record_live" "$record_nn" "$PLAN_WORK" 2>"$record_err"; then
+  record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+  [ -n "$record_reason" ] || record_reason="rewrite failed"
+fi
+if [ -n "$record_reason" ]; then
+  log "resume record not rewritten: $record_reason"
 fi
 # Every hc row is back: the app's layout document follows them to their live addresses.
 if [ "$approved_verified" = 1 ]; then
