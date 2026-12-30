@@ -26,6 +26,9 @@ mkdir -p "$BIN" "$FIX/fixtures/hc/get" "$FIX/vol" "$FIX/bk" "$FIX/revive-bin"
 cat >"$FIX/revive-bin/sleep" <<EOS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$FIX/fixtures/sleep.log"
+if [ -f "$FIX/fixtures/on-each-sleep.sh" ]; then
+  bash "$FIX/fixtures/on-each-sleep.sh"
+fi
 if [ -f "$FIX/fixtures/on-sleep.sh" ]; then
   bash "$FIX/fixtures/on-sleep.sh"
   rm -f "$FIX/fixtures/on-sleep.sh"
@@ -171,7 +174,19 @@ case "${1:-}" in
         ;;
       bash) FIX="$FIX" PATH="$FIX/bin:$PATH" "${inner[@]}"; exit $? ;;
       ps) echo "sshd -D" ;;
-      cat) cat "${inner[2]}" 2>/dev/null || true ;;
+      cat)
+        path="${inner[1]:-}"
+        case "$path" in
+          /run/dev-server/settings-api-status.json)
+            if [ -f "$FIX/fixtures/settings-api-status.json" ]; then
+              cat "$FIX/fixtures/settings-api-status.json"
+            else
+              exit 1
+            fi
+            ;;
+          *) cat "$path" 2>/dev/null || true ;;
+        esac
+        ;;
       pgrep)
         [ -f "$FIX/fixtures/kepler-process-check-fails" ] && exit 2
         [ -f "$FIX/fixtures/kepler-running" ] && exit 0
@@ -588,6 +603,9 @@ init_fixtures() {
   : >"$FIX/fixtures/docker.log"
   : >"$FIX/fixtures/systemctl.log"
   : >"$FIX/fixtures/sleep.log"
+  printf '%s\n' '{"ok":true,"savedRevision":0,"publishedRevision":0,"hcRefresh":{"state":"applied","reason":null}}' \
+    >"$FIX/fixtures/settings-api-status.json"
+  rm -f "$FIX/fixtures/refresh-run-state" "$FIX/fixtures/on-each-sleep.sh"
   rm -f "$FIX/fixtures/enable_tmp_handoffs" "$FIX/fixtures/tmp_handoffs.txt" "$FIX/fixtures/hc/block_run" "$FIX/fixtures/hc/name_taken" "$FIX/fixtures/hc/run_fails_in" "$FIX/fixtures/hc/run_exits_in" "$FIX/fixtures/hc/run_no_address_in" "$FIX/fixtures/hc/run_bad_address_in" "$FIX/fixtures/hc/core_down_after_run" "$FIX/fixtures/git_worktree" "$FIX/fixtures/kepler-sessions.json" \
     "$FIX/fixtures/container.env" \
     "$FIX/fixtures/kepler-running" "$FIX/fixtures/kepler-models-identical" "$FIX/fixtures/sqlite.log" \
@@ -3646,6 +3664,85 @@ revive_label="$(awk '/^DEPLOY RAN/{p=1} p && /^label /{c++} END{print c+0}' "$FI
   && echo "$out" | grep -q 'hc revive skipped: hc core still down after boot wait' \
   && ok "upgrade revive does not start a down hc core" \
   || bad "revive core-down deploy=$(cat "$FIX/deploy.record" 2>/dev/null) run=${revive_run:-0} label=${revive_label:-0} out=$out"
+
+echo "== revive waits for the hc refresh before its first launch =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"pending","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+cat >"$FIX/fixtures/hc/run_hook" <<EOS
+#!/usr/bin/env bash
+jq -r '.hcRefresh.state' "$FIX/fixtures/settings-api-status.json" >"$FIX/fixtures/refresh-run-state"
+EOS
+chmod +x "$FIX/fixtures/hc/run_hook"
+cat >"$FIX/fixtures/on-sleep.sh" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"applied","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+EOS
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=4 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+run_state="$(cat "$FIX/fixtures/refresh-run-state" 2>/dev/null || true)"
+[ "$rc" -eq 0 ] && grep -qx '2' "$FIX/fixtures/sleep.log" \
+  && [ "$run_state" = applied ] \
+  && ! printf '%s\n' "$out" | grep -q 'hc refresh not applied' \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "revive waits for the hc refresh before its first launch" \
+  || bad "refresh wait rc=$rc sleep=$(tr '\n' '|' <"$FIX/fixtures/sleep.log") run_state=$run_state out=$(printf '%s\n' "$out" | tail -5 | tr '\n' '|')"
+
+echo "== refresh that never applies: bound passes, revive launches, exit 41 names the problem =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"problem","reason":"hc core not running or environment mismatch after refresh"}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=0 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+[ "$rc" -eq 41 ] && [ "$runs" -ge 1 ] \
+  && printf '%s\n' "$out" | grep -q 'hc refresh not applied' \
+  && printf '%s\n' "$out" | grep -q 'state=problem' \
+  && printf '%s\n' "$out" | grep -q 'hc core not running or environment mismatch after refresh' \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "refresh that never applies logs state and reason, launches after the bound, exits 41 and releases the hold" \
+  || bad "refresh never applied rc=$rc runs=$runs hold=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== core brought up by the refresh wait still revives =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+touch "$FIX/fixtures/hc/core_down"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"pending","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+cat >"$FIX/fixtures/on-each-sleep.sh" <<EOS
+#!/usr/bin/env bash
+count="\$(wc -l <"$FIX/fixtures/sleep.log")"
+if [ "\$count" -ge 31 ]; then
+  printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"applied","reason":null}}' \
+    >"$FIX/fixtures/settings-api-status.json"
+  rm -f "$FIX/fixtures/hc/core_down"
+fi
+EOS
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=4 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+[ "$rc" -eq 0 ] && [ "$runs" -ge 1 ] \
+  && ! printf '%s\n' "$out" | grep -q 'hc revive skipped' \
+  && ok "core brought up by the refresh wait still revives" \
+  || bad "late core rc=$rc runs=$runs skip=$(printf '%s\n' "$out" | grep -c 'hc revive skipped' || true) out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
 
 echo "== empty volume path stops tmp copy before deploy =="
 init_fixtures

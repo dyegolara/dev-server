@@ -845,6 +845,143 @@ if start_api "$ROOT8" "$FIX/api8a.log" SETTINGS_API_HC_TIMEOUT_MS=2000 SETTINGS_
 fi
 stop_api
 
+# ---- 7c. applied refresh belongs to one container ---------------------------
+echo "== applied refresh belongs to one container =="
+control_clear
+ROOT_C="$FIX/vol-percontainer"
+if start_api "$ROOT_C" "$FIX/api-container-1.log"; then
+  wait_status '.savedRevision == 0 and .publishedRevision == 0 and .hcRefresh.state == "applied"' 100 \
+    && ok "per-container root starts applied at revision 0" \
+    || bad "per-container root initial status: $(content_redacted "$FIX/last-status.json")"
+  patch_agent opencode "$FIX/pc1.json"
+  do_request PATCH /v1/settings "$TOKEN" "$FIX/pc1.json"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.revision == 1' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "per-container setup PATCH commits revision 1" \
+    || bad "per-container setup PATCH code=$HTTP_CODE"
+  wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied"' 250 \
+    && ok "per-container setup refresh applies revision 1" \
+    || bad "per-container setup status: $(content_redacted "$FIX/last-status.json")"
+  same_container_restarts="$(restart_count)"
+  stop_api
+  if start_api "$ROOT_C" "$FIX/api-container-2.log"; then
+    wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied"' 100 \
+      && ok "API restart in the same container stays applied with a matching core" \
+      || bad "same-container restart status: $(content_redacted "$FIX/last-status.json")"
+    sleep 0.25
+    [ "$(restart_count)" = "$same_container_restarts" ] \
+      && ok "API restart in the same container restarts nothing" \
+      || bad "same-container restart restarted the core ($(restart_count) != $same_container_restarts)"
+  fi
+  stop_api
+  # A plain docker restart keeps /run while the entrypoint clears the two hc
+  # revisions, so the stored state no longer proves the core has the env.
+  printf 'DEV_ENV_AGENT_GRILL=stale\n' > "$FIX/control/hc.env"
+  if SESSION_ENV_STATE="$CURRENT_STATE_FILE" bash -c '. "$1"; session_env_clear_hc_revisions' _ \
+      "$DIR/docker/session-env.sh"; then
+    ok "entrypoint clear helper runs on the stored refresh state"
+  else
+    bad "entrypoint clear helper failed"
+  fi
+  jq -e '(has("hcRefreshRevision") | not) and (has("hcRestartRevision") | not)' \
+    "$CURRENT_STATE_FILE" >/dev/null 2>&1 \
+    && ok "docker restart clears both stored hc revisions before the API starts" \
+    || bad "stored hc revisions remained: $(cat "$CURRENT_STATE_FILE" 2>/dev/null)"
+  control_set hang
+  before_docker_restart="$(restart_count)"
+  if start_api "$ROOT_C" "$FIX/api-container-2b.log"; then
+    wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state != "applied"' 100 \
+      && ok "docker restart reports not applied before the new core is refreshed" \
+      || bad "docker restart pre-refresh status: $(content_redacted "$FIX/last-status.json")"
+    control_unset hang
+    wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied" and .hcRefresh.reason == null' 300 \
+      && ok "docker restart refreshes the new core and reports applied" \
+      || bad "docker restart refresh status: $(content_redacted "$FIX/last-status.json")"
+    after_docker_restart="$(restart_count)"
+    [ "$after_docker_restart" -gt "$before_docker_restart" ] \
+      && ok "docker restart refreshes the core despite the stored applied revision" \
+      || bad "docker restart did not restart hc (before=$before_docker_restart after=$after_docker_restart)"
+    stop_api
+    if start_api "$ROOT_C" "$FIX/api-container-2c.log"; then
+      wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied"' 100 \
+        && ok "API process restart after docker restart stays applied" \
+        || bad "post-docker-restart API restart status: $(content_redacted "$FIX/last-status.json")"
+      sleep 0.25
+      [ "$(restart_count)" = "$after_docker_restart" ] \
+        && ok "API process restart after docker restart restarts nothing" \
+        || bad "post-docker-restart API restart restarted hc ($(restart_count) != $after_docker_restart)"
+    fi
+  fi
+  stop_api
+  # A recreated container has a fresh /run while the volume keeps the applied DB.
+  cp "$CURRENT_ENV_FILE" "$FIX/published-env-copy"
+  rm -rf "$ROOT_C/run"
+  mkdir -p "$ROOT_C/run"
+  printf 'DEV_ENV_AGENT_GRILL=stale\n' > "$FIX/control/hc.env"
+  control_set hang
+  before_new="$(restart_count)"
+  if start_api "$ROOT_C" "$FIX/api-container-3.log"; then
+    wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state != "applied"' 100 \
+      && ok "new container reports not applied before hc refresh verification" \
+      || bad "new container status before refresh: $(content_redacted "$FIX/last-status.json")"
+    control_unset hang
+    wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied" and .hcRefresh.reason == null' 300 \
+      && ok "new container API refreshes a mismatched core and reports applied" \
+      || bad "new container refresh status: $(content_redacted "$FIX/last-status.json")"
+    after_new="$(restart_count)"
+    [ "$after_new" -gt "$before_new" ] \
+      && ok "new container refreshes the core once its env does not match" \
+      || bad "new container did not restart hc (before=$before_new after=$after_new)"
+    grep -qxF -- 'DEV_ENV_AGENT_GRILL=opencode' "$FIX/control/hc.env" 2>/dev/null \
+      && grep -qxF -- 'DEV_ENV_PROVIDER_GRILL=opencode-go' "$FIX/control/hc.env" \
+      && ok "new container refresh puts the published session env into the core" \
+      || bad "new container hc env missing published values: $(content_redacted "$FIX/control/hc.env")"
+    jq -e '.hcRefreshRevision == 1' "$CURRENT_STATE_FILE" >/dev/null 2>&1 \
+      && ok "new container state file records verified refresh revision 1" \
+      || bad "new container state file: $(cat "$CURRENT_STATE_FILE" 2>/dev/null)"
+    stop_api
+    if start_api "$ROOT_C" "$FIX/api-container-4.log"; then
+      wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied"' 100 \
+        && ok "second API start in the new container stays applied" \
+        || bad "new-container second API status: $(content_redacted "$FIX/last-status.json")"
+      sleep 0.25
+      [ "$(restart_count)" = "$after_new" ] \
+        && ok "second API start in the same new container restarts nothing" \
+        || bad "second new-container API start restarted the core ($(restart_count) != $after_new)"
+      grep -qxF -- 'DEV_ENV_AGENT_GRILL=opencode' "$FIX/control/hc.env" 2>/dev/null \
+        && ok "relaunched terminal env keeps published session variables" \
+        || bad "published session env lost after second API start"
+    fi
+  fi
+fi
+stop_api
+
+control_clear
+ROOT_NC="$FIX/vol-percontainer-nocore"
+mkdir -p "$ROOT_NC/volume" "$ROOT_NC/run"
+cp -a "$ROOT_C/volume/." "$ROOT_NC/volume/"
+rm -f "$FIX/control/hc.env"
+control_set hang
+before_nc="$(restart_count)"
+start_api "$ROOT_NC" "$FIX/api-container-nocore.log"
+nc_started=$?
+if [ "$nc_started" -eq 0 ]; then
+  wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state != "applied"' 100 \
+    && ok "new container with no core reports not applied before refresh" \
+    || bad "no-core new container status before refresh: $(content_redacted "$FIX/last-status.json")"
+  control_unset hang
+  wait_status '.savedRevision == 1 and .publishedRevision == 1 and .hcRefresh.state == "applied" and .hcRefresh.reason == null' 300 \
+    && ok "new container with no core refreshes and reports applied" \
+    || bad "no-core new container refresh status: $(content_redacted "$FIX/last-status.json")"
+  after_nc="$(restart_count)"
+  [ "$after_nc" -gt "$before_nc" ] \
+    && ok "new container with no core restarts hc" \
+    || bad "new container with no core did not restart hc (before=$before_nc after=$after_nc)"
+  grep -qxF -- 'DEV_ENV_AGENT_GRILL=opencode' "$FIX/control/hc.env" 2>/dev/null \
+    && ok "no-core refresh carries the published session env" \
+    || bad "no-core hc env missing published values: $(content_redacted "$FIX/control/hc.env")"
+fi
+stop_api
+
 # ---- 8. driver result contract: verify only 0|1|2, no -1 ----------------------
 echo "== driver verify result contract =="
 DRV_FIX="$FIX/driver"

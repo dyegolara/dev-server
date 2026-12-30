@@ -500,9 +500,11 @@ open(sys.argv[2],"w",encoding="utf-8").write("".join(x+"\n" for x in ids))' \
   fi
 fi
 
+upgrade_wait_boot "$C" "$U" || true
+upgrade_wait_hc_refresh "$C" || true
 boot_ok=1
-upgrade_wait_boot "$C" "$U" || boot_ok=0
-if [ "$boot_ok" -eq 0 ]; then
+if ! upgrade_hc_core_running "$C" "$U"; then
+  boot_ok=0
   log "hc revive skipped: hc core still down after boot wait (only the settings API background refresh may start the core; ADR-0022)"
 fi
 log "version $(_upgrade_docker exec "$C" cat /etc/dev-server-version 2>/dev/null || echo unknown)"
@@ -680,7 +682,13 @@ if [ -n "$final_count_error" ]; then
 fi
 [ "$kepler_ok" -eq 1 ] && [ "$nn_ok" -eq 1 ] || exit "$UPGRADE_RC_REVIVE_MISMATCH"
 
+refresh_ok=1
+if ! upgrade_hc_refresh_status "$C" || ! upgrade_hc_refresh_is_applied; then
+  refresh_ok=0
+  log "hc refresh not applied: state=${UPGRADE_HC_REFRESH_STATE:-unavailable} reason=${UPGRADE_HC_REFRESH_REASON:-none}"
+fi
 upgrade_run_herdr_postcheck "$C" "$U" || exit "$?"
+[ "$refresh_ok" -eq 1 ] || exit "$UPGRADE_RC_HERDR_LAYOUT"
 [ ! -s "$BK/label-errors.txt" ] || exit "$UPGRADE_RC_HERDR_LAYOUT"
 # The upgrade succeeded end to end: ensure -prev names the held last-good image
 # and drop the hold tag. A hold that cannot be dropped fails with exit 20.

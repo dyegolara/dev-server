@@ -1059,6 +1059,53 @@ upgrade_wait_boot() {
   return 1
 }
 
+# Reads the Settings API status file into UPGRADE_HC_REFRESH_STATE,
+# UPGRADE_HC_REFRESH_REASON and UPGRADE_HC_REFRESH_PROBLEM.
+upgrade_hc_refresh_status() {
+  local c="$1" raw state reason problem
+  UPGRADE_HC_REFRESH_STATE="unavailable"
+  UPGRADE_HC_REFRESH_REASON="settings API status file unavailable"
+  UPGRADE_HC_REFRESH_PROBLEM=""
+  raw="$(_upgrade_docker exec "$c" cat /run/dev-server/settings-api-status.json 2>/dev/null)" || return 1
+  [ -n "$raw" ] || return 1
+  state="$(printf '%s' "$raw" | jq -er '.hcRefresh.state // empty' 2>/dev/null)" || state=""
+  if [ -z "$state" ]; then
+    UPGRADE_HC_REFRESH_REASON="settings API status file invalid"
+    return 1
+  fi
+  reason="$(printf '%s' "$raw" | jq -r '.hcRefresh.reason // empty' 2>/dev/null || true)"
+  problem="$(printf '%s' "$raw" | jq -r 'if .ok == false then (.problem // "settings API not ok") else "" end' 2>/dev/null || true)"
+  [ -n "$problem" ] && [ -z "$reason" ] && reason="$problem"
+  UPGRADE_HC_REFRESH_STATE="$state"
+  UPGRADE_HC_REFRESH_REASON="$reason"
+  UPGRADE_HC_REFRESH_PROBLEM="$problem"
+  return 0
+}
+
+# True when the last upgrade_hc_refresh_status read says the refresh applied.
+upgrade_hc_refresh_is_applied() {
+  [ "${UPGRADE_HC_REFRESH_STATE:-}" = applied ] && [ -z "${UPGRADE_HC_REFRESH_PROBLEM:-}" ]
+}
+
+# Waits with a bound until the Settings API reports the hc refresh applied.
+# Logs the state and reason when the bound passes and returns non-zero.
+upgrade_wait_hc_refresh() {
+  local c="$1" max="${UPGRADE_REFRESH_WAIT_SEC:-90}" waited=0
+  case "$max" in ''|*[!0-9]*) max=90 ;; esac
+  while :; do
+    if upgrade_hc_refresh_status "$c" && upgrade_hc_refresh_is_applied; then
+      return 0
+    fi
+    if [ "$waited" -ge "$max" ]; then
+      upgrade_log "$c" "hc refresh not applied after ${max}s: state=${UPGRADE_HC_REFRESH_STATE:-unavailable} reason=${UPGRADE_HC_REFRESH_REASON:-none}"
+      return 1
+    fi
+    sleep 2
+    waited=$((waited + 2))
+    upgrade_upgrade_hold_renew
+  done
+}
+
 # UPGRADE_SKIP_RUNTIME_LIMITS=1 skips both sudo calls, for a throwaway
 # container (scripts/test-upgrade-docker.sh); the skip is printed every time.
 upgrade_apply_runtime_limits() {
