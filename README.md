@@ -22,6 +22,15 @@ You need:
 
 ## Quick start
 
+```mermaid
+flowchart LR
+  computer["Your computer"]
+  subgraph host["Docker host"]
+    container["Container"] --> agents["Agents work here"]
+  end
+  computer -->|"SSH"| container
+```
+
 1. Clone the repo and create a settings file:
 
 	```bash
@@ -78,6 +87,12 @@ There is no Docker inside the container.
 ## How it works
 
 The container is disposable and the volume is not. An update builds a new image, replaces the container and mounts the same volume.
+
+```mermaid
+flowchart LR
+  update["Update builds a new image"] --> replaced["Container is replaced"]
+  replaced -->|"mounts the same volume"| volume[("Volume stays<br/>repos, sessions, logins, settings")]
+```
 
 | Kept in the volume | Replaced with the image |
 |---|---|
