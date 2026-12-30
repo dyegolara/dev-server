@@ -193,7 +193,7 @@ export function importDeployEnv(
       const result = validateSlotAgainstCatalog({ slot });
       if (result.refusal) {
         const variable = slotEnvName(result.refusal.field, stage, position);
-        const reason = REFUSAL_REASONS[result.refusal.field] ?? 'refused by validation policy';
+        const reason = REFUSAL_REASONS[result.refusal.field];
         warn(`ignored deploy env slot ${stage} ${position} (${variable}): ${reason}`);
         continue;
       }
