@@ -8,6 +8,36 @@ HC_RESUME_HOME="${HC_RESUME_HOME:-$HOME}"
 HC_RESUME_REFRESH_LOCK_LIB="${HC_RESUME_REFRESH_LOCK_LIB:-/usr/local/lib/dev-server/hc-refresh-lock.sh}"
 # shellcheck disable=SC1091
 . "$HC_RESUME_REFRESH_LOCK_LIB"
+_hc_resume_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -r "$_hc_resume_dir/hc-upgrade-hold.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$_hc_resume_dir/hc-upgrade-hold.sh"
+else
+  # shellcheck disable=SC1091
+  . /usr/local/lib/dev-server/hc-upgrade-hold.sh
+fi
+unset _hc_resume_dir
+
+# True while the upgrade hold tells the watcher to stand aside. An invalid hold
+# counts as no hold and is logged once per watcher state change.
+hc_resume_upgrade_hold_blocked() {
+  local state
+  state="$(hc_upgrade_hold_state)"
+  case "$state" in
+    active)
+      HC_RESUME_HOLD_WARNED=""
+      return 0 ;;
+    none)
+      HC_RESUME_HOLD_WARNED=""
+      return 1 ;;
+    *)
+      if [ "${HC_RESUME_HOLD_WARNED:-}" != "$state" ]; then
+        printf 'hc-resume-watcher: ignoring upgrade hold: %s\n' "$state" >&2
+      fi
+      HC_RESUME_HOLD_WARNED="$state"
+      return 1 ;;
+  esac
+}
 
 hc_resume_hc() {
   if ! hc_resume_core_running; then
@@ -235,6 +265,9 @@ hc_resume_terminal_closed() {
 hc_resume_sync_from_hc() {
   local ls_json addr rows='[]' term_json parsed agent session cwd argv_json kept_row
   local existing new_row shell_row
+  if hc_resume_upgrade_hold_blocked; then
+    return 0
+  fi
   if hc_refresh_lock_active; then
     return 0
   fi
@@ -340,6 +373,9 @@ hc_resume_run_row() {
 # The tick never runs hc label on a terminal it did not launch.
 hc_resume_watcher_tick() {
   local -n _pending="$1"
+  if hc_resume_upgrade_hold_blocked; then
+    return 0
+  fi
   if hc_refresh_lock_active; then
     return 0
   fi

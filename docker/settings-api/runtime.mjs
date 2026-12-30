@@ -1,7 +1,7 @@
 // Production runtime defaults and the CLI-only test seam. Deploy env
 // values for test seams are dropped and never reach the process libraries;
 // tests pass these flags directly (scripts) or as entrypoint args (container).
-import { DEFAULT_MAX_LINE, resolveMaxLine } from './validation.mjs';
+import { DEFAULT_MAX_LINE, envPositiveInt, resolveMaxLine } from './validation.mjs';
 import { TEST_SEAM_ENV_KEYS } from './seams.mjs';
 
 export const DEFAULTS = Object.freeze({
@@ -17,6 +17,8 @@ export const DEFAULTS = Object.freeze({
   cliTimeoutMs: 10000,
   modelsDevTimeoutMs: 15000,
   maxLine: DEFAULT_MAX_LINE,
+  refreshTimeoutMs: 15000,
+  refreshRetryMs: 2000,
   chainsProcRoot: '/proc',
   chainsCacheTtlMs: 10000,
   chainsHcTimeoutMs: 5000,
@@ -58,11 +60,11 @@ function parseValue(flag, type, value) {
   return Number(value);
 }
 
-// Parses every settings API runtime flag. Production passes no flags; tests
-// pass only what they override. Unknown flags are refused.
-export function parseRuntimeOptions(argv = []) {
-  // maxLine stays null unless --max-line is passed so SESSION_ENV_MAX_LINE
-  // remains a deploy env knob (the CLI flag overrides it in tests).
+// Parses every settings API runtime flag once per entry. Production passes no
+// flags; tests pass only what they override. Unknown flags are refused. When
+// the deploy env is passed, the documented operator knobs resolve their
+// values unless a CLI flag overrode them.
+export function parseRuntimeOptions(argv = [], env) {
   const options = {
     ...DEFAULTS,
     maxLine: null,
@@ -94,19 +96,74 @@ export function parseRuntimeOptions(argv = []) {
     }
     options[key] = parseValue(flag, type, value);
   }
+  if (env !== undefined) {
+    const source = env && typeof env === 'object' ? env : {};
+    if (options.maxLine === null) options.maxLine = resolveMaxLine(source);
+    options.refreshTimeoutMs = envPositiveInt(source, 'SETTINGS_API_HC_TIMEOUT_MS', DEFAULTS.refreshTimeoutMs);
+    options.refreshRetryMs = envPositiveInt(source, 'SETTINGS_API_HC_RETRY_MS', DEFAULTS.refreshRetryMs);
+  }
   return options;
 }
 
-// Drops deploy-env seam values and writes the effective test-only overrides
-// (production defaults or CLI flags) back into the env object the modules
-// consume. The deploy env can still carry non-chain deploy values.
-export function buildRuntimeEnv(env = process.env, options = {}) {
+function envString(env, name, fallback) {
+  const value = env[name];
+  return typeof value === 'string' && value !== '' ? value : fallback;
+}
+
+export function applyRuntimeOptions(options, overrides = {}) {
+  const out = { ...options };
+  for (const [key, value] of Object.entries(overrides ?? {})) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+// Resolves runtime options once for a public boundary called with a deploy
+// env instead of entry flags. Explicit overrides win over the env knobs.
+export function resolveRuntimeOptions(env = process.env, overrides = {}) {
+  const source = env && typeof env === 'object' ? env : {};
+  const options = {
+    ...DEFAULTS,
+    volumeRoot: envString(source, 'DEVSERVER_HOME', DEFAULTS.volumeRoot),
+    versionFile: envString(source, 'DEVSERVER_VERSION_FILE', DEFAULTS.versionFile),
+    entrypoint: envString(source, 'SETTINGS_API_ENTRYPOINT', DEFAULTS.entrypoint),
+    sessionEnvFile: envString(source, 'SESSION_ENV_FILE', DEFAULTS.sessionEnvFile),
+    sessionEnvState: envString(source, 'SESSION_ENV_STATE', DEFAULTS.sessionEnvState),
+    hcRefreshLockFile: envString(source, 'HC_REFRESH_LOCK_FILE', DEFAULTS.hcRefreshLockFile),
+    statusFile: envString(source, 'SETTINGS_API_STATUS_FILE', DEFAULTS.statusFile),
+    modelsDevUrl: envString(source, 'SETTINGS_API_MODELS_DEV_URL', DEFAULTS.modelsDevUrl),
+    cacheTtlMs: envPositiveInt(source, 'SETTINGS_API_CACHE_TTL_MS', DEFAULTS.cacheTtlMs),
+    cliTimeoutMs: envPositiveInt(source, 'SETTINGS_API_CLI_TIMEOUT_MS', DEFAULTS.cliTimeoutMs),
+    modelsDevTimeoutMs: envPositiveInt(source, 'SETTINGS_API_MODELS_DEV_TIMEOUT_MS', DEFAULTS.modelsDevTimeoutMs),
+    maxLine: resolveMaxLine(source),
+    refreshTimeoutMs: envPositiveInt(source, 'SETTINGS_API_HC_TIMEOUT_MS', DEFAULTS.refreshTimeoutMs),
+    refreshRetryMs: envPositiveInt(source, 'SETTINGS_API_HC_RETRY_MS', DEFAULTS.refreshRetryMs),
+    testHarness: source.DEV_ENV_SYNC_TEST_HARNESS === '1',
+    hcBinary: envString(source, 'DEV_ENV_SYNC_HC', null),
+    verifyEnvFile: envString(source, 'SESSION_ENV_HC_CORE_ENV_FILE', null),
+    verifyStatusJson: envString(source, 'DEV_ENV_SYNC_HC_VERIFY_STATUS_JSON', null),
+  };
+  return applyRuntimeOptions(options, overrides);
+}
+
+
+// Removes deploy-env seam values while keeping deploy values for the modules
+// and child processes that read them.
+export function filterDeployEnv(env = process.env) {
   const source = env && typeof env === 'object' ? env : {};
   const seamKeys = new Set(TEST_SEAM_ENV_KEYS);
   const out = {};
   for (const [name, value] of Object.entries(source)) {
     if (!seamKeys.has(name)) out[name] = value;
   }
+  return out;
+}
+
+// Process-boundary environment: filtered deploy env plus the option values
+// spawned children (hc refresh driver, chains helpers) still read from env.
+export function buildRuntimeEnv(env = process.env, options = {}) {
+  const source = env && typeof env === 'object' ? env : {};
+  const out = filterDeployEnv(source);
   const pick = (key) => (options[key] ?? DEFAULTS[key]);
   out.DEVSERVER_HOME = pick('volumeRoot');
   out.DEVSERVER_VERSION_FILE = pick('versionFile');

@@ -334,7 +334,12 @@ if cmd == "run":
         elif k == "-v":
             src, dst = v.split(":")[:2]
             kind = "bind" if src.startswith("/") else "volume"
-            c["Mounts"].append({"Type": kind, "Name": src if kind == "volume" else "", "Source": src if kind == "bind" else "/var/lib/docker/volumes/%s/_data" % src, "Destination": dst, "RW": not v.endswith(":ro")})
+            source = src
+            if kind == "volume":
+                state_dir = os.path.dirname(os.path.abspath(state_path))
+                source = os.path.normpath(os.path.join(state_dir, "..", "volumes", src, "_data"))
+                os.makedirs(source, exist_ok=True)
+            c["Mounts"].append({"Type": kind, "Name": src if kind == "volume" else "", "Source": source, "Destination": dst, "RW": not v.endswith(":ro")})
             if kind == "volume" and src not in st["volumes"]: st["volumes"].append(src)
         elif k == "--entrypoint": c["Entrypoint"] = [v]
         elif k == "--restart": c["Restart"] = v
@@ -999,10 +1004,11 @@ if [ "$FAKE" = 1 ]; then
   grep -E "^run -d --name $C -e DEVSERVER_USER=$U -e DEVSERVER_UID=1000 .*-v $VOLNAME:/config --entrypoint /entrypoint $imgid" "$FAKE_DOCKER_LOG" | grep -q . \
     && ok "recreate runs the inspected image id, env, volume, and entrypoint" \
     || bad "run lines: $(grep '^run ' "$FAKE_DOCKER_LOG" | tr '\n' ' ')"
-  # No watcher in the fake: deploy's own N/N names what the revive then brings back.
-  echo "$out" | grep -q 'deploy rc=51' \
-    && grep -q "deploy: missing: .*cwd=/config/wt argv=/config/.local/bin/claude --resume sess" "$WORK/bk/$C-preupgrade-run1/deploy.log" \
-    && ok "deploy step runs the post-recreate N/N and exits 51" \
+  # The upgrade hold owns the relaunch: the deploy guard's post-recreate N/N
+  # does not run, and the upgrade's own revive and N/N are the verdict.
+  echo "$out" | grep -q 'deploy rc=0' \
+    && ! grep -q "deploy: missing:" "$WORK/bk/$C-preupgrade-run1/deploy.log" \
+    && ok "upgrade hold skips deploy guard post-recreate N/N" \
     || bad "post-recreate N/N: $(tail -3 "$WORK/bk/$C-preupgrade-run1/deploy.log" | tr '\n' ' ')"
   echo "== core down after deploy: upgrade-instance logs revive skipped =="
   rm -f "$WORK/fake/hc_core_down"
@@ -1062,7 +1068,7 @@ if [ "$FAKE" != 1 ]; then
     && ok "post-recreate boot hook is wired for real Docker" \
     || bad "THROWAWAY_BOOT_CMD empty on real Docker path"
 else
-  ok "fake path keeps deploy post-recreate N/N rc=51 without the boot hook"
+  ok "fake path skips deploy post-recreate N/N under the upgrade hold without the boot hook"
 fi
 
 echo "== kept previous image on throwaway images =="

@@ -7,10 +7,7 @@ import {
   getAgentDefinition,
 } from './catalog.mjs';
 import { applyCatalogCacheOps, cliProviderKey, loadCatalog } from './catalog-lists.mjs';
-import {
-  readRevision,
-  writeMeta,
-} from './meta.mjs';
+import { bumpRevision, readRevision } from './meta.mjs';
 import { withTransaction } from './schema.mjs';
 import {
   insertWarnings,
@@ -19,9 +16,10 @@ import {
   upsertSlot,
 } from './slot-store.mjs';
 import { getSettings, slotEnvName } from './settings.mjs';
-import { publishFailureResponse } from './publish-env.mjs';
+import { publishFailureResponse } from './http.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 const STAGE_SET = new Set(STAGES);
 const POSITION_SET = new Set(SLOT_POSITIONS);
@@ -55,11 +53,11 @@ function readExistingSlot(db, stage, position) {
   return row ? rowToSlot(row) : null;
 }
 
-function validateSlotEncoding(slot, { stage, position, path, env }) {
+function validateSlotEncoding(slot, { stage, position, path, maxLine }) {
   const failures = validateSlotEnvEncoding(slot, {
     stage,
     position,
-    maxLine: resolveMaxLine(env),
+    maxLine,
   });
   if (failures.length > 0) {
     const { field, reason } = failures[0];
@@ -104,7 +102,7 @@ function parseSlotPatch(slotValue, path) {
   return patch;
 }
 
-function planChanges(db, body, env) {
+function planChanges(db, body, maxLine) {
   if (!isPlainObject(body)) throw invalid('body', 'body must be a JSON object');
   for (const key of Object.keys(body)) {
     if (!TOP_LEVEL_FIELDS.has(key)) throw invalid(key, `unknown field: ${key}`);
@@ -199,7 +197,7 @@ function planChanges(db, body, env) {
         const rawReason = validateSessionEnvValue(
           slotEnvName('EFFORT', stage, position),
           rawEffort,
-          resolveMaxLine(env)
+          maxLine
         );
         if (rawReason) {
           throw invalid(
@@ -222,7 +220,7 @@ function planChanges(db, body, env) {
     }
 
     const slot = { agent, provider, model, effort, modes };
-    validateSlotEncoding(slot, { stage, position, path, env });
+    validateSlotEncoding(slot, { stage, position, path, maxLine });
     planned.push({ stage, position, path, old, slot });
   }
   return planned;
@@ -274,7 +272,7 @@ export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } =
       insertWarnings(db, stage, position, warnings);
     }
     applyCatalogCacheOps(db, cacheOps);
-    writeMeta(db, 'revision', String(currentRevision + 1));
+    bumpRevision(db);
   });
 }
 
@@ -305,11 +303,13 @@ export function patchSettings(options = {}) {
 async function runPatchSettings({
   db,
   env = process.env,
+  options,
   body,
   now,
   fetchFn,
   postCommitHook,
 } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
   try {
     const currentRevision = readRevision(db);
     const revisionSent = isPlainObject(body) && Object.hasOwn(body, 'revision');
@@ -322,7 +322,7 @@ async function runPatchSettings({
       }
     }
 
-    const planned = planChanges(db, body, env);
+    const planned = planChanges(db, body, opts.maxLine);
     if (planned.length === 0) {
       return { status: 200, body: getSettings(db) };
     }
@@ -336,6 +336,7 @@ async function runPatchSettings({
     let catalog = await loadCatalog({
       db,
       env,
+      options: opts,
       now,
       fetchFn,
       deferCache: true,
@@ -352,6 +353,7 @@ async function runPatchSettings({
         catalog = await loadCatalog({
           db,
           env,
+          options: opts,
           refresh: true,
           now,
           fetchFn,

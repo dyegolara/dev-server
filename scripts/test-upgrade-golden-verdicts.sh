@@ -123,6 +123,8 @@ set -u
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
+# The guard's own N/N path is what this golden covers; the upgrade hold skips it.
+rm -f "$FIX/vol/.dev-server/hc-upgrade-hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
 DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?

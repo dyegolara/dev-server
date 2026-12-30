@@ -8,6 +8,7 @@ import {
   canonicalEffortForAgent,
 } from './catalog.mjs';
 import {
+  bumpRevision,
   readRevision,
   writeMeta,
 } from './meta.mjs';
@@ -21,7 +22,8 @@ import {
   slotEnvName,
 } from './settings.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 const AGENT_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
 // Reverse of the catalog's favored-provider relation: a provider named alone
@@ -61,19 +63,24 @@ function parseModes(raw) {
 // prefix) does not name one. An env that names only a provider gets the agent
 // that favors it; an agent-only pair gets its favored provider. Odd or
 // unencodable values are skipped so boot never fails.
-export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) {
+export function importDeployEnv(
+  db,
+  env = process.env,
+  { log = () => {}, options, maxLine } = {}
+) {
   const warn = (message) => {
     try {
       if (typeof log === 'function') log(message);
     } catch {}
   };
   const source = env && typeof env === 'object' ? env : {};
-  const maxLine = resolveMaxLine(source);
+  const opts = options ?? resolveRuntimeOptions(source, maxLine !== undefined ? { maxLine } : {});
+  const limit = opts.maxLine;
   const readGlobalProvider = (position) => {
     const name = GLOBAL_PROVIDER_VAR[position];
     const raw = source[name];
     if (typeof raw !== 'string' || raw === '') return null;
-    if (!encodableImportValue(name, raw, maxLine)) {
+    if (!encodableImportValue(name, raw, limit)) {
       warn(`ignored ${name}: value cannot be written to the session env`);
       return null;
     }
@@ -92,7 +99,7 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
         const name = slotEnvName(field, stage, position);
         const raw = source[name];
         if (typeof raw !== 'string' || raw === '') return null;
-        if (!encodableImportValue(name, raw, maxLine)) {
+        if (!encodableImportValue(name, raw, limit)) {
           warn(`ignored ${name}: value cannot be written to the session env`);
           return null;
         }
@@ -134,7 +141,7 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
       if (modesRaw) {
         const parsed = parseModes(modesRaw);
         const name = slotEnvName('MODES', stage, position);
-        if (parsed.length > 0 && encodableImportValue(name, parsed.join(','), maxLine)) {
+        if (parsed.length > 0 && encodableImportValue(name, parsed.join(','), limit)) {
           modes = parsed;
         } else {
           warn(`ignored ${name}: value cannot be written to the session env`);
@@ -157,7 +164,7 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
         effort,
         modes,
       };
-      let encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine });
+      let encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       let skipEncoding = false;
       while (encodingFailures.length > 0) {
         const failure = encodingFailures[0];
@@ -172,7 +179,7 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
           skipEncoding = true;
           break;
         }
-        encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine });
+        encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       }
       if (skipEncoding) continue;
       // Same rules as PATCH: refuse/skip what static catalog data proves wrong
@@ -205,7 +212,7 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
     }
     if (chosen === null) continue;
     const documented = PROVIDER_KEY_VARS[provider];
-    if (!encodableImportValue(documented, chosen, maxLine)) {
+    if (!encodableImportValue(documented, chosen, limit)) {
       warn(`ignored ${chosenName}: value cannot be written to the session env`);
       continue;
     }
@@ -233,8 +240,8 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
         written += 1;
       }
       writeMeta(db, 'imported', '1');
-      writeMeta(db, 'revision', written > 0 ? '1' : '0');
-      return { imported: true, written, revision: written > 0 ? 1 : 0 };
+      if (written > 0) bumpRevision(db);
+      return { imported: true, written, revision: readRevision(db) };
     });
   } catch (err) {
     const problem = sanitizeReason(err);

@@ -23,6 +23,9 @@ readonly UPGRADE_LAUNCH_NO_FALLBACK=4
 readonly UPGRADE_LAUNCH_ADOPTED=5
 
 UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+UPGRADE_HOLD_LIB="${UPGRADE_HOLD_LIB:-$(cd "$UPGRADE_LIB_DIR/../.." && pwd)/docker/hc-upgrade-hold.sh}"
+# shellcheck disable=SC1090
+if [ -r "$UPGRADE_HOLD_LIB" ]; then . "$UPGRADE_HOLD_LIB"; fi
 
 _upgrade_sudo() {
   if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then "$@"; else sudo "$@"; fi
@@ -176,6 +179,111 @@ upgrade_volume_path() {
   local c="$1" vol
   vol="$(_upgrade_docker inspect -f '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)" || return 1
   printf '%s' "$vol"
+}
+
+# The upgrade hold lives in the persistent /config volume; only the upgrade
+# path writes it, before deploy removes the old container.
+upgrade_upgrade_hold_file() {
+  local c="$1" vol
+  if [ -n "${UPGRADE_HOLD_FILE:-}" ]; then
+    printf '%s\n' "$UPGRADE_HOLD_FILE"
+    return 0
+  fi
+  vol="$(upgrade_volume_path "$c")" || return 1
+  case "$vol" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s/.dev-server/hc-upgrade-hold\n' "$vol"
+}
+
+upgrade_upgrade_hold_write_file() {
+  local c="$1" file="$2" expiry="$3" tmp
+  [ -n "$file" ] || return 1
+  UPGRADE_HOLD_CONTAINER="$c"
+  if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
+    if hc_upgrade_hold_write "$file" "$expiry" 2>/dev/null; then
+      UPGRADE_HOLD_VIA=host
+      return 0
+    fi
+  else
+    tmp="$(mktemp "${TMPDIR:-/tmp}/.hc-upgrade-hold.XXXXXX")" || return 1
+    if printf '%s\n' "$expiry" >"$tmp"; then
+      chmod 644 "$tmp" 2>/dev/null || true
+      if ! _upgrade_sudo mkdir -p "$(dirname "$file")" 2>/dev/null; then
+        mkdir -p "$(dirname "$file")" 2>/dev/null || true
+      fi
+      if _upgrade_sudo cp "$tmp" "$file" 2>/dev/null \
+        || cp "$tmp" "$file" 2>/dev/null; then
+        rm -f "$tmp"
+        UPGRADE_HOLD_VIA=host
+        return 0
+      fi
+    fi
+    rm -f "$tmp"
+  fi
+  # A named volume's host path can be unreachable without root: write through
+  # the running container instead.
+  if _upgrade_docker exec -u 0 "$c" bash -c \
+    'umask 022; mkdir -p /config/.dev-server && printf "%s\n" "$1" > /config/.dev-server/hc-upgrade-hold' \
+    _ "$expiry" >/dev/null 2>&1; then
+    UPGRADE_HOLD_VIA=exec
+    return 0
+  fi
+  return 1
+}
+
+upgrade_upgrade_hold_write() {
+  local c="$1" file expiry
+  file="$(upgrade_upgrade_hold_file "$c")" || return 1
+  expiry=$(( $(date +%s) + ${HC_UPGRADE_HOLD_TTL:-1800} ))
+  upgrade_upgrade_hold_write_file "$c" "$file" "$expiry" || return 1
+  UPGRADE_HOLD_FILE="$file"
+  export UPGRADE_HOLD_FILE
+}
+
+upgrade_upgrade_hold_renew() {
+  local c="${UPGRADE_HOLD_CONTAINER:-}" file="${UPGRADE_HOLD_FILE:-}" expiry
+  [ -n "$file" ] || return 0
+  expiry=$(( $(date +%s) + ${HC_UPGRADE_HOLD_TTL:-1800} ))
+  upgrade_upgrade_hold_write_file "$c" "$file" "$expiry" || true
+}
+
+upgrade_upgrade_hold_release_file() {
+  local file="${1:-}" dir c="${UPGRADE_HOLD_CONTAINER:-}"
+  [ -n "$file" ] || return 0
+  dir="$(dirname "$file")"
+  if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
+    rm -f "$file" 2>/dev/null || true
+    rmdir "$dir" 2>/dev/null || true
+  else
+    _upgrade_sudo rm -f "$file" 2>/dev/null || true
+    rm -f "$file" 2>/dev/null || true
+    _upgrade_sudo rmdir "$dir" 2>/dev/null || true
+    rmdir "$dir" 2>/dev/null || true
+  fi
+  if [ "${UPGRADE_HOLD_VIA:-host}" = exec ] && [ -n "$c" ]; then
+    _upgrade_docker exec -u 0 "$c" bash -c \
+      'rm -f /config/.dev-server/hc-upgrade-hold; rmdir /config/.dev-server 2>/dev/null || true' \
+      >/dev/null 2>&1 || true
+  fi
+}
+
+upgrade_upgrade_hold_active() {
+  local c="$1" file vol content
+  file="$(upgrade_upgrade_hold_file "$c")" || return 1
+  vol="$(dirname "$(dirname "$file")")"
+  if [ -d "$vol" ] && [ -r "$vol" ]; then
+    hc_upgrade_hold_active "$file" 2>/dev/null
+    return
+  fi
+  content="$(_upgrade_docker exec "$c" cat /config/.dev-server/hc-upgrade-hold 2>/dev/null)" || return 1
+  content="${content//[[:space:]]/}"
+  case "$content" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#content}" -le 15 ] || return 1
+  [ "$((10#$content))" -gt "$(date +%s)" ]
 }
 
 upgrade_kepler_csv() {
@@ -1231,6 +1339,7 @@ upgrade_revive_hc_agents() {
   upgrade_write_live_gets "$c" "$u" "$live"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
+    upgrade_upgrade_hold_renew
     if _upgrade_revive_row_ready "$c" "$u" "$row" "$live"; then
       if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
         "$claimed" "$reserved" "$launched" "$fallback_launched"; then
@@ -1288,6 +1397,7 @@ upgrade_revive_attach_agents() {
   fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
+    upgrade_upgrade_hold_renew
     if [ "$live_dirty" = 1 ] \
       && _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
       python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"

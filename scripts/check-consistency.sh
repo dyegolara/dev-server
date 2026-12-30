@@ -299,6 +299,12 @@ require_named "settings-api status file path" '/run/dev-server/settings-api-stat
   docker/settings-api/runtime.mjs docker/doctor.sh
 require_named "hc-resume-record library path" '/usr/local/lib/dev-server/hc-resume-record.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh docker/hc-resume-watcher.sh
+require_named "hc-upgrade-hold library path" '/usr/local/lib/dev-server/hc-upgrade-hold.sh' \
+  Dockerfile docker/hc-resume-record.sh
+require_named "hc upgrade hold default path" '/config/.dev-server/hc-upgrade-hold' \
+  docker/hc-upgrade-hold.sh
+require_named "hc upgrade hold volume path (shared)" '.dev-server/hc-upgrade-hold' \
+  docker/hc-upgrade-hold.sh scripts/lib/agent-upgrade.sh
 require_named "hc-core-snapshot library path" '/usr/local/lib/dev-server/hc-core-snapshot.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh
 require_named "hc-resume-watcher helper" '/usr/local/lib/dev-server/hc_resume_watcher.py' \
