@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test-settings-api-docker.sh - settings API container contract:
-# boot without a dashboard, SSH login, every endpoint with/without the token,
-# supervisor restart without closing SSH, settings/provider-key persistence
-# across a container recreate with the same volume and old deploy env,
-# compose pass-through of provider keys and DEV_ENV_* to first boot, and the
-# corrupt database case.
+# boot without a dashboard, base utilities on the built image (tmux on PATH
+# for root and the container user, detached session on a throwaway socket),
+# SSH login, every endpoint with/without the token, supervisor restart
+# without closing SSH, settings/provider-key persistence across a container
+# recreate with the same volume and old deploy env, compose pass-through of
+# provider keys and DEV_ENV_* to first boot, and the corrupt database case.
 #
 # Throwaway containers from the local dev-server:<VERSION> image only. Without
 # Docker or the image this SKIPs, except in CI where it fails: the criteria are
@@ -234,16 +235,19 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
   || abort "SSH login failed (rc=$rc): $ssh_out"
 
 echo "== base utilities: tmux =="
-root_tmux="$(in_root sh -c 'command -v tmux && tmux -V' 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s\n' "$root_tmux" | grep -q '/tmux$' \
-  && printf '%s\n' "$root_tmux" | grep -q '^tmux ' \
-  && ok "tmux is on PATH for root and tmux -V succeeds" \
-  || bad "tmux as root (rc=$rc): $root_tmux"
-dev_tmux="$(ssh_run "$HOST_PORT" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
-[ "$rc" -eq 0 ] && printf '%s\n' "$dev_tmux" | grep -q '/tmux$' \
-  && printf '%s\n' "$dev_tmux" | grep -q '^tmux ' \
-  && ok "tmux is on PATH for the container user and tmux -V succeeds" \
-  || bad "tmux as container user (rc=$rc): $dev_tmux"
+for tmux_who in root user; do
+  if [ "$tmux_who" = root ]; then
+    tmux_path_out="$(in_root sh -c 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+    tmux_label="root"
+  else
+    tmux_path_out="$(ssh_run "$HOST_PORT" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+    tmux_label="the container user"
+  fi
+  [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_path_out" | grep -q '/tmux$' \
+    && printf '%s\n' "$tmux_path_out" | grep -q '^tmux ' \
+    && ok "tmux is on PATH for $tmux_label and tmux -V succeeds" \
+    || bad "tmux as $tmux_label (rc=$rc): $tmux_path_out"
+done
 tmux_sock="devserver-tmux-test-$$"
 tmux_session="tmux-check"
 tmux_out="$(ssh_run "$HOST_PORT" "tmux -L $tmux_sock new-session -d -s $tmux_session && tmux -L $tmux_sock list-sessions && tmux -L $tmux_sock kill-session -t $tmux_session && if tmux -L $tmux_sock has-session -t $tmux_session 2>/dev/null; then exit 1; fi" 2>&1)"; rc=$?
