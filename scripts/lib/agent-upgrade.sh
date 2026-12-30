@@ -403,6 +403,23 @@ upgrade_write_herdr_layout() {
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" write-layout "$bk/herdr-layout.json" <"$snap"
 }
 
+# upgrade_write_label_errors <bk> <snapshot-file> <live-gets-file> <acked-print> [approved-plan] [final-plan]
+# Writes one revive error line per snapshot label a restored live terminal
+# lacks (or holds with another value) to <bk>/label-errors.txt. A missing
+# session stays N/N's exit 40, not a label failure.
+upgrade_write_label_errors() {
+  local bk="$1" snap="$2" live="$3" acked="$4"
+  local approved="${5:-}" final="${6:-}"
+  local -a envs=("UPGRADE_LIVE_GETS_FILE=$live" "UPGRADE_ACKED_PRINT=$acked")
+  if [ -n "$approved" ] && [ -n "$final" ]; then
+    envs+=("UPGRADE_APPROVED_PLAN_FILE=$approved" "UPGRADE_FINAL_PLAN_FILE=$final")
+  fi
+  rm -f "$bk/label-errors.txt"
+  env "${envs[@]}" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" label-check <"$snap" \
+    >"$bk/label-errors.txt" 2>/dev/null || true
+  return 0
+}
+
 # upgrade_plan_unknown_add <unknown-tsv> <part> <cause>: append one unreadable
 # part to the plan's unknown list.
 upgrade_plan_unknown_add() {

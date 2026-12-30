@@ -293,6 +293,7 @@ def _report_term_to_get_body(term: dict[str, Any]) -> dict[str, Any]:
     base = basename_cmd(argv) if argv else ""
     return {
         "address": term.get("address"),
+        "name": term.get("name") or "",
         "cwd": cwd,
         "labels": term.get("labels") or {},
         "foreground": {"argv": argv, "cwd": cwd, "name": base or "bash"},
@@ -769,6 +770,44 @@ def revive_address_map(
     else:
         expected, found = nn_matches(before, live_gets, acked_print)
     return {str(expected[i]["address"]): addr for i, addr in found.items() if expected[i].get("address")}
+
+
+def label_mismatch_lines(
+    before: dict[str, Any],
+    live_gets: dict[str, dict],
+    acked_print: bool,
+    loss_items: list[dict[str, Any]] | None = None,
+) -> list[str]:
+    """One line per snapshot label a restored live terminal lacks or holds with another value.
+
+    Uses the same expected rows and shared one-to-one identity matching as N/N:
+    a missing session has no restored terminal to check, so it stays exit 40.
+    """
+    if loss_items is not None:
+        expected, found, _, _ = _approved_nn_matches(before, live_gets, loss_items)
+    else:
+        expected, found = nn_matches(before, live_gets, acked_print)
+    lines: list[str] = []
+    for i, row in enumerate(expected):
+        addr = found.get(i)
+        if addr is None:
+            continue
+        have = labels_from_terminal(live_gets.get(addr, {}))
+        row_labels = row.get("labels")
+        if not isinstance(row_labels, dict):
+            continue
+        for key, value in row_labels.items():
+            want = str(value)
+            if have.get(key) == want:
+                continue
+            if key in have:
+                lines.append(
+                    f"revive error: terminal {addr} label {key}={want} not restored "
+                    f"(terminal has {have[key]})"
+                )
+            else:
+                lines.append(f"revive error: terminal {addr} missing label {key}={want}")
+    return lines
 
 
 def format_layout_mismatch(m: dict[str, Any]) -> str:
@@ -1506,6 +1545,19 @@ def cmd_layout_map(args: list[str]) -> None:
                                         approved_loss_items_from_env())))
 
 
+def cmd_label_check(_args: list[str]) -> None:
+    # stdin snapshot -> one revive error line per snapshot label not on its restored terminal.
+    lines = label_mismatch_lines(
+        json.load(sys.stdin),
+        load_live_gets("UPGRADE_LIVE_GETS_FILE"),
+        os.environ.get("UPGRADE_ACKED_PRINT") == "1",
+        approved_loss_items_from_env(),
+    )
+    for line in lines:
+        print(line)
+    sys.exit(1 if lines else 0)
+
+
 def cmd_remap_layout(args: list[str]) -> None:
     # remap-layout <map-json>: stdin layout document value -> the remapped value.
     print(json.dumps(remap_layout(json.load(sys.stdin), json.loads(args[0]))))
@@ -1540,6 +1592,10 @@ def cmd_print_missing(args: list[str]) -> None:
     layout_errors = os.environ.get("UPGRADE_LAYOUT_ERRORS")
     if layout_errors and os.path.exists(layout_errors):
         with open(layout_errors, encoding="utf-8") as f:
+            sys.stdout.write(f.read())
+    label_errors = os.environ.get("UPGRADE_LABEL_ERRORS")
+    if label_errors and os.path.exists(label_errors):
+        with open(label_errors, encoding="utf-8") as f:
             sys.stdout.write(f.read())
 
 
@@ -1687,6 +1743,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str]], None]] = {
     "verify-nn": cmd_verify_nn,
     "verify-final": cmd_verify_final,
     "layout-map": cmd_layout_map,
+    "label-check": cmd_label_check,
     "remap-layout": cmd_remap_layout,
     "write-layout": cmd_write_layout,
     "print-missing": cmd_print_missing,
