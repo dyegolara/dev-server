@@ -29,7 +29,8 @@ the entrypoint clears the stored `hc` refresh and restart revisions on every
 container start, and the settings API verifies or refreshes the core before
 reporting `applied`. The upgrade waits for boot and for the refresh before
 reviving terminals, so relaunched terminals receive the published session
-environment, and exits 41 if the core still does not match.
+environment, and exits 41 if the core still does not match. The saved settings
+and the `GET /v1/chains` response are unchanged.
 
 ## 2.4.8
 
