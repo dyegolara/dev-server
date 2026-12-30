@@ -326,18 +326,20 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
     catalog: emptyCatalog,
     slot: { agent: 'opencode', provider: 'anthropic', model: null, effort: null, modes: [] },
   });
-  assert.equal(badProvider.refusal.field, 'provider');
-  assert.equal(badProvider.refusal.message, 'provider anthropic is not supported by agent opencode');
-  assert.equal(badProvider.refusal.importDetail, 'provider is not supported by agent');
+  assert.deepEqual(badProvider.refusal, {
+    field: 'provider',
+    message: 'provider anthropic is not supported by agent opencode',
+  });
   assert.deepEqual(badProvider.warnings, []);
 
   const badEffort = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
     slot: { agent: 'claude-code', provider: 'anthropic', model: null, effort: 'ultra', modes: [] },
   });
-  assert.equal(badEffort.refusal.field, 'effort');
-  assert.equal(badEffort.refusal.message, 'effort ultra is not supported');
-  assert.equal(badEffort.refusal.importDetail, 'effort is not supported');
+  assert.deepEqual(badEffort.refusal, {
+    field: 'effort',
+    message: 'effort ultra is not supported',
+  });
 
   const conflict = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
@@ -349,17 +351,19 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
       modes: ['fast', 'ultrafast'],
     },
   });
-  assert.equal(conflict.refusal.field, 'modes');
-  assert.equal(conflict.refusal.message, 'modes fast and ultrafast cannot be used in the same slot');
-  assert.equal(conflict.refusal.importDetail, 'modes fast and ultrafast cannot be used in the same slot');
+  assert.deepEqual(conflict.refusal, {
+    field: 'modes',
+    message: 'modes fast and ultrafast cannot be used in the same slot',
+  });
 
   const badMode = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
     slot: { agent: 'opencode', provider: 'opencode-go', model: null, effort: null, modes: ['bogus'] },
   });
-  assert.equal(badMode.refusal.field, 'modes');
-  assert.equal(badMode.refusal.message, 'mode bogus is not supported');
-  assert.equal(badMode.refusal.importDetail, 'a mode is not supported');
+  assert.deepEqual(badMode.refusal, {
+    field: 'modes',
+    message: 'mode bogus is not supported',
+  });
 
   const cliCatalog = {
     agents: [
@@ -391,12 +395,10 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
     slot: refreshSlot,
     allowRefresh: false,
   });
-  assert.equal(refused.refusal.field, 'model');
-  assert.equal(
-    refused.refusal.message,
-    'model new-model is not listed by agent opencode for provider opencode-go'
-  );
-  assert.equal(refused.refusal.importDetail, 'model is not listed by agent for provider');
+  assert.deepEqual(refused.refusal, {
+    field: 'model',
+    message: 'model new-model is not listed by agent opencode for provider opencode-go',
+  });
   assert.deepEqual(refused.warnings, []);
 
   const staleCatalog = {

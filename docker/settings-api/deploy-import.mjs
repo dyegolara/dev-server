@@ -30,7 +30,6 @@ const AGENT_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
 // gets the agent that favors it.
 const FAVORED_AGENT_BY_PROVIDER = new Map(AGENT_DEFS.map((def) => [def.favoredProvider, def.id]));
 const PROVIDERS_LONGEST_FIRST = [...PROVIDERS].sort((a, b) => b.length - a.length);
-const EMPTY_CATALOG = Object.freeze({ agents: [] });
 
 function encodableImportValue(name, value, maxLine) {
   return typeof value === 'string' && validateSessionEnvValue(name, value, maxLine) === null;
@@ -164,33 +163,40 @@ export function importDeployEnv(
         effort,
         modes,
       };
-      let encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
+      const encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       let skipEncoding = false;
-      while (encodingFailures.length > 0) {
-        const failure = encodingFailures[0];
+      let modelFailure = null;
+      let modesFailure = null;
+      for (const failure of encodingFailures) {
         if (failure.field === 'model' && slot.model !== null) {
-          warn(`ignored ${failure.name}: value cannot be written to the session env`);
-          slot.model = null;
+          modelFailure ??= failure;
         } else if (failure.field === 'modes' && slot.modes.length > 0) {
-          warn(`ignored ${failure.name}: value cannot be written to the session env`);
-          slot.modes = [];
+          modesFailure ??= failure;
         } else {
           warn(`ignored deploy env slot ${stage} ${position} (${failure.name}): value cannot be written to the session env`);
           skipEncoding = true;
-          break;
         }
-        encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       }
       if (skipEncoding) continue;
+      if (modelFailure) {
+        warn(`ignored ${modelFailure.name}: value cannot be written to the session env`);
+        slot.model = null;
+      }
+      if (modesFailure) {
+        warn(`ignored ${modesFailure.name}: value cannot be written to the session env`);
+        slot.modes = [];
+      }
       // Same rules as PATCH: refuse/skip what static catalog data proves wrong
       // (logging only names), and persist warnings for what cannot be checked.
-      const skipSlot = (variable, detail) => {
-        warn(`ignored deploy env slot ${stage} ${position} (${variable}): ${detail}`);
+      const skipSlot = (variable, message) => {
+        warn(`ignored deploy env slot ${stage} ${position} (${variable}): ${message}`);
       };
-      const result = validateSlotAgainstCatalog({ catalog: EMPTY_CATALOG, slot });
+      // No catalog exists at first boot; the validation policy defines what
+      // an absent catalog means.
+      const result = validateSlotAgainstCatalog({ slot });
       if (result.refusal) {
         const variable = slotEnvName(result.refusal.field, stage, position);
-        skipSlot(variable, result.refusal.importDetail);
+        skipSlot(variable, result.refusal.message);
         continue;
       }
       plannedSlots.push({ ...slot, warnings: result.warnings });
