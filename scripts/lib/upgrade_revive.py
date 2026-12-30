@@ -24,6 +24,7 @@ from upgrade_hc_shared import (  # noqa: E402
     effective_argv,
     is_chain_stage_entry,
     is_print_job,
+    is_shell_name,
     labels_from_terminal,
     launch_argv,
     launch_argv_plan,
@@ -31,6 +32,7 @@ from upgrade_hc_shared import (  # noqa: E402
     match_row_to_live,
     parse_resume,
     prepare_hc_run_argv,
+    resume_row_as_agent,
     row_resume_id,
     row_specificity,
     sp_id,
@@ -48,6 +50,7 @@ from upgrade_layout_doc import (  # noqa: E402
     written_doc,
 )
 from upgrade_snapshot import load_live_gets  # noqa: E402
+from hc_resume_watcher import foreground_agent  # noqa: E402
 import upgrade_plan as plan_lib  # noqa: E402
 
 
@@ -770,6 +773,146 @@ def revive_address_map(
     else:
         expected, found = nn_matches(before, live_gets, acked_print)
     return {str(expected[i]["address"]): addr for i, addr in found.items() if expected[i].get("address")}
+
+
+REKEY_ADDRESS_PREFIX = "preupgrade-"
+
+
+def rekey_resume_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Give every record row a unique address the new core cannot hand out.
+
+    Only the address changes; every other field of the row is kept.
+    """
+    if not isinstance(record, dict) or not isinstance(record.get("rows"), list):
+        raise ValueError("resume record has no rows list")
+    seen: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    for i, row in enumerate(record["rows"]):
+        if not isinstance(row, dict):
+            raise ValueError("resume record row is not an object")
+        old = row.get("address")
+        base = REKEY_ADDRESS_PREFIX + (
+            str(old) if old not in (None, "") else f"row-{i}"
+        )
+        addr = base
+        n = 1
+        while addr in seen:
+            addr = f"{base}-{n}"
+            n += 1
+        seen.add(addr)
+        new_row = dict(row)
+        new_row["address"] = addr
+        rows.append(new_row)
+    result = dict(record)
+    result["rows"] = rows
+    return result
+
+
+def record_row_for_terminal(addr: str, terminal: dict[str, Any]) -> dict[str, Any] | None:
+    """One resume-record row for a live terminal, using the watcher's row shapes."""
+    labels = {
+        k: str(v)
+        for k, v in labels_from_terminal(terminal).items()
+        if k in MATCH_LABELS
+    }
+    raw_name = terminal.get("name")
+    name = raw_name if isinstance(raw_name, str) else ""
+    found = foreground_agent(terminal)
+    if found is not None:
+        row: dict[str, Any] = {
+            "address": addr,
+            "agent": found["agent"],
+            "session_id": found["session_id"],
+            "cwd": found["cwd"],
+            "argv": found["argv"],
+        }
+    else:
+        if "herdr.space" not in labels:
+            return None
+        fg = terminal.get("foreground")
+        fg_name = ""
+        if isinstance(fg, dict) and isinstance(fg.get("name"), str):
+            fg_name = fg["name"]
+        if not fg_name:
+            top_argv = terminal.get("argv")
+            first = top_argv[0] if isinstance(top_argv, list) and top_argv else "bash"
+            fg_name = basename_cmd([str(first)])
+        if not is_shell_name(fg_name):
+            return None
+        if isinstance(fg, dict):
+            argv = fg.get("argv") if isinstance(fg.get("argv"), list) else ["bash"]
+            cwd = fg.get("cwd") if isinstance(fg.get("cwd"), str) else (
+                terminal.get("cwd") if isinstance(terminal.get("cwd"), str) else ""
+            )
+        else:
+            argv = terminal.get("argv") if isinstance(terminal.get("argv"), list) else ["bash"]
+            cwd = terminal.get("cwd") if isinstance(terminal.get("cwd"), str) else ""
+        row = {"address": addr, "agent": "shell", "cwd": cwd, "argv": list(argv)}
+    if labels:
+        row["labels"] = labels
+    if name:
+        row["name"] = name
+    return row
+
+
+def rewrite_resume_record(
+    snap: dict[str, Any],
+    live_gets: dict[str, dict[str, Any]],
+    nn: dict[str, Any],
+    old_record: dict[str, Any],
+) -> dict[str, Any]:
+    """Rebuild the resume record from live terminals after a revive.
+
+    Only snapshot hc rows that are live get a row, built from the live terminal.
+    An old row is kept only when its session is in the final N/N missing list.
+    """
+    if not isinstance(nn, dict) or not isinstance(nn.get("missing"), list):
+        raise ValueError("N/N result has no missing list")
+    old_rows = old_record.get("rows") if isinstance(old_record, dict) else None
+    old_rows = (
+        [r for r in old_rows if isinstance(r, dict)]
+        if isinstance(old_rows, list)
+        else []
+    )
+    agents = [
+        a
+        for a in snap.get("agents", [])
+        if isinstance(a, dict) and a.get("source") != "kepler"
+    ]
+    found = match_snapshot_rows(live_gets, agents, match_terminal) if agents else {}
+    live_rows: list[dict[str, Any]] = []
+    written: set[str] = set()
+    for i, a in enumerate(agents):
+        if i not in found or a.get("source") not in ("hc", "hc_shell"):
+            continue
+        addr = str(found[i])
+        if addr in written:
+            continue
+        term = live_gets.get(addr)
+        if not isinstance(term, dict):
+            continue
+        row = record_row_for_terminal(addr, term)
+        if row is not None:
+            live_rows.append(row)
+            written.add(addr)
+    kept: list[dict[str, Any]] = []
+    missing = [r for r in nn.get("missing", []) if isinstance(r, dict)]
+    if missing and old_rows:
+        missing_terms: dict[str, dict[str, Any]] = {}
+        for i, row in enumerate(missing):
+            missing_terms[f"missing-{i}"] = {
+                "address": row.get("address") or f"missing-{i}",
+                "cwd": row.get("cwd") or "",
+                "argv": list(row.get("argv") or []),
+                "name": row.get("name") if isinstance(row.get("name"), str) else None,
+                "labels": dict(row.get("labels") or {}),
+            }
+        old_agents = [resume_row_as_agent(r) for r in old_rows]
+        kept_map = match_snapshot_rows(missing_terms, old_agents, match_terminal)
+        for i, old_row in enumerate(old_rows):
+            if i in kept_map:
+                kept.append(old_row)
+    return {"rows": live_rows + kept}
 
 
 def label_mismatch_lines(
@@ -1541,6 +1684,39 @@ def cmd_verify_nn(args: list[str]) -> None:
     sys.exit(0 if ok else 1)
 
 
+def cmd_rekey_record(args: list[str]) -> None:
+    if len(args) != 1:
+        sys.exit("usage: upgrade_revive.py rekey-record <old-record>")
+    try:
+        with open(args[0], encoding="utf-8") as f:
+            old_record = json.load(f)
+        result = rekey_resume_record(old_record)
+    except (OSError, ValueError) as e:
+        sys.exit(f"cannot rekey record: {e}")
+    print(json.dumps(result))
+
+
+def cmd_rewrite_record(args: list[str]) -> None:
+    # rewrite-record inputs: snapshot, live gets, N/N result and old record files.
+    if len(args) != 4:
+        sys.exit("usage: upgrade_revive.py rewrite-record <snapshot> <live-gets> <nn> <old-record>")
+    try:
+        with open(args[0], encoding="utf-8") as f:
+            snap = json.load(f)
+        with open(args[1], encoding="utf-8") as f:
+            live_gets = json.load(f)
+        with open(args[2], encoding="utf-8") as f:
+            nn = json.load(f)
+        with open(args[3], encoding="utf-8") as f:
+            old_record = json.load(f)
+        if not isinstance(snap, dict) or not isinstance(live_gets, dict) or not isinstance(old_record, dict):
+            raise ValueError("bad record rewrite input")
+        result = rewrite_resume_record(snap, live_gets, nn, old_record)
+    except (OSError, ValueError) as e:
+        sys.exit(f"cannot rewrite record: {e}")
+    print(json.dumps(result))
+
+
 def cmd_layout_map(args: list[str]) -> None:
     # stdin snapshot -> {snapshot address: live address}, the N/N matching.
     live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
@@ -1746,6 +1922,8 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str]], None]] = {
     "has-attach": cmd_has_attach,
     "verify-nn": cmd_verify_nn,
     "verify-final": cmd_verify_final,
+    "rekey-record": cmd_rekey_record,
+    "rewrite-record": cmd_rewrite_record,
     "layout-map": cmd_layout_map,
     "label-check": cmd_label_check,
     "remap-layout": cmd_remap_layout,
