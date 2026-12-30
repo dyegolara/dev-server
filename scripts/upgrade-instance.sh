@@ -383,6 +383,7 @@ fi
 
 fi
 
+export UPGRADE_HOLD_WARN_FILE="$PLAN_WORK/hold-renew-warn"
 cd "$REPO"
 PINS=""
 if [ "${PIN_TOOLCHAIN:-0}" = 1 ]; then

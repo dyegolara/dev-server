@@ -198,16 +198,20 @@ upgrade_upgrade_hold_file() {
 }
 
 upgrade_upgrade_hold_write_file() {
-  local c="$1" file="$2" expiry="$3" tmp
-  [ -n "$file" ] || return 1
-  UPGRADE_HOLD_CONTAINER="$c"
+  local c="$1" file="$2" expiry="$3" tmp err=""
+  UPGRADE_HOLD_WRITE_ERROR=""
+  [ -n "$file" ] || { UPGRADE_HOLD_WRITE_ERROR="no hold file"; return 1; }
+  export UPGRADE_HOLD_CONTAINER="$c"
   if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
     if hc_upgrade_hold_write "$file" "$expiry" 2>/dev/null; then
       UPGRADE_HOLD_VIA=host
       return 0
     fi
   else
-    tmp="$(mktemp "${TMPDIR:-/tmp}/.hc-upgrade-hold.XXXXXX")" || return 1
+    tmp="$(mktemp "${TMPDIR:-/tmp}/.hc-upgrade-hold.XXXXXX")" || {
+      UPGRADE_HOLD_WRITE_ERROR="cannot create a temporary hold file"
+      return 1
+    }
     if printf '%s\n' "$expiry" >"$tmp"; then
       chmod 644 "$tmp" 2>/dev/null || true
       if ! _upgrade_sudo mkdir -p "$(dirname "$file")" 2>/dev/null; then
@@ -224,12 +228,14 @@ upgrade_upgrade_hold_write_file() {
   fi
   # A named volume's host path can be unreachable without root: write through
   # the running container instead.
-  if _upgrade_docker exec -u 0 "$c" bash -c \
+  if err="$(_upgrade_docker exec -u 0 "$c" bash -c \
     'umask 022; mkdir -p /config/.dev-server && printf "%s\n" "$1" > /config/.dev-server/hc-upgrade-hold' \
-    _ "$expiry" >/dev/null 2>&1; then
+    _ "$expiry" 2>&1 >/dev/null)"; then
     UPGRADE_HOLD_VIA=exec
     return 0
   fi
+  err="$(printf '%s' "$err" | tr '\n' ' ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  UPGRADE_HOLD_WRITE_ERROR="cannot write hold $file${err:+: $err}"
   return 1
 }
 
@@ -242,11 +248,32 @@ upgrade_upgrade_hold_write() {
   export UPGRADE_HOLD_FILE
 }
 
+# Renewed by progress only. A failed renewal is logged once per failure streak
+# (until a renewal works again) and does not change the run's result.
 upgrade_upgrade_hold_renew() {
-  local c="${UPGRADE_HOLD_CONTAINER:-}" file="${UPGRADE_HOLD_FILE:-}" expiry
+  local c="${UPGRADE_HOLD_CONTAINER:-}" file="${UPGRADE_HOLD_FILE:-}" expiry reason
   [ -n "$file" ] || return 0
   expiry=$(( $(date +%s) + ${HC_UPGRADE_HOLD_TTL:-1800} ))
-  upgrade_upgrade_hold_write_file "$c" "$file" "$expiry" || true
+  if upgrade_upgrade_hold_write_file "$c" "$file" "$expiry"; then
+    UPGRADE_HOLD_RENEW_WARNED=""
+    if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+      rm -f "$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
+    fi
+    return 0
+  fi
+  if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+    [ ! -e "$UPGRADE_HOLD_WARN_FILE" ] || return 0
+  else
+    [ -z "${UPGRADE_HOLD_RENEW_WARNED:-}" ] || return 0
+  fi
+  UPGRADE_HOLD_RENEW_WARNED=1
+  export UPGRADE_HOLD_RENEW_WARNED
+  reason="${UPGRADE_HOLD_WRITE_ERROR:-unknown error}"
+  upgrade_log "${c:-upgrade}" "upgrade hold renewal failed: $reason"
+  if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+    : >"$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
+  fi
+  return 0
 }
 
 upgrade_upgrade_hold_release_file() {
@@ -1102,7 +1129,6 @@ upgrade_wait_hc_refresh() {
     fi
     sleep 2
     waited=$((waited + 2))
-    upgrade_upgrade_hold_renew
   done
 }
 
