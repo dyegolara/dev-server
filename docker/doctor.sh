@@ -349,6 +349,36 @@ doctor_hc_core_running() {
   doctor_hc_core_socket_running "$HC_RESUME_HOME"
 }
 
+doctor_hc_status_json() {
+  if [ -n "${DOCTOR_HC_STATUS_JSON_FILE:-}" ] && [ -r "$DOCTOR_HC_STATUS_JSON_FILE" ]; then
+    cat "$DOCTOR_HC_STATUS_JSON_FILE"
+  elif [ -n "${DOCTOR_HC_STATUS_JSON:-}" ]; then
+    printf '%s\n' "$DOCTOR_HC_STATUS_JSON"
+  else
+    local hc_bin
+    hc_bin="$(command -v hc 2>/dev/null || true)"
+    if [ -n "$hc_bin" ]; then
+      doctor_hc_resume_lib
+      if doctor_hc_core_running; then
+        "$hc_bin" server status --json 2>/dev/null || true
+      fi
+    fi
+  fi
+}
+
+doctor_hc_core_pid() {
+  local pid="" status_json=""
+  if [ -n "${DOCTOR_HC_CORE_PID:-}" ]; then
+    printf '%s' "$DOCTOR_HC_CORE_PID"
+    return 0
+  fi
+  status_json="$(doctor_hc_status_json)"
+  if [ -n "$status_json" ]; then
+    pid="$(jq -r '.pid // empty' <<<"$status_json" 2>/dev/null || true)"
+  fi
+  printf '%s' "$pid"
+}
+
 section_hc() {
   # The image ships an unpinned fallback under /usr/local/bin; a volume copy in
   # ~/.local/bin wins on PATH. No hc on PATH is an image gap. A newer volume
@@ -537,27 +567,7 @@ session_env_doctor_checks() {
   else
     echo "  OK    no legacy ~/.dev-env in the home"
   fi
-  hc_status_json=""
-  if [ -n "${DOCTOR_HC_STATUS_JSON_FILE:-}" ] && [ -r "$DOCTOR_HC_STATUS_JSON_FILE" ]; then
-    hc_status_json="$(cat "$DOCTOR_HC_STATUS_JSON_FILE")"
-  elif [ -n "${DOCTOR_HC_STATUS_JSON:-}" ]; then
-    hc_status_json="$DOCTOR_HC_STATUS_JSON"
-  else
-    hc_bin="$(command -v hc 2>/dev/null || true)"
-    if [ -n "$hc_bin" ]; then
-      doctor_hc_resume_lib
-      if doctor_hc_core_running; then
-        hc_status_json="$("$hc_bin" server status --json 2>/dev/null || true)"
-      fi
-    fi
-  fi
-  hc_core_pid=""
-  if [ -n "$hc_status_json" ]; then
-    hc_core_pid="$(jq -r '.pid // empty' <<<"$hc_status_json" 2>/dev/null || true)"
-  fi
-  if [ -n "${DOCTOR_HC_CORE_PID:-}" ]; then
-    hc_core_pid="$DOCTOR_HC_CORE_PID"
-  fi
+  hc_core_pid="$(doctor_hc_core_pid)"
   if [ -n "$hc_core_pid" ] && session_env_sudo_readable "$SESSION_ENV_FILE"; then
     hc_env=""
     hc_env_readable=0
@@ -696,6 +706,62 @@ section_ponytail() {
     fi
     [ "$login_val" = "$expected_ponytail_path" ]
   }
+  local session_env_file="${SESSION_ENV_FILE:-/run/dev-server/env}"
+  local -a session_env_lines=()
+  local session_env_ponytail_value="" _ponytail_line
+  if session_env_sudo_is_regfile "$session_env_file"; then
+    while IFS= read -r _ponytail_line || [ -n "$_ponytail_line" ]; do
+      [ -n "$_ponytail_line" ] || continue
+      case "$_ponytail_line" in
+        *=*) session_env_lines+=("$_ponytail_line") ;;
+      esac
+      case "$_ponytail_line" in
+        PONYTAIL_SKILL_PATH=*) session_env_ponytail_value="${_ponytail_line#PONYTAIL_SKILL_PATH=}" ;;
+      esac
+    done < <(session_env_sudo_cat "$session_env_file" 2>/dev/null || true)
+  fi
+  ponytail_session_env_ok() {
+    [ -n "$expected_ponytail_path" ] && [ "$session_env_ponytail_value" = "$expected_ponytail_path" ]
+  }
+  ponytail_session_env_nonlogin_ok() {
+    local nonlogin_val
+    # A non-login shell from the published session env only, not Doctor's exports.
+    nonlogin_val="$(env -i "${session_env_lines[@]}" bash -c 'printf %s "${PONYTAIL_SKILL_PATH:-}"' 2>/dev/null)" || true
+    [ -n "$expected_ponytail_path" ] && [ "$nonlogin_val" = "$expected_ponytail_path" ]
+  }
+  ponytail_hc_core_check() {
+    local hc_core_pid="$1" hc_env="" hc_env_readable=0 core_val=""
+    local hc_proc_root="${SESSION_ENV_HC_PROC_ROOT:-/proc}" snapshot_lib
+    if [ -z "$hc_core_pid" ]; then
+      echo "  SKIP  ponytail path in hc core environment (no running core)"
+      return 0
+    fi
+    snapshot_lib="${DOCTOR_HC_CORE_SNAPSHOT_LIB:-$(payload_lib_path hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh)}"
+    if [ -r "$snapshot_lib" ]; then
+      doctor_source_lib "$snapshot_lib" >/dev/null 2>&1 || true
+    fi
+    if ! declare -F session_env_hc_core_read_environ >/dev/null 2>&1; then
+      echo "  SKIP  ponytail path in hc core environment (core snapshot helper unavailable)"
+      return 0
+    fi
+    if hc_env="$(session_env_hc_core_read_environ "$hc_core_pid" 2>/dev/null)"; then
+      hc_env_readable=1
+    fi
+    if [ "$hc_env_readable" -eq 0 ]; then
+      if [ -e "$hc_proc_root/$hc_core_pid/environ" ]; then
+        echo "  SKIP  ponytail path in hc core environment (core environ not readable by this user)"
+      else
+        echo "  SKIP  ponytail path in hc core environment (no running core)"
+      fi
+      return 0
+    fi
+    core_val="$(printf '%s\n' "$hc_env" | sed -n 's/^PONYTAIL_SKILL_PATH=//p' | head -n 1)" || true
+    if [ -n "$expected_ponytail_path" ] && [ "$core_val" = "$expected_ponytail_path" ]; then
+      echo "  OK    ponytail path in hc core environment"
+    else
+      echo "  WARN  ponytail path missing from hc core environment"
+    fi
+  }
   ponytail_not_linked() {
     local d
     for d in "$HOME_DIR/.claude/skills" "$HOME_DIR/.agents/skills"; do
@@ -711,6 +777,9 @@ section_ponytail() {
   }
   check "ponytail skill readable (record: ${expected_ponytail_path:-absent})" ponytail_file_ok
   check "ponytail path exported (login shell)" ponytail_env_ok
+  check "ponytail path in session env file" ponytail_session_env_ok
+  check "ponytail path exported (non-login shell from session env)" ponytail_session_env_nonlogin_ok
+  ponytail_hc_core_check "$(doctor_hc_core_pid)"
   check "ponytail not linked as agent skill" ponytail_not_linked
   check "ponytail not registered as skill command" ponytail_not_a_command
 }
