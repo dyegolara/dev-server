@@ -106,8 +106,9 @@ The operator `upgrade-instance.sh` and `revive-sessions.sh` lived outside this r
     waits `DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC` (default 45 s) before the first
     live list so the boot-time watcher is not raced; the wait and hc revive are
     skipped when the snapshot has no hc rows to revive. `upgrade-instance.sh`
-    sets `REVIVE_SESSIONS_SKIP_HC=1` because the upgrade already waited and
-    revived hc rows itself, so the revive script skips the hc path.
+    sets `REVIVE_SESSIONS_SKIP_HC=1` because the upgrade already waited for
+    boot and the hc refresh and revived hc rows itself, so the revive script
+    skips the hc path.
 
 11. **Approved plan on a real upgrade.** `upgrade-instance.sh` accepts an optional `--approved-plan <file>` (or `--approved-plan=<file>`): the JSON of a `plan:` line, without the prefix. The flag is refused with exit 2 together with `--dry-run` or `SNAPSHOT_ONLY=1`; it is read once before the wait into a private copy, and a missing, unreadable, empty, malformed, other-format or other-container plan is refused with exit 2 before the wait, snapshot or build, with no fallback to "no plan given". Without the flag, the upgrade works as before, `DEVSERVER_ACK_UNREVIVABLE` included.
 
@@ -126,14 +127,14 @@ The operator `upgrade-instance.sh` and `revive-sessions.sh` lived outside this r
 | Code | Meaning |
 | --- | --- |
 | 2 | Unknown flag or argument error; missing or empty `--approved-plan` value; `--approved-plan` with `--dry-run` or `SNAPSHOT_ONLY=1`; refused approved plan (missing, unreadable, empty, malformed, wrong format version or other container), before the wait, snapshot or build |
-| 10 | Real upgrade wait abort: hc agents, chain stages or Kepler sessions still busy after the bounded wait, or the pre-recreate or approved-plan second busy check found them busy (`busy, nothing changed`); a dry run or `SNAPSHOT_ONLY=1` never waits and never exits 10 |
+| 10 | Real upgrade wait abort: hc agents, chain stages or Kepler sessions still busy after the bounded wait, the pre-recreate or approved-plan second busy check found them busy, or an unexpired upgrade hold belongs to another run (`another upgrade holds it`, `busy, nothing changed`); a dry run or `SNAPSHOT_ONLY=1` never waits and never exits 10 |
 | 11 | Snapshot step failed (unreadable sessions body, snapshot build crash, empty or invalid `agents.json`, unrevivable report error), a second snapshot or plan failed, or copying `/tmp` files after the approved plan's build failed (including a handoff gone by then); in a dry run, the container cannot be inspected or the plan cannot be built (no `plan:` line); stops before the container is touched |
 | 12 | Plan ready, instance busy now: hc agents, chain stages or Kepler sessions busy, or unreadable state (hc core down, failed `hc ls`/`hc get`, failed `docker top`, a running kepler-server that does not answer with a list); the plan line is printed and lists `busy` and `unknown` |
 | 13 | Approved-plan mismatch: a fresh plan has a `cannot_come_back` item not in the approved plan, an item without a stable id, an `unknown` part, or a new `/tmp/handoff-*` path; each stop and its reason are printed, the fresh `plan:` line is last, and the container is untouched (no runtime limits) |
 | 20 | `deploy.sh` failed with any exit other than 10, 51, 52, 53 or 54, or the final previous-image promotion/hold drop failed after a successful upgrade; runtime limits are still re-applied when the container exists |
 | 30 | Unrevivable items and no ack; cannot happen with `--approved-plan`, where the approved plan is the ack for its listed items and an unapproved item is a 13 mismatch |
 | 40 | Revive or kepler-server N/N mismatch, including a kepler-server revive that prints no `revived N/M` verdict or a shortfall; with an approved plan only items under `cannot_come_back` in both the approved and final plans are excluded and listed on `approved losses: ...`, a final `comes_back` item that is missing still exits 40, and unreadable plan files exit 40 with no approved losses |
-| 41 | Herdr layout check failed on the upgraded instance |
+| 41 | Herdr layout or snapshot label check failed on the upgraded instance, or the hc refresh was still not `applied` at the final check (the state and reason are named) |
 
 `deploy.sh` snapshot gate uses 50 (refuse recreate, including when the hc listing, `hc get`, or `docker top` fails or does not parse), 51 (post-recreate N/N mismatch), 52 (approved-plan comparison mismatch), 53 (second snapshot or plan failed) and 54 (failed `/tmp` copy). `upgrade-instance.sh` maps 52 to 13 and 53 or 54 to 11, without runtime limits or a recreate.
 
@@ -169,3 +170,142 @@ flags and sourced-library named-builder arguments; host-side script
 environment seams stay the documented contract, including host upgrade
 scripts' seam forwarding (`HC_RESUME_CORE_RUNNING`,
 `HC_RESUME_REFRESH_LOCK_LIB`) and the `UPGRADE_*` host-side seams.
+
+## Addendum (2026-12-30): one relaunch, the upgrade hold and the record
+
+After the recreate two programs relaunched the same terminals: the boot-time
+hc resume watcher (ADR-0019) and the upgrade revive. The fixed post-recreate
+wait was not coordination. This addendum replaces the matching and label
+rules in decision 4 where they differ and adds the hold, adoption, label
+check, record and refresh rules; the exit-code table gains the meanings noted
+above for 10 and 41.
+
+1. **The upgrade hold.** The upgrade writes a hold file into the persistent
+   volume at `/config/.dev-server/hc-upgrade-hold`, one line
+   `<expiry-epoch> <owner>`, default TTL 1800 s (30 minutes). While a valid,
+   unexpired hold exists (any owner), the hc resume watcher stands aside
+   (ADR-0019). Only the upgrade path takes a hold: `deploy.sh` on its own, a
+   plain container restart and a core restart leave the watcher relaunching.
+   The hold is separate from the refresh lock (ADR-0016, ADR-0022): it does
+   not block the settings API refresh, and the refresh lock is not a hold.
+   With a valid hold the deploy guard's post-recreate wait and N/N are
+   skipped; the upgrade's own N/N stays the verdict.
+
+   The owner is a random id per upgrade run. Before the old container is
+   removed, the run may write a fresh hold over an expired, empty, unreadable
+   or missing one, so a build longer than the TTL is covered; `deploy.sh`
+   writes or renews it again after the build and last busy check, immediately
+   before `docker rm`, and fails before removal if it cannot. An unexpired
+   hold of another run is never overwritten: the upgrade stops with exit 10
+   (`another upgrade holds it`, `busy, nothing changed`), nothing changes,
+   and the hold stays as it was. The owner reaches deploy through
+   `DEVSERVER_UPGRADE_HOLD_OWNER` and the remote deploy's positional
+   argument.
+
+   After the recreate a run renews only an unexpired hold of its own.
+   Renewal is by progress: before each hc launch and each Kepler reconnect,
+   and between revive phases. It is never a heartbeat: a timer that only
+   proves the process is alive would let a hung script keep the watcher off
+   forever. Each renewal sets expiry to now plus the TTL, so a hung or killed
+   script or host loses the hold and the watcher takes over after at most 30
+   minutes. A failed renewal write while the hold is still valid and its own
+   is logged once per failure streak (`upgrade hold renewal failed:
+   <reason>`), clears on the next good renewal, and changes neither the run
+   nor its exit code. A failed hold read is attempted three times (0.2 s
+   apart) before the hold counts as lost.
+
+   A lost hold is final: missing, expired, empty, unreadable, another owner's
+   hold, or reads still failing after the retries. The run never takes it
+   back. It launches and writes nothing more to hc or Kepler (no `hc run`,
+   `hc label`, record rewrite/rekey, layout write, Kepler start or
+   reconnect), attempts to release its own hold if a later read shows it is
+   still its own, waits with a bound (`UPGRADE_HOLD_LOST_WAIT_SEC`, default
+   600 s) for the watcher to bring the sessions back (early exit after two
+   consecutive clean checks), and then reports the real result of its final
+   check: 40, 41 or 0. It logs `upgrade hold lost: <reason>` once. On every
+   exit path, failures and signals included, the run removes only a hold
+   whose owner is its own. A recreate refused or failed before the old
+   container is removed also leaves no hold of its own behind.
+
+2. **Adoption and the same-session identity rule.** The upgrade uses a
+   current live list before each launch: one `hc ls --json` plus `hc get`
+   only for addresses new since the last read or for the wanted name, so a
+   200-row instance costs a constant number of docker calls per launch, not
+   one exec per row. A live terminal that is already the same session is
+   adopted before launching: counted once, its missing labels restored, no
+   revive error and no second terminal. After `hc run` fails with
+   `name_taken`, the holder is read: if it is the same session it is adopted
+   the same way; otherwise the row stays missing with a reason naming the
+   holder and what it runs. The manual `revive-sessions.sh` uses the same
+   revive and rule.
+
+   Same session means same folder and same program: the resume id when the
+   row has one, else the snapshot argv or the argv the revive launches
+   (exact snapshot argv before the launched form, as in decision 4). A row
+   with its own name also requires the live terminal name, and then
+   `herdr.tab` and `herdr.space` are not part of the identity, because hc
+   names are unique among live terminals. An unnamed row without a resume id
+   keeps the Herdr label match (`herdr.space`, `herdr.tab`, only the keys the
+   row carries). A name alone never proves a session: a live terminal with
+   the row's name but a bare shell or another program is a real loss (exit
+   40). Matching stays one to one. The revive, final N/N, approved-plan
+   count, layout address map, the watcher and the manual revive share this
+   rule; decision 4's "same Herdr labels in both N/N checks" for resume-id
+   rows no longer applies.
+
+3. **Labels are restored and checked.** Every snapshot label of a restored
+   row (`herdr.space`, `herdr.tab`, `where`, `title` and any other) must be
+   on its live terminal at the end, adopted rows included, and the layout
+   document must point at that terminal. A missing or differing label prints
+   `revive error: terminal <addr> ... label <key>=<value> ...` and ends the
+   run with exit 41 (layout failure), not 40; a missing session still ends
+   40 first. `herdr.seen` is the app's read state: it is restored at launch
+   when present in the snapshot but never fails the end check. The label
+   check fails closed: a crash or bad input prints one
+   `revive error: label check failed: <cause>` line and exits 41. The manual
+   revive applies the same check.
+
+4. **The resume record follows the revive.** The record is
+   `/config/.dev-server/hc-resume-record.json` (ADR-0019). After the recreate
+   and before the first launch, under the valid hold, every record row gets a
+   unique address prefixed `preupgrade-` (only `address` changes; a missing
+   record stays absent; atomic same-directory replace keeps owner and mode).
+   A new core hands out old address numbers again; without the rekey the
+   watcher could drop the row or type a resume command into a terminal that
+   is not its own, and a run killed halfway would lose sessions. A rekey
+   failure logs `resume record not rekeyed: <reason>` and the run continues.
+
+   The record is rewritten only after the revive and the final N/N check,
+   from a strict live-list read without errors, using the shared identity
+   rule: one row is
+   built from each live snapshot hc terminal in the watcher's row shape, so
+   rows for terminals not in the snapshot or closed before the upgrade
+   disappear and cannot come back on a later watcher tick. A row whose
+   session the final N/N reports missing keeps its old row at its rekeyed
+   address. On any earlier end (failed deploy, killed run, unreadable live
+   list) the record stays as it was (rekeyed after a recreate), because it is
+   what the watcher uses to bring sessions back. A rewrite failure logs
+   `resume record not rewritten: <reason>` and does not change the exit code.
+   A run that lost its hold leaves the record to the watcher. The manual
+   revive does not rewrite the record.
+
+5. **The revive waits for the per-container hc refresh.** Before its first
+   launch the upgrade waits, with a bound (`UPGRADE_REFRESH_WAIT_SEC`,
+   default 90 s), until the settings API reports the hc refresh `applied`
+   and ok after the recreated container's refresh has been verified against
+   the session env file (ADR-0022 decision 9, ADR-0016). When the bound
+   passes it logs `hc refresh not applied after <n>s: state=<state>
+   reason=<reason>` and goes on: a session without the variables is better
+   than no session. The run still does not end 0 with an unapplied refresh:
+   if the final status is not `applied`, it exits 41 naming the problem. A
+   core that the refresh wait brings up still gets its revive; the skip line
+   is logged only if the core is still down after both waits.
+
+6. **Machine commands after a recreate.** A recreate gives the instance a new
+   hc core id, so a host with the old entry in `hc machine` refuses it. On
+   every exit after a recreate (success, failure or signal), the run prints
+   `hc machine rm <machine-name>` and
+   `hc machine add <user>@<host>:<port> --name <machine-name>`, with the
+   linux user and `DEVSERVER_PORT` filled when known and placeholders only
+   for what it cannot know; it never runs them. A run that did not recreate
+   the container prints neither command.
