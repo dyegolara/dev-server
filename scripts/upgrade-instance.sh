@@ -39,6 +39,8 @@ fi
 unset DEVSERVER_APPROVED_PLAN
 
 ENV="${args[0]}"; C="${args[1]}"; U="${args[2]}"
+# Traps can run while the deploy command's log redirection is active.
+exec 3>&1
 REPO="${REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC1091
@@ -52,6 +54,21 @@ STAMP="${UPGRADE_STAMP:-$(date +%Y%m%d-%H%M)}"
 BK="$(upgrade_backup_base "$C" "$STAMP")"
 
 log() { upgrade_log "$C" "$@"; }
+
+ssh_port_from_env_file() {
+  local f="$1" line value
+  [ -r "$f" ] || return 0
+  line="$(grep -E '^[[:space:]]*(export[[:space:]]+)?DEVSERVER_PORT=' "$f" 2>/dev/null | tail -n 1 || true)"
+  [ -n "$line" ] || return 0
+  value="${line#*=}"
+  value="${value%%#*}"
+  value="$(printf '%s' "$value" | tr -d "[:space:]\"'")"
+  case "$value" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  printf '%s' "$value"
+}
+SSH_PORT="$(ssh_port_from_env_file "$ENV")"
 
 replay_deploy_log() {
   local line
@@ -88,6 +105,9 @@ APPROVED_PLAN_WORK=""
 APPROVED_PLAN_COPY=""
 UPGRADE_HOLD_FILE=""
 UPGRADE_HOLD_DEFERRED=""
+DEPLOY_STARTED=0
+CONTAINER_ID_BEFORE=""
+HC_MACHINE_COMMANDS_PRINTED=0
 release_upgrade_hold() {
   if [ -n "${UPGRADE_HOLD_FILE:-}" ]; then
     upgrade_upgrade_hold_release_file "$UPGRADE_HOLD_FILE"
@@ -104,11 +124,28 @@ cleanup_work() {
   [ -n "${PLAN_WORK:-}" ] && rm -rf "$PLAN_WORK"
   [ -n "${APPROVED_PLAN_WORK:-}" ] && rm -rf "$APPROVED_PLAN_WORK"
 }
+print_hc_machine_commands() {
+  [ "$DEPLOY_STARTED" = 1 ] || return 0
+  [ "$HC_MACHINE_COMMANDS_PRINTED" = 0 ] || return 0
+  HC_MACHINE_COMMANDS_PRINTED=1
+  [ -n "$CONTAINER_ID_BEFORE" ] || return 0
+  local after port
+  after="$(_upgrade_docker inspect -f '{{.Id}}' "$C" 2>/dev/null || true)"
+  [ -n "$after" ] && [ "$after" != "$CONTAINER_ID_BEFORE" ] || return 0
+  port="${SSH_PORT:-<port>}"
+  log "hc core recreated; run these on the host with this entry in hc machine (not run by this script):" >&3
+  printf 'hc machine rm <machine-name>\n' >&3
+  printf 'hc machine add %s@<host>:%s --name <machine-name>\n' "$U" "$port" >&3
+}
+on_exit() {
+  cleanup_work
+  print_hc_machine_commands
+}
 on_signal() {
   cleanup_work
   exit "$1"
 }
-trap cleanup_work EXIT
+trap on_exit EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap 'on_signal 129' HUP
@@ -368,6 +405,9 @@ if ! upgrade_upgrade_hold_write "$C"; then
   UPGRADE_HOLD_DEFERRED=1
   log "upgrade hold: cannot write the hold yet; deploy writes it before removal"
 fi
+# A recreate replaces the container, so its id changes; unchanged prints nothing.
+CONTAINER_ID_BEFORE="$(_upgrade_docker inspect -f '{{.Id}}' "$C" 2>/dev/null || true)"
+DEPLOY_STARTED=1
 # shellcheck disable=SC2086
 _upgrade_sudo env DEVSERVER_KILL_SESSIONS="$C" DEVSERVER_DEPLOY_SNAPSHOT="$BK" \
   DEVSERVER_ACK_UNREVIVABLE="${DEVSERVER_ACK_UNREVIVABLE:-}" \
