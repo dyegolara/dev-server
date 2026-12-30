@@ -53,7 +53,7 @@ function readExistingSlot(db, stage, position) {
   return row ? rowToSlot(row) : null;
 }
 
-function validateSlotEncoding(slot, { stage, position, path, maxLine }) {
+function assertSlotEncoding(slot, { stage, position, path, maxLine }) {
   const failures = validateSlotEnvEncoding(slot, {
     stage,
     position,
@@ -220,7 +220,7 @@ function planChanges(db, body, maxLine) {
     }
 
     const slot = { agent, provider, model, effort, modes };
-    validateSlotEncoding(slot, { stage, position, path, maxLine });
+    assertSlotEncoding(slot, { stage, position, path, maxLine });
     planned.push({ stage, position, path, old, slot });
   }
   return planned;

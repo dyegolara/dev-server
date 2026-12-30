@@ -3,7 +3,7 @@
 // Empty values publish nothing; provider key values stay out of logs and API
 // responses.
 import {
-  MODE_DELIVERY_MODEL_ID,
+  FAST_MODE,
   SLOT_POSITIONS,
   STAGES,
   canonicalEffortForAgent,
@@ -101,11 +101,11 @@ export function slotFromPublishedEnv(values, { stage, position } = {}) {
 
   if (
     model !== null
-    && model.endsWith('-fast')
-    && modeDeliveryKind(agent, provider, 'fast') === MODE_DELIVERY_MODEL_ID
+    && model.endsWith(FAST_MODE.suffix)
+    && modeDeliveryKind(agent, provider, FAST_MODE.mode) === FAST_MODE.delivery
   ) {
-    model = model.slice(0, -'-fast'.length);
-    if (!modes.includes('fast')) modes = ['fast', ...modes];
+    model = model.slice(0, -FAST_MODE.suffix.length);
+    if (!modes.includes(FAST_MODE.mode)) modes = [FAST_MODE.mode, ...modes];
   }
 
   return { agent, provider, model, effort, modes };

@@ -1,12 +1,13 @@
 // Tri-state catalog validation for efforts and modes from a loaded catalog
 // snapshot. Unknown support saves with a warning; known unsupported refuses.
 import {
-  MODE_DELIVERY_MODEL_ID,
+  FAST_MODE,
   MODE_DELIVERY_MODES_VARIABLE,
   MODE_RULES,
   PROVIDERS,
   canonicalEffortKey,
   explicitModeRule,
+  fastSiblingState,
   getAgentDefinition,
   modeDeliveryKind,
 } from './catalog.mjs';
@@ -144,23 +145,17 @@ function modeSupportGiven({ agent, provider, model, mode, entryModels, effortSup
     }
     return { state: 'unknown', delivery, source: 'rule' };
   }
-  if (mode === 'fast' && modeDeliveryKind(agent, provider, mode) === MODE_DELIVERY_MODEL_ID) {
-    const delivery = MODE_DELIVERY_MODEL_ID;
+  if (
+    mode === FAST_MODE.mode
+    && modeDeliveryKind(agent, provider, mode) === FAST_MODE.delivery
+  ) {
+    const delivery = FAST_MODE.delivery;
     if (typeof model !== 'string' || model === '') {
       return { state: 'unknown', delivery, source: 'model' };
     }
-    if (!Array.isArray(entryModels) || entryModels.length === 0) {
-      return { state: 'unknown', delivery, source: 'model' };
-    }
-    if (!entryModels.some((candidate) => candidate && candidate.id === model)) {
-      return { state: 'unknown', delivery, source: 'model' };
-    }
-    if (entryModels.some((candidate) => candidate && candidate.id === `${model}-fast`)) {
-      return { state: 'supported', delivery, source: 'model' };
-    }
-    return { state: 'unsupported', delivery, source: 'model' };
+    return { state: fastSiblingState(entryModels, model), delivery, source: 'model' };
   }
-  if (mode === 'fast') {
+  if (mode === FAST_MODE.mode) {
     return { state: 'unsupported', delivery: MODE_DELIVERY_MODES_VARIABLE, source: 'agent' };
   }
   return { state: 'unsupported', delivery: MODE_DELIVERY_MODES_VARIABLE, source: 'rule' };
@@ -170,7 +165,7 @@ export function supportedModesForModel(agent, provider, modelId, rawModels, effo
   const def = getAgentDefinition(agent);
   if (!def || !PROVIDERS.includes(provider) || !def.providers.includes(provider)) return [];
   const names = new Set(Object.keys(MODE_RULES[agent]?.[provider] ?? {}));
-  names.add('fast');
+  names.add(FAST_MODE.mode);
   const modes = [];
   for (const mode of names) {
     const result = modeSupportGiven({
