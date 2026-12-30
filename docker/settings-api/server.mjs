@@ -140,7 +140,7 @@ export function createRequestHandler({
   });
   const databaseUnavailable = () => {
     const problem = opened.problem || 'settings database unavailable';
-    return { error: problem, problem, field: 'database' };
+    return { error: problem, problem };
   };
   const unavailableResult = () => ({ status: 503, body: databaseUnavailable() });
   const updateSettings = async (body) => {
@@ -174,10 +174,18 @@ export function createRequestHandler({
     }
   };
   const toolResponse = (result) => toolOutcome(result.body, result.status >= 400);
+  // REST bodies keep their pre-MCP shape; only MCP error results name the
+  // refused field so the model can correct it.
+  const mcpUpdateSettings = async (body) => {
+    const result = await updateSettings(body);
+    const field = { 409: 'revision', 500: 'publish', 503: 'database' }[result.status];
+    if (!field || !result.body || typeof result.body !== 'object') return result;
+    return { ...result, body: { ...result.body, field } };
+  };
   const mcp = createMcpEndpoint({
     version: currentVersion,
     getStatus,
-    updateSettings,
+    updateSettings: mcpUpdateSettings,
     listChains: async (args) => toolResponse(await readChainsResult({ all: args?.all === true })),
     getSettings: async () => toolResponse(readSettingsResult()),
     getOptions: async (args) => toolResponse(await readOptionsResult({ refresh: args?.refresh === true })),

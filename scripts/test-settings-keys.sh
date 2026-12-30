@@ -838,8 +838,8 @@ if start_api "$ROOT3" "$LOG3" "DEVSERVER_API_TOKEN=$TOKEN"; then
   do_request PUT /v1/keys/openai "$TOKEN" "$FIX/key-refuse.json"
   cp "$HTTP_BODY" "$FIX/corrupt-put.json"
   [ "$HTTP_CODE" = 503 ] \
-    && jq -e --arg p "$CORRUPT_DB" '(.problem // .error // "") | contains($p)' "$FIX/corrupt-put.json" >/dev/null 2>&1 \
-    && ok "corrupt DB PUT key answers 503 with the database problem" \
+    && jq -e --arg p "$CORRUPT_DB" '((.problem // .error // "") | contains($p)) and (has("field") | not)' "$FIX/corrupt-put.json" >/dev/null 2>&1 \
+    && ok "corrupt DB PUT key answers 503 with the database problem without field" \
     || bad "corrupt DB PUT key: code=$HTTP_CODE body=$(redact "$(cat "$FIX/corrupt-put.json" 2>/dev/null)")"
   do_request DELETE /v1/keys/openai "$TOKEN"
   [ "$HTTP_CODE" = 503 ] \

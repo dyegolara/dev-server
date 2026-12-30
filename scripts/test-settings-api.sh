@@ -508,8 +508,8 @@ if start_api "$ROOT3" "$LOG5" "DEVSERVER_API_TOKEN=$DEPLOY_TOKEN"; then
   do_request GET /v1/settings "$DEPLOY_TOKEN"
   cp "$HTTP_BODY" "$FIX/settings-corrupt.json"
   [ "$HTTP_CODE" = 503 ] \
-    && jq -e --arg p "$CORRUPT_DB" '(.problem // .error // "") | contains($p)' "$FIX/settings-corrupt.json" >/dev/null 2>&1 \
-    && ok "corrupt DB API answers settings with 503 and the same problem" \
+    && jq -e --arg p "$CORRUPT_DB" '((.problem // .error // "") | contains($p)) and (has("field") | not)' "$FIX/settings-corrupt.json" >/dev/null 2>&1 \
+    && ok "corrupt DB API answers settings with 503 and the same problem without field" \
     || bad "corrupt settings response code=$HTTP_CODE body=$(redact "$(cat "$FIX/settings-corrupt.json" 2>/dev/null)")"
   do_request GET /v1/status -
   [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \

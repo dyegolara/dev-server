@@ -433,8 +433,8 @@ JSON
 {"revision":$STALE,"stages":{"GRILL":{"primary":{"agent":"opencode"}}}}
 JSON
     expect_code 409 "stale revision returns 409"
-    if jq -e --argjson rev "$REV" '.revision == $rev and (.error | type == "string")' "$HTTP_BODY" >/dev/null 2>&1; then
-      ok "409 body carries current revision and error"
+    if jq -e --argjson rev "$REV" '.revision == $rev and (.error | type == "string") and (has("field") | not)' "$HTTP_BODY" >/dev/null 2>&1; then
+      ok "409 body carries current revision and error without field"
     else
       bad "409 body: $(redact "$(head -c 400 "$HTTP_BODY" 2>/dev/null)")"
     fi
@@ -1351,6 +1351,7 @@ await check('a stale explicit revision answers 409 with the current revision', a
     const secondResult = await second;
     assert.equal(secondResult.status, 409, 'stale revision status');
     assert.equal(secondResult.body.revision, 1, '409 reports current revision');
+    assert.equal(Object.hasOwn(secondResult.body, 'field'), false, '409 body has no field key');
     const settings = settingsMod.getSettings(db);
     assert.deepEqual(settings.stages.GRILL.primary, {
       agent: 'opencode',
