@@ -1,0 +1,287 @@
+// MCP endpoint: stateless 2026-07-28 Streamable HTTP (single JSON responses,
+// no sessions, no SSE) with legacy initialize handshakes for 2025-11-25 and
+// 2025-06-18. Node built-ins only.
+
+export const MODERN_PROTOCOL_VERSION = '2026-07-28';
+export const LEGACY_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18'];
+export const MCP_PROTOCOL_VERSIONS = [
+  MODERN_PROTOCOL_VERSION,
+  ...LEGACY_PROTOCOL_VERSIONS,
+];
+
+const SERVER_NAME = 'dev-server-settings-api';
+
+function header(headers, name) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const value = headers[name] ?? headers[name.toLowerCase()];
+  if (Array.isArray(value)) return value.join(', ');
+  return typeof value === 'string' ? value : undefined;
+}
+
+function decodeHeaderValue(value) {
+  if (value === undefined) return undefined;
+  if (value.startsWith('=?base64?') && value.endsWith('?=')) {
+    try {
+      return Buffer.from(value.slice(9, -2), 'base64').toString('utf8');
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidRequestId(id) {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+}
+
+function rpcError(id, code, message, { status = 200, data } = {}) {
+  const error = { code, message };
+  if (data !== undefined) error.data = data;
+  return {
+    status,
+    body: {
+      jsonrpc: '2.0',
+      id: isValidRequestId(id) ? id : null,
+      error,
+    },
+  };
+}
+
+function unsupportedVersion(id, requested) {
+  return rpcError(id, -32022, 'Unsupported protocol version', {
+    status: 400,
+    data: { supported: [...MCP_PROTOCOL_VERSIONS], requested },
+  });
+}
+
+function headerMismatch(id) {
+  return rpcError(id, -32020, 'Header mismatch', { status: 400 });
+}
+
+function invalidParams(id, message) {
+  return rpcError(id, -32602, message);
+}
+
+export function createMcpEndpoint({
+  version = '',
+  getStatus,
+  tools: extraTools = [],
+} = {}) {
+  const serverInfo = { name: SERVER_NAME, version: String(version) };
+  const tools = [
+    {
+      name: 'get_status',
+      description: 'Read the Settings API status of this dev-server.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: true },
+      access: 'read',
+      call: async () => getStatus(),
+    },
+    ...extraTools,
+  ];
+
+  const publicTool = (tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    annotations: tool.annotations,
+  });
+  const toolAllowed = (tool, access) => tool.access !== 'admin' || access === 'admin';
+  const toolFor = (name, access) => {
+    const found = tools.find((tool) => tool.name === name);
+    if (!found || !toolAllowed(found, access)) return null;
+    return found;
+  };
+
+  const complete = (result) => ({
+    resultType: 'complete',
+    ...result,
+    _meta: {
+      ...(result._meta || {}),
+      'io.modelcontextprotocol/serverInfo': serverInfo,
+    },
+  });
+
+  const resultResponse = (id, result, modern) => ({
+    status: 200,
+    body: {
+      jsonrpc: '2.0',
+      id,
+      result: modern ? complete(result) : result,
+    },
+  });
+
+  async function handleInitialize(id, message, headers) {
+    const params = isPlainObject(message.params) ? message.params : {};
+    const requested = params.protocolVersion;
+    if (typeof requested !== 'string') {
+      return rpcError(id, -32602, 'Invalid params: missing protocolVersion', { status: 400 });
+    }
+    const headerVersion = header(headers, 'mcp-protocol-version');
+    if (headerVersion !== undefined && headerVersion !== requested) {
+      return headerMismatch(id);
+    }
+    if (!LEGACY_PROTOCOL_VERSIONS.includes(requested)) {
+      return unsupportedVersion(id, requested);
+    }
+    return resultResponse(
+      id,
+      {
+        protocolVersion: requested,
+        capabilities: { tools: {} },
+        serverInfo,
+      },
+      false
+    );
+  }
+
+  async function handleToolsList(id, access, modern) {
+    const listed = tools.filter((tool) => toolAllowed(tool, access)).map(publicTool);
+    const result = { tools: listed };
+    if (modern) {
+      result.ttlMs = 0;
+      result.cacheScope = 'private';
+    }
+    return resultResponse(id, result, modern);
+  }
+
+  async function handleToolsCall(id, message, access, modern) {
+    const params = isPlainObject(message.params) ? message.params : null;
+    if (!params || typeof params.name !== 'string') {
+      return invalidParams(id, 'Invalid params: tools/call requires a tool name');
+    }
+    const found = tools.find((tool) => tool.name === params.name);
+    if (!found) {
+      return invalidParams(id, `Unknown tool: ${params.name}`);
+    }
+    if (!toolAllowed(found, access)) {
+      return invalidParams(id, `Tool not available: ${params.name}`);
+    }
+    if (
+      params.arguments !== undefined &&
+      (params.arguments === null || typeof params.arguments !== 'object' || Array.isArray(params.arguments))
+    ) {
+      return invalidParams(id, 'Invalid params: arguments must be an object');
+    }
+    let data;
+    try {
+      data = await found.call(params.arguments ?? {});
+    } catch {
+      const result = {
+        content: [{ type: 'text', text: 'Tool execution failed' }],
+        isError: true,
+      };
+      return resultResponse(id, result, modern);
+    }
+    const result = {
+      content: [{ type: 'text', text: JSON.stringify(data) }],
+      structuredContent: data,
+      isError: false,
+    };
+    return resultResponse(id, result, modern);
+  }
+
+  async function dispatch({ id, message, method, access, modern }) {
+    if (method === 'server/discover') {
+      if (!modern) {
+        return rpcError(id, -32601, 'Method not found', { status: 404 });
+      }
+      return resultResponse(
+        id,
+        {
+          supportedVersions: [...MCP_PROTOCOL_VERSIONS],
+          capabilities: { tools: {} },
+          instructions: 'Read the dev-server Settings API state through get_status.',
+          ttlMs: 0,
+          cacheScope: 'private',
+        },
+        true
+      );
+    }
+    if (method === 'tools/list') {
+      return handleToolsList(id, access, modern);
+    }
+    if (method === 'tools/call') {
+      return handleToolsCall(id, message, access, modern);
+    }
+    return rpcError(id, -32601, 'Method not found', { status: modern ? 404 : 200 });
+  }
+
+  async function handle({ message, headers = {}, access }) {
+    if (!isPlainObject(message)) {
+      return rpcError(null, -32600, 'Invalid Request', { status: 400 });
+    }
+    if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+      return rpcError(message.id, -32600, 'Invalid Request', { status: 400 });
+    }
+    const hasId = Object.prototype.hasOwnProperty.call(message, 'id');
+    if (!hasId) {
+      // JSON-RPC notifications get 202 Accepted with no body.
+      return { status: 202 };
+    }
+    const id = message.id;
+    if (!isValidRequestId(id)) {
+      return rpcError(null, -32600, 'Invalid Request', { status: 400 });
+    }
+    const method = message.method;
+    if (method === 'initialize') {
+      return handleInitialize(id, message, headers);
+    }
+
+    const params = isPlainObject(message.params) ? message.params : undefined;
+    const meta = params && isPlainObject(params._meta) ? params._meta : undefined;
+    const metaVersion = meta ? meta['io.modelcontextprotocol/protocolVersion'] : undefined;
+    const headerVersion = header(headers, 'mcp-protocol-version');
+
+    if (metaVersion !== undefined) {
+      if (typeof metaVersion !== 'string') {
+        return rpcError(id, -32602, 'Invalid params: invalid protocolVersion', { status: 400 });
+      }
+      if (headerVersion === undefined || headerVersion !== metaVersion) {
+        return headerMismatch(id);
+      }
+      if (metaVersion !== MODERN_PROTOCOL_VERSION) {
+        return unsupportedVersion(id, metaVersion);
+      }
+      const clientCapabilities = meta['io.modelcontextprotocol/clientCapabilities'];
+      if (!isPlainObject(clientCapabilities)) {
+        return rpcError(
+          id,
+          -32602,
+          'Invalid params: missing io.modelcontextprotocol/clientCapabilities',
+          { status: 400 }
+        );
+      }
+      if (header(headers, 'mcp-method') !== method) {
+        return headerMismatch(id);
+      }
+      if (method === 'tools/call') {
+        const bodyName = params && params.name;
+        const headerName = decodeHeaderValue(header(headers, 'mcp-name'));
+        if (typeof bodyName !== 'string' || headerName !== bodyName) {
+          return headerMismatch(id);
+        }
+      }
+      return dispatch({ id, message, method, access, modern: true });
+    }
+
+    if (headerVersion === MODERN_PROTOCOL_VERSION) {
+      return rpcError(
+        id,
+        -32602,
+        'Invalid params: missing io.modelcontextprotocol/protocolVersion',
+        { status: 400 }
+      );
+    }
+    if (headerVersion !== undefined && !LEGACY_PROTOCOL_VERSIONS.includes(headerVersion)) {
+      return unsupportedVersion(id, headerVersion);
+    }
+    return dispatch({ id, message, method, access, modern: false });
+  }
+
+  return { handle, tools: tools.map(publicTool) };
+}
