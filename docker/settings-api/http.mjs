@@ -7,5 +7,5 @@ export function publishFailureResponse(publish) {
     typeof publish.problem === 'string' && publish.problem !== ''
       ? publish.problem
       : 'session env publish failed';
-  return { status: 500, body: { error: problem, problem, field: 'publish' } };
+  return { status: 500, body: { error: problem, problem } };
 }

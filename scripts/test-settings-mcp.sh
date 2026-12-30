@@ -1335,6 +1335,9 @@ if start_server "$ROOTD" "$LOGD" \
     [ "$HTTP_CODE" = 503 ] && cp "$HTTP_BODY" "$FIX/rest-$tool-corrupt.json" \
       && ok "corrupt DB GET $path answers 503" \
       || bad "corrupt DB GET $path: code=$HTTP_CODE body=$(redact "$(head -c 220 "$HTTP_BODY" 2>/dev/null)")"
+    jq -e 'has("field") | not' "$FIX/rest-$tool-corrupt.json" >/dev/null 2>&1 \
+      && ok "corrupt DB GET $path 503 body has no field key" \
+      || bad "corrupt DB GET $path 503 body: $(head -c 220 "$FIX/rest-$tool-corrupt.json" 2>/dev/null)"
     mcp_call "$tool" '{}' "$READ_MARKER" 190
     [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-$tool-corrupt.json" \
       && ok "corrupt DB $tool returns a tool result" \
