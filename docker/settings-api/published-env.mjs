@@ -10,6 +10,7 @@ import {
   deliverSlotModes,
   modeDeliveryKind,
   nonEmptyString,
+  stripFastSuffix,
 } from './catalog.mjs';
 import { rowToSlot, slotKey } from './slot-store.mjs';
 import {
@@ -99,12 +100,12 @@ export function slotFromPublishedEnv(values, { stage, position } = {}) {
     ? []
     : rawModes.split(',').map((mode) => mode.trim()).filter((mode) => mode !== '');
 
+  const fastBase = model === null ? null : stripFastSuffix(model);
   if (
-    model !== null
-    && model.endsWith(FAST_MODE.suffix)
+    fastBase !== null
     && modeDeliveryKind(agent, provider, FAST_MODE.mode) === FAST_MODE.delivery
   ) {
-    model = model.slice(0, -FAST_MODE.suffix.length);
+    model = fastBase;
     if (!modes.includes(FAST_MODE.mode)) modes = [FAST_MODE.mode, ...modes];
   }
 
