@@ -5,9 +5,10 @@
 The session env file now publishes `PONYTAIL_SKILL_PATH`, the image-owned path
 to the ponytail `SKILL.md` read from the toolchain record, so SSH sessions, the
 hc core and agents started by hc inherit it regardless of the shell that
-started them. `doctor` checks the variable in a login shell, a non-login shell
-with the published session environment, and the environment of a running hc
-core.
+started them. The Settings API continues to serve chain state at
+`GET /v1/chains`. `doctor` checks the variable in a login shell, a non-login
+shell with the published session environment, and the environment of a
+running hc core.
 
 ## 2.4.1
 
