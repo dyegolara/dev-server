@@ -3,7 +3,9 @@
 ## Status
 
 Accepted (2026-12-24). Supersedes the dashboard parts of ADR-0016 and amends
-ADR-0002, which forbids keys in the volume.
+ADR-0002, which forbids keys in the volume. Amended by ADR-0023 (2026-12-30):
+the one-token rule in decision 2 is replaced by an admin token and a read
+token.
 
 ## Context
 
