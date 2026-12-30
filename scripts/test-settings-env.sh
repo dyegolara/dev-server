@@ -31,7 +31,8 @@ for _var in $(compgen -e); do
     ANTHROPIC_API_KEY|COPILOT_GITHUB_TOKEN|OPENCODE_GO_API_KEY|GH_TOKEN|\
     GITHUB_TOKEN|GEMINI_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|COPILOT_PROVIDER_*|\
     COPILOT_MODEL|PI_MODEL|PI_PROVIDER|PI_REASONING_LEVEL|DEVSERVER_API_TOKEN|\
-    DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|SETTINGS_API_HOST|\
+    DEVSERVER_API_READ_TOKEN|DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|\
+    SETTINGS_API_HOST|\
     SETTINGS_API_PORT|SETTINGS_API_ENTRYPOINT|SETTINGS_API_MODELS_DEV_URL|\
     SETTINGS_API_CLI_TIMEOUT_MS|SETTINGS_API_MODELS_DEV_TIMEOUT_MS|\
     SETTINGS_API_CACHE_TTL_MS|SESSION_ENV_MAX_LINE)
@@ -1029,7 +1030,8 @@ run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
     --volume-root "$root" \
     --version-file "$FIX/version" \
     --session-env-file "$envfile" \
-    --status-file "$statusfile" >"$log" 2>&1
+    --status-file "$statusfile" \
+    --read-token-mirror-file "$FIX/api-read-token" >"$log" 2>&1
 }
 
 db_meta() { # <db> <key>
@@ -1226,6 +1228,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$API_ENV_FILE" \
     --session-env-state "$FIX/run/api1-state.json" \
     --hc-refresh-lock-file "$FIX/run/api1-refresh.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "http://127.0.0.1:9/api.json" \
     --cli-timeout-ms 200 \

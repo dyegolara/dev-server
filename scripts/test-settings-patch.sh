@@ -32,7 +32,7 @@ export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/status.json"
 export SESSION_ENV_STATE="$FIX/run/dev-env-state.json"
 export HC_REFRESH_LOCK_FILE="$FIX/run/hc-refresh-v2.lock"
-unset DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+unset DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT SETTINGS_API_MODELS_DEV_URL \
   SETTINGS_API_CACHE_TTL_MS SETTINGS_API_CLI_TIMEOUT_MS \
   SETTINGS_API_MODELS_DEV_TIMEOUT_MS 2>/dev/null || true
@@ -228,6 +228,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$FIX/run/env" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "http://127.0.0.1:$MODELS_PORT/api.json" \
     --cli-timeout-ms 500 \

@@ -14,6 +14,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 FIX="$(mktemp -d /tmp/test-settings-api-deploy-env.XXXXXX)"
+unset DEVSERVER_API_READ_TOKEN 2>/dev/null || true
 pass=0; fail=0
 ok()  { echo "PASS: $1"; pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; fail=$((fail+1)); }
@@ -192,6 +193,7 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --session-env-state "$FIX/cli/server-state.json" \
   --hc-refresh-lock-file "$FIX/cli/server-refresh.lock" \
   --status-file "$FIX/cli/server-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   --models-dev-url "http://127.0.0.1:$MODELS_PORT/api.json" \
   --cache-ttl-ms 60000 \
   --cli-timeout-ms 300 \
@@ -270,6 +272,7 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --entrypoint "$FIX/entrypoint.sh" \
   --session-env-file "$FIX/cli/publish-env" \
   --status-file "$FIX/cli/publish-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   --max-line 8191 \
   >"$FIX/publish.log" 2>&1
 rc=$?
@@ -303,6 +306,7 @@ env \
   --entrypoint "$FIX/entrypoint.sh" \
   --session-env-file "$KNOB_ENV" \
   --status-file "$KNOB_STATUS" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   >"$KNOB_LOG" 2>&1
 rc=$?
 [ "$rc" -eq 0 ] \
@@ -334,6 +338,7 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --session-env-state "$FIX/cli/supervisor-state.json" \
   --hc-refresh-lock-file "$FIX/cli/supervisor-refresh.lock" \
   --status-file "$FIX/cli/supervisor-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   --models-dev-url "http://127.0.0.1:9/api.json" \
   --cli-timeout-ms 200 \
   --models-dev-timeout-ms 200 \

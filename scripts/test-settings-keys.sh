@@ -28,7 +28,7 @@ export HOME="$FIX/home"
 export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/settings-api-status.json"
 unset SESSION_ENV_MAX_LINE \
-  DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+  DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT \
   OPENROUTER_API_KEY OPENCODE_API_KEY OPENAI_API_KEY XAI_API_KEY \
   ANTHROPIC_API_KEY COPILOT_GITHUB_TOKEN OPENCODE_GO_API_KEY \
@@ -439,6 +439,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$FIX/run/env" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --test-harness --hc-binary "$FIX/hc-stub" \
     "${extra_flags[@]}" || return 1
   API_LOG="$log"

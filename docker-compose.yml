@@ -30,6 +30,7 @@ services:
       DEVSERVER_PATH_MIRROR: ${DEVSERVER_PATH_MIRROR:-0}
       DEVSERVER_PATH_MIRROR_TARGET: ${DEVSERVER_PATH_MIRROR_TARGET:-}
       DEVSERVER_API_TOKEN: ${DEVSERVER_API_TOKEN:-}
+      DEVSERVER_API_READ_TOKEN: ${DEVSERVER_API_READ_TOKEN:-}
       # local postgres: installed in the image, cluster in the volume, stopped
       # by default; no deploy-time variables (start it with pg_ctl, see README)
       # per-instance keys and agent identity: supplied from outside at deploy

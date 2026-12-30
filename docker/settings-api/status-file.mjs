@@ -36,7 +36,7 @@ export function writeStatusFile(status, { env = process.env, options } = {}) {
   const opts = options ?? resolveRuntimeOptions(env);
   atomicWriteFile(statusFilePath(opts), `${JSON.stringify(status, null, 2)}\n`, {
     mode: 0o600,
-    dirMode: 0o700,
+    dirMode: 0o711,
   });
 }
 
