@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-doc-links.sh - every relative link (inline, reference-style or image)
+# test-doc-links.sh - every relative link (inline, reference-style, or image)
 # and heading anchor in README.md, CONTRIBUTING.md and docs/**/*.md resolves,
 # and every scripts/*.sh file those documents name exists. Runs the real
 # documentation tree check and proves the check fails on a broken inline link,

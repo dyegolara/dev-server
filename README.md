@@ -2,7 +2,7 @@
 
 # dev-server
 
-[![test-all](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version](https://img.shields.io/badge/version-2.4.3-blue.svg)](VERSION) [![license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
+[![test-all workflow status](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version 2.4.3](https://img.shields.io/badge/version-2.4.3-blue.svg)](VERSION) [![MIT license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
 
 A remote development machine for coding agents, in one Docker container.
 
@@ -90,8 +90,8 @@ The container is disposable and the volume is not. An update builds a new image,
 
 ```mermaid
 flowchart LR
-  update["Update builds a new image"] --> replaced["Container is replaced"]
-  replaced -->|"mounts the same volume"| volume[("Volume stays<br/>repos, sessions, logins, settings")]
+  update["An update builds a new image"] --> replaced["The update replaces the container"]
+  replaced -->|"mounts the same volume"| volume[("The volume stays<br/>repos, sessions, logins, settings")]
 ```
 
 | Kept in the volume | Replaced with the image |
