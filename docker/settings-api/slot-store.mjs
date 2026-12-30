@@ -1,5 +1,5 @@
 // Slot and Warning persistence: stored modes parsing, slot keys, row mapping,
-// slot upsert and warning insert.
+// stored reads, slot upsert, warning insert and warning replacement.
 
 // Stored slot modes are a JSON string array; malformed/legacy values read as [].
 export function parseStoredModes(raw) {
@@ -29,6 +29,18 @@ export function rowToSlot(row) {
   };
 }
 
+export function listSlots(db) {
+  return db
+    .prepare('SELECT stage, position, agent, provider, model, effort, modes FROM slots')
+    .all();
+}
+
+export function listWarnings(db) {
+  return db
+    .prepare('SELECT stage, position, field, value, message FROM warnings')
+    .all();
+}
+
 export function upsertSlot(db, { stage, position, agent, provider, model, effort, modes }) {
   db.prepare(`
     INSERT INTO slots(stage, position, agent, provider, model, effort, modes)
@@ -50,4 +62,9 @@ export function insertWarnings(db, stage, position, warnings) {
   for (const warning of warnings) {
     statement.run(stage, position, warning.field, warning.value, warning.message);
   }
+}
+
+export function replaceSlotWarnings(db, stage, position, warnings) {
+  db.prepare('DELETE FROM warnings WHERE stage = ? AND position = ?').run(stage, position);
+  insertWarnings(db, stage, position, warnings);
 }

@@ -82,7 +82,12 @@ pull; a dev-server is a complete product on its own.
    is refused. A mode value is a single mode name; comma-composed values are
    refused. Warnings are persisted in the database and returned beside the
    settings. Any value the session env file cannot carry (line break, `#`,
-   trailing backslash, or an overlong line) is refused with `422`.
+   trailing backslash, or an overlong line) is refused with `422`. The refusal
+   rule applies to writes; when `GET /v1/options` loads the model lists,
+   stored slots are validated again and only their warnings are rewritten. A
+   stored slot that a loaded list proves wrong gains a warning and is never
+   refused, changed or deleted; the recompute does not change the revision
+   and publishes nothing.
 
 5. **This repository owns its catalog.** Stages (`GRILL`, `DEV_FLOW`,
    `IMPLEMENT_SPEC`, `CODE_REVIEW_LOOP`, `CREATE_PR`, `BABYSIT_PR`), slot

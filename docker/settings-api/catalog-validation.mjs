@@ -1,12 +1,14 @@
 // Tri-state catalog validation for efforts and modes from a loaded catalog
 // snapshot. Unknown support saves with a warning; known unsupported refuses.
 import {
-  MODE_DELIVERY_MODEL_ID,
+  FAST_MODE,
   MODE_DELIVERY_MODES_VARIABLE,
   MODE_RULES,
   PROVIDERS,
+  agentEffortCap,
   canonicalEffortKey,
   explicitModeRule,
+  fastSiblingState,
   getAgentDefinition,
   modeDeliveryKind,
 } from './catalog.mjs';
@@ -41,32 +43,37 @@ function modelDeclaredEfforts(rawModel) {
   return { state: 'unsupported', values: [] };
 }
 
-// Tri-state for validation: known supported (non-empty values), known
-// unsupported/empty, or unknown when model metadata is missing/empty.
-export function effortSupportForModel(agent, rawModel) {
-  const def = typeof agent === 'string' ? getAgentDefinition(agent) : agent;
-  if (!def) return { state: 'unknown', values: [] };
-  if (!Array.isArray(def.efforts) || def.efforts.length === 0) {
-    return { state: 'unsupported', values: [] };
-  }
-  const declared = modelDeclaredEfforts(rawModel);
+// The one Effort tri-state derivation shared by catalog model assembly and
+// slot validation: known supported (non-empty values), known unsupported, or
+// unknown when model metadata is missing/empty.
+function deriveEffortSupport(def, declared) {
+  const cap = agentEffortCap(def);
+  if (!cap) return { state: 'unsupported', values: [] };
   if (!declared) return { state: 'unknown', values: [] };
   if (declared.state === 'unsupported') return { state: 'unsupported', values: [] };
-  const cap = new Set(def.efforts);
-  const values = declared.values.filter((value) => cap.has(value));
+  const allowed = new Set(cap);
+  const values = declared.values.filter((value) => allowed.has(value));
   if (values.length === 0) return { state: 'unsupported', values: [] };
   return { state: 'supported', values: orderEfforts(values) };
+}
+
+export function effortSupportForModel(def, rawModel) {
+  if (!def) return { state: 'unknown', values: [] };
+  return deriveEffortSupport(def, modelDeclaredEfforts(rawModel));
 }
 
 export function agentEffortState(agentId, effort) {
   const def = getAgentDefinition(agentId);
   if (!def) return 'unknown';
-  if (!Array.isArray(def.efforts) || def.efforts.length === 0) return 'unsupported';
-  if (typeof effort !== 'string' || effort.trim() === '') return 'unknown';
-  const canonical = canonicalEffortKey(effort);
-  return CANONICAL_EFFORT_ORDER.includes(canonical) && def.efforts.includes(canonical)
-    ? 'supported'
-    : 'unsupported';
+  const trimmed = typeof effort === 'string' ? effort.trim() : '';
+  const canonical = canonicalEffortKey(trimmed);
+  const declared = trimmed === ''
+    ? null
+    : {
+        state: 'supported',
+        values: CANONICAL_EFFORT_ORDER.includes(canonical) ? [canonical] : [],
+      };
+  return deriveEffortSupport(def, declared).state;
 }
 
 export function findCatalogEntry(catalog, agentId, providerId) {
@@ -144,23 +151,17 @@ function modeSupportGiven({ agent, provider, model, mode, entryModels, effortSup
     }
     return { state: 'unknown', delivery, source: 'rule' };
   }
-  if (mode === 'fast' && modeDeliveryKind(agent, provider, mode) === MODE_DELIVERY_MODEL_ID) {
-    const delivery = MODE_DELIVERY_MODEL_ID;
+  if (
+    mode === FAST_MODE.mode
+    && modeDeliveryKind(agent, provider, mode) === FAST_MODE.delivery
+  ) {
+    const delivery = FAST_MODE.delivery;
     if (typeof model !== 'string' || model === '') {
       return { state: 'unknown', delivery, source: 'model' };
     }
-    if (!Array.isArray(entryModels) || entryModels.length === 0) {
-      return { state: 'unknown', delivery, source: 'model' };
-    }
-    if (!entryModels.some((candidate) => candidate && candidate.id === model)) {
-      return { state: 'unknown', delivery, source: 'model' };
-    }
-    if (entryModels.some((candidate) => candidate && candidate.id === `${model}-fast`)) {
-      return { state: 'supported', delivery, source: 'model' };
-    }
-    return { state: 'unsupported', delivery, source: 'model' };
+    return { state: fastSiblingState(entryModels, model), delivery, source: 'model' };
   }
-  if (mode === 'fast') {
+  if (mode === FAST_MODE.mode) {
     return { state: 'unsupported', delivery: MODE_DELIVERY_MODES_VARIABLE, source: 'agent' };
   }
   return { state: 'unsupported', delivery: MODE_DELIVERY_MODES_VARIABLE, source: 'rule' };
@@ -170,7 +171,7 @@ export function supportedModesForModel(agent, provider, modelId, rawModels, effo
   const def = getAgentDefinition(agent);
   if (!def || !PROVIDERS.includes(provider) || !def.providers.includes(provider)) return [];
   const names = new Set(Object.keys(MODE_RULES[agent]?.[provider] ?? {}));
-  names.add('fast');
+  names.add(FAST_MODE.mode);
   const modes = [];
   for (const mode of names) {
     const result = modeSupportGiven({
