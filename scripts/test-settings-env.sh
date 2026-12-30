@@ -164,11 +164,15 @@ await check('settings modules split deploy import and published mapping and drop
   assert.equal(typeof settings.managedEnvNames, 'function');
   assert.equal(Object.hasOwn(settings, 'importDeployEnv'), false);
   assert.equal(Object.hasOwn(settings, 'publishedVariables'), false);
+  assert.equal(Object.hasOwn(settings, 'STAGES'), false);
+  assert.equal(Object.hasOwn(settings, 'SLOT_POSITIONS'), false);
+  assert.equal(Object.hasOwn(settings, 'PROVIDERS'), false);
   assert.equal(typeof deployImport.importDeployEnv, 'function');
   assert.equal(typeof publishedEnv.publishedVariables, 'function');
   assert.equal(typeof publishEnv.publishSessionEnv, 'function');
   assert.equal(Object.hasOwn(publishEnv, 'DEFAULT_MAX_LINE'), false);
   assert.equal(Object.hasOwn(publishEnv, 'validateSessionEnvValue'), false);
+  assert.equal(Object.hasOwn(statusFile, 'DEFAULT_STATUS_FILE'), false);
 });
 
 await check('deployValuesFrom reads only entrypoint-whitelisted names present in env', () => {

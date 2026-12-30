@@ -7,7 +7,7 @@ import {
   SLOT_POSITIONS,
   STAGES,
 } from './catalog.mjs';
-import { DEFAULTS, resolveRuntimeOptions } from './runtime.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
 import { devUserEnvironment, findExecutable } from './catalog-agent-cli.mjs';
 import { loadModelsDevSnapshot } from './catalog-models-dev.mjs';
 import { createCatalogCache } from './catalog-cache.mjs';
@@ -16,11 +16,6 @@ import { resolveProvider } from './catalog-provider.mjs';
 export { MODELS_DEV_PROVIDER_MAP, extractModelsDevProviders } from './catalog-models-dev.mjs';
 export { applyCatalogCacheOps } from './catalog-cache.mjs';
 export { cliProviderKey } from './catalog-provider.mjs';
-
-export const DEFAULT_MODELS_DEV_URL = DEFAULTS.modelsDevUrl;
-export const DEFAULT_CACHE_TTL_MS = DEFAULTS.cacheTtlMs;
-export const DEFAULT_CLI_TIMEOUT_MS = DEFAULTS.cliTimeoutMs;
-export const DEFAULT_MODELS_DEV_TIMEOUT_MS = DEFAULTS.modelsDevTimeoutMs;
 
 // Loads the whole catalog for one request/validation pass. CLI list attempts
 // run once per agent per call, models.dev is fetched at most once per call,
