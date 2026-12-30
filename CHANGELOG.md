@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.8
+
+`GET /v1/options` now recomputes the stored Warnings for every saved Slot
+from the loaded model lists — fresh, cached or `refresh=true` — with the same
+validation policy PATCH uses. Warnings a loaded list verifies, such as "model
+could not be verified" and "effort support is not known" from the first-boot
+import, disappear; a saved value the list proves wrong gains a Warning naming
+the problem, and still-true Warnings stay. `GET /v1/settings` then serves the
+recomputed Warnings. Slot values, the saved revision, session env publication,
+refresh scheduling and the `GET /v1/chains` response are unchanged.
+
 ## 2.4.5
 
 Among a Chain's ended Stages, the chains snapshot served at `GET /v1/chains`
