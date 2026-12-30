@@ -1059,10 +1059,12 @@ async function check(name, fn) {
 }
 
 let patchMod;
+let catalogLists;
 let storage;
 let settingsMod;
 try {
   patchMod = await import(pathToFileURL(path.join(dir, 'docker/settings-api/patch.mjs')).href);
+  catalogLists = await import(pathToFileURL(path.join(dir, 'docker/settings-api/catalog-lists.mjs')).href);
   storage = await import(pathToFileURL(path.join(dir, 'docker/settings-api/storage.mjs')).href);
   settingsMod = await import(pathToFileURL(path.join(dir, 'docker/settings-api/settings.mjs')).href);
 } catch (err) {
@@ -1079,6 +1081,50 @@ await check('PATCH transaction boundary stays internal', () => {
 });
 const cleanBin = path.join(fix, 'cleanbin-477');
 fs.mkdirSync(cleanBin, { recursive: true });
+
+await check('catalog session refresh retry reads committed rows through a fresh overlay', async () => {
+  const { db, root } = freshDb('session-overlay');
+  try {
+    const staleAt = '2020-01-01T00:00:00.000Z';
+    db.prepare(
+      `INSERT INTO catalog_cache(cache_key, source, fetched_at, payload, problem)
+       VALUES ('list:codex:openai', 'models.dev', ?, ?, NULL)`
+    ).run(staleAt, JSON.stringify({ models: [{ id: 'committed-model' }] }));
+    const session = catalogLists.createCatalogSession(db);
+    assert.ok(Array.isArray(session.cacheOps));
+    assert.ok(session.cliResolvedProviders instanceof Set);
+    const env = envFor(root);
+    const first = await session.loadCatalog({
+      env,
+      now,
+      fetchFn: async () => ({ ok: true, status: 200, json: async () => fixture }),
+    });
+    const firstCodex = first.agents.find((agent) => agent.id === 'codex').providers[0];
+    assert.ok(firstCodex.models.some((model) => model.id === 'gpt-fixture'));
+    const committed = db
+      .prepare("SELECT payload FROM catalog_cache WHERE cache_key = 'list:codex:openai'")
+      .get();
+    assert.match(committed.payload, /committed-model/, 'first pass persisted before commit');
+    assert.ok(session.cacheOps.length > 0);
+
+    const second = await session.loadCatalog({
+      env,
+      now,
+      refresh: true,
+      fetchFn: async () => {
+        throw new Error('refresh offline');
+      },
+    });
+    const secondCodex = second.agents.find((agent) => agent.id === 'codex').providers[0];
+    assert.deepEqual(secondCodex.models.map((model) => model.id), ['committed-model']);
+    assert.equal(secondCodex.date, staleAt);
+    assert.match(secondCodex.problem, /models\.dev unreachable: refresh offline/);
+    assert.equal(Object.hasOwn(session, 'cache'), false, 'session exposes its cache overlay');
+    assert.equal(Object.hasOwn(session, 'cliAttempts'), false, 'session exposes its CLI attempts');
+  } finally {
+    db.close();
+  }
+});
 
 function freshDb(name) {
   const root = path.join(fix, 'unit-477', name);

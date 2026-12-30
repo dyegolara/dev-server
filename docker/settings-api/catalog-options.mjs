@@ -2,7 +2,13 @@
 // load. Node built-ins only.
 import { loadCatalog } from './catalog-lists.mjs';
 import { withTransaction } from './schema.mjs';
-import { insertWarnings, rowToSlot, slotKey } from './slot-store.mjs';
+import {
+  listSlots,
+  listWarnings,
+  replaceSlotWarnings,
+  rowToSlot,
+  slotKey,
+} from './slot-store.mjs';
 import { validateSlotAgainstCatalog } from './slot-validation.mjs';
 
 export function optionsResponse(catalog) {
@@ -57,12 +63,10 @@ function sameWarnings(stored, recomputed) {
 // session-env publish or refresh side effect.
 function recomputeSlotWarnings(db, catalog) {
   if (!db) return;
-  const slotRows = db
-    .prepare('SELECT stage, position, agent, provider, model, effort, modes FROM slots')
-    .all();
+  const slotRows = listSlots(db);
   if (slotRows.length === 0) return;
   const storedBySlot = new Map();
-  for (const row of db.prepare('SELECT stage, position, field, value, message FROM warnings').all()) {
+  for (const row of listWarnings(db)) {
     const key = slotKey(row.stage, row.position);
     const entries = storedBySlot.get(key) ?? [];
     entries.push({ field: row.field, value: row.value ?? null, message: row.message });
@@ -82,10 +86,8 @@ function recomputeSlotWarnings(db, catalog) {
   }
   if (updates.length === 0) return;
   withTransaction(db, () => {
-    const deleteWarnings = db.prepare('DELETE FROM warnings WHERE stage = ? AND position = ?');
     for (const { stage, position, warnings } of updates) {
-      deleteWarnings.run(stage, position);
-      insertWarnings(db, stage, position, warnings);
+      replaceSlotWarnings(db, stage, position, warnings);
     }
   });
 }

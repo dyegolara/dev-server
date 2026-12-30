@@ -12,12 +12,7 @@ function normalizeReasoningOptions(value) {
     });
 }
 
-export function normalizeModelRecord(item, fallbackId) {
-  if (!item || typeof item !== 'object') return null;
-  const id = typeof item.id === 'string' && item.id.trim() !== ''
-    ? item.id
-    : (typeof fallbackId === 'string' && fallbackId !== '' ? fallbackId : null);
-  if (!id) return null;
+function normalizedModelRecord(id, item) {
   return {
     id,
     reasoning: typeof item.reasoning === 'boolean' ? item.reasoning : null,
@@ -25,12 +20,17 @@ export function normalizeModelRecord(item, fallbackId) {
   };
 }
 
+export function normalizeModelRecord(item, fallbackId) {
+  if (!item || typeof item !== 'object') return null;
+  const id = typeof item.id === 'string' && item.id.trim() !== ''
+    ? item.id
+    : (typeof fallbackId === 'string' && fallbackId !== '' ? fallbackId : null);
+  if (!id) return null;
+  return normalizedModelRecord(id, item);
+}
+
 export function serializeModels(models) {
-  return models.map((model) => ({
-    id: model.id,
-    reasoning: typeof model.reasoning === 'boolean' ? model.reasoning : null,
-    reasoning_options: normalizeReasoningOptions(model.reasoning_options),
-  }));
+  return models.map((model) => normalizedModelRecord(model.id, model));
 }
 
 function parseModelsArray(value) {

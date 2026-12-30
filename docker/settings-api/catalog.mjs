@@ -304,11 +304,21 @@ export function modeDeliveryKind(agent, provider, mode) {
   return MODE_DELIVERY_MODES_VARIABLE;
 }
 
+function appendFastSuffix(model) {
+  return `${model}${FAST_MODE.suffix}`;
+}
+
 // The published model id for model-id delivered fast; already-suffixed ids
 // stay as they are.
 export function fastSiblingModel(model) {
-  if (model.endsWith(FAST_MODE.suffix)) return model;
-  return `${model}${FAST_MODE.suffix}`;
+  return model.endsWith(FAST_MODE.suffix) ? model : appendFastSuffix(model);
+}
+
+// The model id without its fast sibling suffix; null when it has none.
+export function stripFastSuffix(model) {
+  return model.endsWith(FAST_MODE.suffix)
+    ? model.slice(0, -FAST_MODE.suffix.length)
+    : null;
 }
 
 // List-contains-both check for model-id fast: unknown until the list names
@@ -316,7 +326,7 @@ export function fastSiblingModel(model) {
 export function fastSiblingState(modelRecords, model) {
   if (!Array.isArray(modelRecords) || modelRecords.length === 0) return 'unknown';
   if (!modelRecords.some((candidate) => candidate && candidate.id === model)) return 'unknown';
-  const sibling = `${model}${FAST_MODE.suffix}`;
+  const sibling = appendFastSuffix(model);
   return modelRecords.some((candidate) => candidate && candidate.id === sibling)
     ? 'supported'
     : 'unsupported';

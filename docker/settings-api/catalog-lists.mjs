@@ -60,27 +60,24 @@ async function loadCatalogFrom({
     }
     return snapshotPromise;
   };
+  const context = {
+    cache,
+    refresh: Boolean(refresh),
+    ttlMs,
+    nowIso,
+    nowMs,
+    installed,
+    cliAttempts,
+    cliResolvedProviders,
+    cliTimeoutMs: cliTimeout,
+    dev,
+    getSnapshot,
+  };
 
   const agents = await Promise.all(
     AGENT_DEFS.map(async (def) => {
       const providers = await Promise.all(
-        def.providers.map((provider) =>
-          resolveProvider({
-            def,
-            provider,
-            cache,
-            refresh: Boolean(refresh),
-            ttlMs,
-            nowIso,
-            nowMs,
-            installed,
-            cliAttempts,
-            cliResolvedProviders,
-            cliTimeoutMs: cliTimeout,
-            dev,
-            getSnapshot,
-          })
-        )
+        def.providers.map((provider) => resolveProvider({ def, provider, context }))
       );
       return {
         id: def.id,
@@ -114,19 +111,15 @@ export async function loadCatalog({
   });
 }
 
-// One explicit session shared across PATCH's two validation passes: the
-// deferred cache and its pending operations commit only with the request,
-// while one CLI attempt per agent and the resolved-provider set carry across
-// both passes.
+// One explicit session shared across PATCH's two validation passes: pending
+// cache operations commit only with the request, while one CLI attempt per
+// agent and the resolved-provider set carry across both passes.
 export function createCatalogSession(db) {
   const cacheOps = [];
-  const cache = createCatalogCache(db, { defer: true, ops: cacheOps });
   const cliAttempts = {};
   const cliResolvedProviders = new Set();
   return {
-    cache,
     cacheOps,
-    cliAttempts,
     cliResolvedProviders,
     loadCatalog({
       env = process.env,
@@ -135,8 +128,11 @@ export function createCatalogSession(db) {
       now = new Date(),
       fetchFn,
     } = {}) {
+      // Fresh deferred overlay per pass: the refresh retry falls back to
+      // committed rows, not this request's first-pass pending writes, while
+      // both passes still accumulate ops for one commit.
       return loadCatalogFrom({
-        cache,
+        cache: createCatalogCache(db, { defer: true, ops: cacheOps }),
         cliAttempts,
         cliResolvedProviders,
         env,

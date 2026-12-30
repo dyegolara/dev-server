@@ -165,27 +165,26 @@ export function importDeployEnv(
       };
       const encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       let skipEncoding = false;
-      let modelFailure = null;
-      let modesFailure = null;
       for (const failure of encodingFailures) {
         if (failure.field === 'model' && slot.model !== null) {
-          modelFailure ??= failure;
+          warn(`ignored ${failure.name}: value cannot be written to the session env`);
+          slot.model = null;
         } else if (failure.field === 'modes' && slot.modes.length > 0) {
-          modesFailure ??= failure;
+          warn(`ignored ${failure.name}: value cannot be written to the session env`);
+          slot.modes = [];
+        } else if (
+          (failure.field === 'model' && slot.model === null)
+          || (failure.field === 'modes' && slot.modes.length === 0)
+        ) {
+          // Same field already cleared; the old re-validation removed it.
+          continue;
         } else {
           warn(`ignored deploy env slot ${stage} ${position} (${failure.name}): value cannot be written to the session env`);
           skipEncoding = true;
+          break;
         }
       }
       if (skipEncoding) continue;
-      if (modelFailure) {
-        warn(`ignored ${modelFailure.name}: value cannot be written to the session env`);
-        slot.model = null;
-      }
-      if (modesFailure) {
-        warn(`ignored ${modesFailure.name}: value cannot be written to the session env`);
-        slot.modes = [];
-      }
       // Same rules as PATCH: refuse/skip what static catalog data proves wrong
       // (logging only names), and persist warnings for what cannot be checked.
       const skipSlot = (variable, message) => {

@@ -48,21 +48,20 @@ export function cliProviderKey(agent, provider) {
   return `${agent}\u0000${provider}`;
 }
 
-export async function resolveProvider({
-  def,
-  provider,
-  cache,
-  refresh,
-  ttlMs,
-  nowIso,
-  nowMs,
-  installed,
-  cliAttempts,
-  cliResolvedProviders,
-  cliTimeoutMs,
-  dev,
-  getSnapshot,
-}) {
+export async function resolveProvider({ def, provider, context }) {
+  const {
+    cache,
+    refresh,
+    ttlMs,
+    nowIso,
+    nowMs,
+    installed,
+    cliAttempts,
+    cliResolvedProviders,
+    cliTimeoutMs,
+    dev,
+    getSnapshot,
+  } = context;
   const key = `list:${def.id}:${provider}`;
   const cachedRow = cache.read(key);
   const cachedModels = parseListPayload(cachedRow);
