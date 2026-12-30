@@ -1,6 +1,6 @@
 // Provider keys: write-only storage, validation and commit seam.
 import { bumpRevision } from './meta.mjs';
-import { publishFailureResponse } from './publish-env.mjs';
+import { publishFailureResponse } from './http.mjs';
 import { withTransaction } from './schema.mjs';
 import { PROVIDER_KEY_VARS, getSettings } from './settings.mjs';
 import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';

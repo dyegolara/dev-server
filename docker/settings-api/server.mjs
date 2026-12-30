@@ -127,6 +127,124 @@ export function createRequestHandler({
   const sendDatabaseUnavailable = (res) => {
     sendJson(res, 503, { error: opened.problem, problem: opened.problem });
   };
+  const handleKeys = async (req, { res, url, parsedBody }) => {
+    const beforeRevision = readRevision(opened.db);
+    const result = await handleKeyRequest({
+      db: opened.db,
+      method: req.method,
+      pathname: url.pathname,
+      body: parsedBody,
+      maxLine: options.maxLine,
+      postCommitHook: requestPostCommitHook,
+    });
+    sendJson(
+      res,
+      result.status,
+      result.body,
+      result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
+    );
+  };
+  const routes = [
+    {
+      method: 'GET',
+      pathname: '/v1/status',
+      requiresDb: false,
+      handle: async (req, { res }) => {
+        if (!opened.ok) {
+          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
+        } else {
+          sendJson(res, 200, buildStatus(opened.db, { env, versionFile: options.versionFile }));
+        }
+      },
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/settings',
+      requiresDb: true,
+      handle: async (req, { res }) => sendJson(res, 200, getSettings(opened.db)),
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/options',
+      requiresDb: true,
+      handle: async (req, { res, url }) => {
+        const refresh = url.searchParams.get('refresh') === 'true';
+        sendJson(
+          res,
+          200,
+          await getOptions({
+            db: opened.db,
+            env,
+            modelsDevUrl: options.modelsDevUrl,
+            cacheTtlMs: options.cacheTtlMs,
+            cliTimeoutMs: options.cliTimeoutMs,
+            modelsDevTimeoutMs: options.modelsDevTimeoutMs,
+            volumeRoot: options.volumeRoot,
+            refresh,
+          })
+        );
+      },
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/chains',
+      requiresDb: true,
+      handle: async (req, { res, url }) => {
+        const all = url.searchParams.get('all') === 'true';
+        try {
+          sendJson(res, 200, await chainsService.listChains({ all }));
+        } catch (err) {
+          const problem = err instanceof ChainsUnavailableError
+            ? err.problem
+            : 'chains unavailable';
+          log(`chains unavailable: ${problem}`);
+          sendJson(res, 503, { error: problem, problem });
+        }
+      },
+    },
+    {
+      method: 'PATCH',
+      pathname: '/v1/settings',
+      requiresDb: true,
+      handle: async (req, { res, parsedBody }) => {
+        const beforeRevision = readRevision(opened.db);
+        const result = await patchSettings({
+          db: opened.db,
+          env,
+          maxLine: options.maxLine,
+          modelsDevUrl: options.modelsDevUrl,
+          cacheTtlMs: options.cacheTtlMs,
+          cliTimeoutMs: options.cliTimeoutMs,
+          modelsDevTimeoutMs: options.modelsDevTimeoutMs,
+          volumeRoot: options.volumeRoot,
+          body: parsedBody,
+          postCommitHook: requestPostCommitHook,
+        });
+        sendJson(
+          res,
+          result.status,
+          result.body,
+          result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
+        );
+      },
+    },
+    {
+      method: 'PUT',
+      pathname: '/v1/keys/',
+      prefix: true,
+      requiresDb: true,
+      handle: handleKeys,
+    },
+    {
+      method: 'DELETE',
+      pathname: '/v1/keys/',
+      prefix: true,
+      requiresDb: true,
+      handle: handleKeys,
+    },
+  ];
+  const pathMatches = (route, pathname) =>
+    route.prefix ? pathname.startsWith(route.pathname) : pathname === route.pathname;
   return async (req, res) => {
     try {
       if (!authorized(req, token)) {
@@ -156,123 +274,18 @@ export function createRequestHandler({
       }
 
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/v1/status') {
-        if (!opened.ok) {
-          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
-        } else {
-          sendJson(res, 200, buildStatus(opened.db, { env, versionFile: options.versionFile }));
-        }
+      const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
+      const route = pathRoutes.find((candidate) => candidate.method === req.method);
+      if (!route) {
+        if (pathRoutes.length > 0) sendJson(res, 405, { error: 'method not allowed' });
+        else sendJson(res, 404, { error: 'not found' });
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/v1/settings') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          sendJson(res, 200, getSettings(opened.db));
-        }
+      if (route.requiresDb && !opened.ok) {
+        sendDatabaseUnavailable(res);
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/v1/options') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const refresh = url.searchParams.get('refresh') === 'true';
-          sendJson(
-            res,
-            200,
-            await getOptions({
-              db: opened.db,
-              env,
-              modelsDevUrl: options.modelsDevUrl,
-              cacheTtlMs: options.cacheTtlMs,
-              cliTimeoutMs: options.cliTimeoutMs,
-              modelsDevTimeoutMs: options.modelsDevTimeoutMs,
-              volumeRoot: options.volumeRoot,
-              refresh,
-            })
-          );
-        }
-        return;
-      }
-      if (req.method === 'GET' && url.pathname === '/v1/chains') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const all = url.searchParams.get('all') === 'true';
-          try {
-            sendJson(res, 200, await chainsService.listChains({ all }));
-          } catch (err) {
-            const problem = err instanceof ChainsUnavailableError
-              ? err.problem
-              : 'chains unavailable';
-            log(`chains unavailable: ${problem}`);
-            sendJson(res, 503, { error: problem, problem });
-          }
-        }
-        return;
-      }
-      if (req.method === 'PATCH' && url.pathname === '/v1/settings') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const beforeRevision = readRevision(opened.db);
-          const result = await patchSettings({
-            db: opened.db,
-            env,
-            maxLine: options.maxLine,
-            modelsDevUrl: options.modelsDevUrl,
-            cacheTtlMs: options.cacheTtlMs,
-            cliTimeoutMs: options.cliTimeoutMs,
-            modelsDevTimeoutMs: options.modelsDevTimeoutMs,
-            volumeRoot: options.volumeRoot,
-            body: parsedBody,
-            postCommitHook: requestPostCommitHook,
-          });
-          sendJson(
-            res,
-            result.status,
-            result.body,
-            result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-          );
-        }
-        return;
-      }
-      if (
-        (req.method === 'PUT' || req.method === 'DELETE') &&
-        url.pathname.startsWith('/v1/keys/')
-      ) {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-          return;
-        }
-        const beforeRevision = readRevision(opened.db);
-        const result = await handleKeyRequest({
-          db: opened.db,
-          method: req.method,
-          pathname: url.pathname,
-          body: parsedBody,
-          maxLine: options.maxLine,
-          postCommitHook: requestPostCommitHook,
-        });
-        sendJson(
-          res,
-          result.status,
-          result.body,
-          result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-        );
-        return;
-      }
-      if (
-        url.pathname === '/v1/status' ||
-        url.pathname === '/v1/settings' ||
-        url.pathname === '/v1/options' ||
-        url.pathname === '/v1/chains' ||
-        url.pathname.startsWith('/v1/keys/')
-      ) {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return;
-      }
-      sendJson(res, 404, { error: 'not found' });
+      await route.handle(req, { res, url, parsedBody });
     } catch (err) {
       console.error(`[settings-api] request failed: ${sanitizeReason(err)}`);
       if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });

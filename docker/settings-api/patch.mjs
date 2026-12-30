@@ -16,7 +16,7 @@ import {
   upsertSlot,
 } from './slot-store.mjs';
 import { getSettings, slotEnvName } from './settings.mjs';
-import { publishFailureResponse } from './publish-env.mjs';
+import { publishFailureResponse } from './http.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
 import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
 
