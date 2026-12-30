@@ -577,6 +577,10 @@ T_766_MARKER=$((NOW_MS - 4*MIN))
 T_767_OLD=$((NOW_MS - 20*MIN))
 T_767_IM=$((NOW_MS - 10*MIN))
 T_767_FINISHED=$((NOW_MS - 1*MIN))
+T_768_OLD=$((NOW_MS - 25*MIN))
+T_768_IM=$((NOW_MS - 9*MIN))
+T_768_MARKER=$((T_768_IM + 1000))
+T_768_FINISHED=$((NOW_MS - 1*MIN))
 
 # 760: older code-review-loop terminal with a running launch script vs a newer
 # ended implement-spec terminal. Running wins; stageStartedAt is the launch
@@ -650,11 +654,19 @@ write_marker "$WT_A" 766 code-review-loop "$(iso_ms "$T_766_MARKER")" retries-ex
 add_terminal t766-im chain-766-implement-spec "$WT_A" live "$T_766_IM" 77100 0 '["bash"]'
 
 # 767: older finished code-review-loop terminal whose finished_ms is newer than
-# the newer ended implement-spec terminal's creation; finished_ms selects it as
-# current but is not its stageStartedAt.
+# the newer ended implement-spec terminal's creation; the later start selects
+# the newer Stage and finished_ms never sets stageStartedAt.
 add_terminal t767-cr chain-767-code-review-loop "$WT_A" finished "$T_767_OLD" 77200 0 '["bash"]'
 set_terminal_meta t767-cr ".finished_ms = $T_767_FINISHED"
 add_terminal t767-im chain-767-implement-spec "$WT_A" live "$T_767_IM" 77300 0 '["bash"]'
+
+# 768: older finished code-review-loop terminal closing after the newer failed
+# implement-spec Stage start; the newer Stage stays current and keeps its
+# failed marker.
+add_terminal t768-cr chain-768-code-review-loop "$WT_A" finished "$T_768_OLD" 77400 0 '["bash"]'
+set_terminal_meta t768-cr ".finished_ms = $T_768_FINISHED"
+add_terminal t768-im chain-768-implement-spec "$WT_A" live "$T_768_IM" 77500 0 '["bash"]'
+write_marker "$WT_A" 768 implement-spec "$(iso_ms "$T_768_MARKER")" retries-exhausted
 
 do_request GET /v1/chains "$TOKEN"
 cp "$HTTP_BODY" "$FIX/chains-launch-order.json"
@@ -667,8 +679,9 @@ jq -e \
   --arg status763 "$(iso_ms "$T_763_STATUS")" \
   --arg status764 "$(iso_ms "$T_764_STATUS")" \
   --arg status766 "$(iso_ms "$T_766_STATUS")" \
-  --arg created767 "$(iso_ms "$T_767_OLD")" '
-  [.chains[].spec] == [766,762,761,760,763,764,765,767]
+  --arg started767 "$(iso_ms "$T_767_IM")" \
+  --arg started768 "$(iso_ms "$T_768_IM")" '
+  [.chains[].spec] == [766,762,761,760,763,764,765,768,767]
   and ([.chains[] | select(.spec == 760)][0] | .state == "working"
     and .stage == "CODE_REVIEW_LOOP" and .stageStartedAt == $launch760
     and .slot == {position:"primary",agent:"opencode",provider:"opencode-go",
@@ -687,9 +700,12 @@ jq -e \
     and .stage == "CODE_REVIEW_LOOP" and .stageStartedAt == $status766
     and .problem == null)
   and ([.chains[] | select(.spec == 767)][0] | .state == "idle"
-    and .stage == "CODE_REVIEW_LOOP" and .stageStartedAt == $created767)
+    and .stage == "IMPLEMENT_SPEC" and .stageStartedAt == $started767)
+  and ([.chains[] | select(.spec == 768)][0] | .state == "failed"
+    and .stage == "IMPLEMENT_SPEC" and .stageStartedAt == $started768
+    and .problem == "retries exhausted")
 ' "$FIX/chains-launch-order.json" >/dev/null 2>&1 \
-  && ok "running Stage wins, later launch wins, status_ms sets start, finished_ms only orders and window/order/marker use corrected start" \
+  && ok "running Stage wins, later launch wins, status_ms sets start, later start orders ended Stages and a later finish never hides a failed Stage" \
   || bad "launch-order values: $(redact "$(cat "$FIX/chains-launch-order.json" 2>/dev/null)")"
 assert_no_secrets_in "launch-order response carries no planted secret" \
   "$FIX/chains-launch-order.json" "$PLANTED_KEY"
