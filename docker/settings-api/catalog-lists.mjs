@@ -13,10 +13,6 @@ import { loadModelsDevSnapshot } from './catalog-models-dev.mjs';
 import { createCatalogCache } from './catalog-cache.mjs';
 import { resolveProvider } from './catalog-provider.mjs';
 
-export { MODELS_DEV_PROVIDER_MAP, extractModelsDevProviders } from './catalog-models-dev.mjs';
-export { applyCatalogCacheOps } from './catalog-cache.mjs';
-export { cliProviderKey } from './catalog-provider.mjs';
-
 // Loads the whole catalog for one request/validation pass. CLI list attempts
 // run once per agent per call, models.dev is fetched at most once per call,
 // and both are cached in catalog_cache.

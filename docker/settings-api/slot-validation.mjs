@@ -17,6 +17,10 @@ function refusal(field, message, warnings = []) {
   return { refusal: { field, message }, warnings, refreshTarget: null };
 }
 
+export function modeWarningValue(modes) {
+  return [...new Set(modes)].join(',');
+}
+
 // The session-env lines one slot publishes. PATCH and import validate these
 // mapped values (provider-prefixed model and model-id modes included), not
 // only the raw inputs.
@@ -144,7 +148,7 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
       if (unknownModes.length > 0) {
         warnings.push({
           field: 'modes',
-          value: [...new Set(unknownModes)].join(','),
+          value: modeWarningValue(unknownModes),
           message: 'mode support is not known',
         });
       }

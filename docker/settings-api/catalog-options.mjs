@@ -9,7 +9,7 @@ import {
   rowToSlot,
   slotKey,
 } from './slot-store.mjs';
-import { validateSlotAgainstCatalog } from './slot-validation.mjs';
+import { modeWarningValue, validateSlotAgainstCatalog } from './slot-validation.mjs';
 
 export function optionsResponse(catalog) {
   return {
@@ -41,7 +41,7 @@ export function optionsResponse(catalog) {
 
 function refusalWarning(slot, refusal) {
   const value = refusal.field === 'modes'
-    ? [...new Set(slot.modes)].join(',')
+    ? modeWarningValue(slot.modes)
     : (slot[refusal.field] ?? null);
   return { field: refusal.field, value, message: refusal.message };
 }
