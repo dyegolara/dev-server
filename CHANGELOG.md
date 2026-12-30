@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.4
+## 2.4.5
 
 Among a Chain's ended Stages, the chains snapshot served at `GET /v1/chains`
 now reports the current Stage as the latest started, not the latest finished.
