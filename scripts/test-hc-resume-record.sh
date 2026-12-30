@@ -52,6 +52,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 export HC_RESUME_RECORD_FILE="$FIX/record.json"
+export HC_UPGRADE_HOLD_FILE="$FIX/hc-upgrade-hold"
 export HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh"
 export HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh"
 export HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock"
@@ -360,6 +361,70 @@ client_calls=$(wc -l <"$FIX/fixtures/calls.log" | tr -d ' ')
   || bad "lock held but hc ran (ls=$ls_calls client=$client_calls)"
 release_lock_holder
 wait "$lock_holder" 2>/dev/null || true
+
+echo "== watcher tick does nothing under a valid upgrade hold =="
+rm -f "$HC_UPGRADE_HOLD_FILE"
+printf '%s\n' "$(( $(date +%s) + 600 ))" >"$HC_UPGRADE_HOLD_FILE"
+write_ls '{"terminals":[]}'
+jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",
+  argv:["grok","--resume","s-hold"],labels:{"herdr.space":"spHold","herdr.tab":"tbHold"}}]}' \
+  >"$HC_RESUME_RECORD_FILE"
+fake_hc_doc_seed "$FIX/fixtures" herdr-app '{"spaces":[]}' 7
+record_before="$(cat "$HC_RESUME_RECORD_FILE")"
+doc_before="$(cat "$FIX/fixtures/docs/herdr-app.json")"
+: >"$FIX/fixtures/calls.log"
+: >"$FIX/fixtures/send.log"
+: >"$FIX/fixtures/ls.log"
+rm -f "$FIX/fixtures/connect.log"
+declare -gA HC_RESUME_PENDING=()
+hold_err="$FIX/hold-err"
+tick 2>"$hold_err"
+hold_rc=$?
+[ "$hold_rc" -eq 0 ] && [ ! -s "$FIX/fixtures/calls.log" ] \
+  && [ ! -s "$FIX/fixtures/send.log" ] && [ ! -s "$FIX/fixtures/ls.log" ] \
+  && [ "$(cat "$HC_RESUME_RECORD_FILE")" = "$record_before" ] \
+  && [ "$(cat "$FIX/fixtures/docs/herdr-app.json")" = "$doc_before" ] \
+  && [ ! -s "$hold_err" ] \
+  && ok "watcher tick under a valid upgrade hold does nothing" \
+  || bad "hold tick rc=$hold_rc calls=$(tr '\n' '|' <"$FIX/fixtures/calls.log") record_changed=$([ "$(cat "$HC_RESUME_RECORD_FILE")" = "$record_before" ] && echo no || echo yes) err=$(cat "$hold_err" 2>/dev/null)"
+
+echo "== watcher sees no hold and runs again after it is removed =="
+rm -f "$HC_UPGRADE_HOLD_FILE"
+: >"$FIX/fixtures/calls.log"
+declare -gA HC_RESUME_PENDING=()
+tick
+grep -q '^run ' "$FIX/fixtures/calls.log" \
+  && ok "watcher runs again after the hold is removed" \
+  || bad "no run after hold removed: $(tr '\n' '|' <"$FIX/fixtures/calls.log")"
+
+for hold_state in expired empty unreadable; do
+  rm -f "$HC_UPGRADE_HOLD_FILE"
+  case "$hold_state" in
+    expired) printf '%s\n' "$(( $(date +%s) - 10 ))" >"$HC_UPGRADE_HOLD_FILE" ;;
+    empty) : >"$HC_UPGRADE_HOLD_FILE" ;;
+    unreadable) printf 'not-a-number\n' >"$HC_UPGRADE_HOLD_FILE" ;;
+  esac
+  write_ls '{"terminals":[]}'
+  jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",
+    argv:["grok","--resume","s-hold"],labels:{"herdr.space":"spHold","herdr.tab":"tbHold"}}]}' \
+    >"$HC_RESUME_RECORD_FILE"
+  : >"$FIX/fixtures/calls.log"
+  : >"$FIX/fixtures/send.log"
+  : >"$FIX/fixtures/ls.log"
+  : >"$FIX/fixtures/run.log"
+  declare -gA HC_RESUME_PENDING=()
+  err_file="$FIX/hold-$hold_state.err"
+  tick 2>"$err_file"
+  tick 2>>"$err_file"
+  runs="$(grep -c '^run ' "$FIX/fixtures/calls.log" || true)"
+  logs="$(grep -c 'ignoring upgrade hold' "$err_file" || true)"
+  [ "$runs" -eq 1 ] && [ "$logs" -eq 1 ] \
+    && grep -q "ignoring upgrade hold: $hold_state" "$err_file" \
+    && ok "watcher ignores a $hold_state hold, logs it once and works again" \
+    || bad "$hold_state hold runs=$runs logs=$logs err=$(cat "$err_file" 2>/dev/null) calls=$(tr '\n' '|' <"$FIX/fixtures/calls.log")"
+done
+rm -f "$HC_UPGRADE_HOLD_FILE"
+rm -rf "$FIX/fixtures/docs" "$FIX/fixtures/connect.log"
 
 echo "== refresh lock releases after wrapped command's core stays alive =="
 : >"$CORE_PIDS_FILE"

@@ -198,6 +198,9 @@ deploy_snapshot_pre_recreate "$CONTAINER_NAME" "$BUILD_CONTEXT" \
   "${DEVSERVER_DEPLOY_SNAPSHOT:-}" "$DEPLOY_SNAPSHOT_FLAG" || exit $?
 if [ "$UPGRADE_SECOND_LOOK" = 1 ]; then
   deploy_snapshot_busy_second_look "$CONTAINER_NAME" "$DEVSERVER_USER" "$BUILD_CONTEXT" || exit $?
+  # Renew the upgrade hold after the build and last busy check, right before
+  # the old container is removed; a plain deploy.sh never takes a hold.
+  deploy_snapshot_renew_upgrade_hold "$CONTAINER_NAME" "$BUILD_CONTEXT" || exit 1
 fi
 # Set -prev after the last check and right before removing the container, so a
 # failed upgrade after the recreate still names the image that was running.
