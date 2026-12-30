@@ -433,6 +433,7 @@ apply_agent_defaults
 link_skill_packs
 apply_skill_commands
 ensure_hc_volume_copy
+session_env_clear_hc_revisions
 publish_settings_env "$@"
 dev_env_retire_legacy_file /config
 start_settings_api "$@"

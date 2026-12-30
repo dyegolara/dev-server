@@ -415,6 +415,16 @@ prog = inner[0]
 if prog == "id": print(1000); sys.exit(0)
 if prog == "ps": print("sshd -D"); sys.exit(0)
 if prog == "test": sys.exit(1 if gone(inner[-1]) else 0)
+if prog == "cat":
+    if len(inner) > 1 and inner[1] == "/run/dev-server/settings-api-status.json":
+        status_path = os.environ.get("FAKE_DOCKER_STATUS_FILE", "")
+        if status_path and os.path.isfile(status_path):
+            sys.stdout.write(open(status_path).read())
+        else:
+            print(json.dumps({"ok": True, "savedRevision": 0, "publishedRevision": 0,
+                              "hcRefresh": {"state": "applied", "reason": None}}))
+        sys.exit(0)
+    die("fake docker exec: unhandled cat " + " ".join(inner[1:]))
 if prog == "pgrep": sys.exit(1)
 if prog == "readlink": sys.exit(1)
 if prog == "mkdir":
