@@ -125,9 +125,12 @@ REST GET routes (`GET /v1/status`, `GET /v1/settings`, `GET /v1/options`,
 change nothing. A missing or wrong token gets `401` with no detail. Equal
 resolved read and admin tokens refuse to start. The read token prevents
 accidents only: it is not a security boundary, because the dev user has
-`sudo` and an agent that sets out to read the admin token can. Never print a
-token or a provider key. The `dev-server-api` skill has REST and MCP examples,
-the client registration commands and the read token's limits. Traffic is
+`sudo` and an agent that sets out to read the admin token can. Never print any
+token or a provider key. The read token may live in the client config created
+by the registration commands in the `dev-server-api` skill; the admin token
+and provider keys are never printed or copied into home files. The
+`dev-server-api` skill has REST and MCP examples, the client registration
+commands and the read token's limits. Traffic is
 plain HTTP: use a proxy with HTTPS outside a trusted network and do not expose
 the port to the internet. Endpoints:
 `GET /v1/options`, `GET /v1/settings`, `PATCH /v1/settings`,
@@ -210,7 +213,9 @@ session env file; change them through the settings API, not by editing
   keys (`GH_TOKEN`, `GITHUB_TOKEN`, `GEMINI_API_KEY`,
   `CLAUDE_CODE_OAUTH_TOKEN`, `COPILOT_PROVIDER_*`, `COPILOT_MODEL`, Pi
   identity) stay deploy-time values and are never written to the volume. Never
-  copy keys or either API token into files in the home.
+  copy injected keys, the admin token or provider keys into files in the home;
+  the read token may live only in the client config created by the
+  registration commands in the `dev-server-api` skill.
 
 ## Check the environment with doctor
 
