@@ -20,8 +20,7 @@ import {
   modeMetadata,
   supportedModesForModel,
 } from './catalog-validation.mjs';
-import { envPositiveInt } from './validation.mjs';
-import { DEFAULTS } from './runtime.mjs';
+import { DEFAULTS, resolveRuntimeOptions } from './runtime.mjs';
 
 export const DEFAULT_MODELS_DEV_URL = DEFAULTS.modelsDevUrl;
 export const DEFAULT_CACHE_TTL_MS = DEFAULTS.cacheTtlMs;
@@ -79,7 +78,7 @@ function parseDevId(raw, fallback) {
 // The CLI model lists run as the dev user: dev home, user and PATH with the
 // volume bin directories ahead of the system PATH, and every DEVSERVER_*
 // deploy variable stripped.
-function devUserEnvironment(env = process.env) {
+function devUserEnvironment(env = process.env, options = resolveRuntimeOptions(env)) {
   const merged = {};
   if (env && typeof env === 'object') {
     for (const [name, value] of Object.entries(env)) {
@@ -87,7 +86,7 @@ function devUserEnvironment(env = process.env) {
       merged[name] = String(value);
     }
   }
-  const home = merged.DEVSERVER_HOME || DEFAULT_DEV_HOME;
+  const home = options.volumeRoot || DEFAULT_DEV_HOME;
   const user = merged.DEVSERVER_USER || DEFAULT_DEV_USER;
   const uid = parseDevId(merged.DEVSERVER_UID, DEFAULT_DEV_UID);
   const gid = parseDevId(merged.DEVSERVER_GID, uid);
@@ -321,7 +320,16 @@ async function fetchModelsDev(fetchImpl, url, timeoutMs) {
   }
 }
 
-async function loadModelsDevSnapshot({ cache, env, refresh, ttlMs, nowIso, nowMs, fetchImpl, timeoutMs }) {
+async function loadModelsDevSnapshot({
+  cache,
+  modelsDevUrl,
+  refresh,
+  ttlMs,
+  nowIso,
+  nowMs,
+  fetchImpl,
+  timeoutMs,
+}) {
   const row = cache.read('modelsdev');
   const cachedProviders = parseSnapshotPayload(row);
   if (!refresh && cachedProviders && isFresh(row.fetched_at, nowMs, ttlMs)) {
@@ -333,9 +341,7 @@ async function loadModelsDevSnapshot({ cache, env, refresh, ttlMs, nowIso, nowMs
       problem: row.problem ?? null,
     };
   }
-  const configuredUrl = env && typeof env.SETTINGS_API_MODELS_DEV_URL === 'string'
-    ? env.SETTINGS_API_MODELS_DEV_URL.trim()
-    : '';
+  const configuredUrl = typeof modelsDevUrl === 'string' ? modelsDevUrl.trim() : '';
   const url = configuredUrl || DEFAULT_MODELS_DEV_URL;
   try {
     const data = await fetchModelsDev(fetchImpl, url, timeoutMs);
@@ -629,6 +635,7 @@ async function resolveProvider({
 export async function loadCatalog({
   db,
   env = process.env,
+  options,
   refresh = false,
   now = new Date(),
   fetchFn,
@@ -637,9 +644,11 @@ export async function loadCatalog({
   cliAttempts: sharedCliAttempts,
   cliResolvedProviders: sharedCliResolvedProviders,
 } = {}) {
-  const ttlMs = envPositiveInt(env, 'SETTINGS_API_CACHE_TTL_MS', DEFAULT_CACHE_TTL_MS);
-  const cliTimeoutMs = envPositiveInt(env, 'SETTINGS_API_CLI_TIMEOUT_MS', DEFAULT_CLI_TIMEOUT_MS);
-  const devTimeoutMs = envPositiveInt(env, 'SETTINGS_API_MODELS_DEV_TIMEOUT_MS', DEFAULT_MODELS_DEV_TIMEOUT_MS);
+  // Env knobs are resolved once by runtime.mjs with validation.mjs's envPositiveInt.
+  const opts = options ?? resolveRuntimeOptions(env);
+  const ttlMs = opts.cacheTtlMs;
+  const cliTimeout = opts.cliTimeoutMs;
+  const devTimeoutMs = opts.modelsDevTimeoutMs;
   const nowDate = now instanceof Date ? now : new Date(now);
   if (Number.isNaN(nowDate.getTime())) throw new Error('invalid catalog time');
   const nowIso = nowDate.toISOString();
@@ -647,7 +656,7 @@ export async function loadCatalog({
   const fetchImpl = fetchFn ?? globalThis.fetch;
   const cache = createCatalogCache(db, { defer: Boolean(deferCache), ops: cacheOps });
 
-  const dev = devUserEnvironment(env);
+  const dev = devUserEnvironment(env, opts);
   const installed = {};
   for (const def of AGENT_DEFS) installed[def.id] = findExecutable(def.binary, dev.env) !== null;
 
@@ -656,7 +665,7 @@ export async function loadCatalog({
     if (!snapshotPromise) {
       snapshotPromise = loadModelsDevSnapshot({
         cache,
-        env,
+        modelsDevUrl: opts.modelsDevUrl,
         refresh: Boolean(refresh),
         ttlMs,
         nowIso,
@@ -690,7 +699,7 @@ export async function loadCatalog({
             installed,
             cliAttempts,
             cliResolvedProviders,
-            cliTimeoutMs,
+            cliTimeoutMs: cliTimeout,
             dev,
             getSnapshot,
           })
