@@ -491,9 +491,6 @@ export async function collectChains({
       ? foreground.pid
       : null;
     const pid = Number.isInteger(body.pid) && body.pid > 0 ? body.pid : null;
-    const finishedMs = typeof body.finished_ms === 'number' && Number.isFinite(body.finished_ms)
-      ? body.finished_ms
-      : null;
     const statusMs = typeof body.status_ms === 'number' && Number.isFinite(body.status_ms)
       ? body.status_ms
       : null;
@@ -504,7 +501,6 @@ export async function collectChains({
       spec: parsedName.spec,
       stage: parsedName.stage,
       createdMs: body.created_ms,
-      finishedMs,
       statusMs,
       state: typeof body.state === 'string' ? body.state : '',
       pid,
@@ -547,31 +543,21 @@ export async function collectChains({
           running: true,
           launchPid: launch.pid,
           stageStartedMs: startMs,
-          orderMs: startMs,
         };
       }
       let startMs = terminal.createdMs;
       if (Number.isFinite(terminal.statusMs) && terminal.statusMs > startMs) {
         startMs = terminal.statusMs;
       }
-      // A finished terminal's finish time only orders ended Stages; the Stage
-      // start used for window, sort and marker freshness never moves to it.
-      const orderMs = terminal.state === 'finished'
-        && Number.isFinite(terminal.finishedMs)
-        && terminal.finishedMs > startMs
-        ? terminal.finishedMs
-        : startMs;
       return {
         ...terminal,
         running: false,
         launchPid: null,
         stageStartedMs: startMs,
-        orderMs,
       };
     });
     const isNewerStage = (a, b) => {
       if (a.running !== b.running) return a.running;
-      if (a.orderMs !== b.orderMs) return a.orderMs > b.orderMs;
       if (a.stageStartedMs !== b.stageStartedMs) return a.stageStartedMs > b.stageStartedMs;
       return a.createdMs > b.createdMs;
     };
