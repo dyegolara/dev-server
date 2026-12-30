@@ -40,7 +40,8 @@ server sessions. It implements protocol 2026-07-28 and answers the
 `initialize` handshake of 2025-11-25 and 2025-06-18 for older clients;
 `GET /mcp` and `DELETE /mcp` get `405`, and requests with an `Origin` header
 get `403`. The tools `get_status`, `list_chains`, `get_settings` and
-`get_options` call the same functions as the REST reads, and `update_settings`
+`get_options` call the same functions as the REST reads (`GET /v1/status`,
+`GET /v1/chains`, `GET /v1/settings`, `GET /v1/options`), and `update_settings`
 mirrors `PATCH /v1/settings` with the optional `revision` for the admin token.
 Provider keys stay on the REST key routes, and a refused change returns an
 `isError` tool result naming the field.

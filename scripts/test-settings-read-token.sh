@@ -261,47 +261,28 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 start_server() { # <root> <log> <mirror-file> [env assignment...]
   local root="$1" log="$2" mirror="$3"
   shift 3
-  settings_api_start ACTIVE_PID PORT "$log" "$NODE_BIN" "$DIR/docker/settings-api/server.mjs" \
+  settings_api_start_fixture ACTIVE_PID PORT "$log" "$NODE_BIN" \
+    "$root" "$FIX/run" "$FIX/version" "$DIR/entrypoint.sh" \
+    "$FIX/run/env" "$mirror" "$FIX/hc-ok" \
     HOME="$FIX/home" \
     PATH="$FIX/cleanbin:/usr/bin:/bin" \
-    SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
     "$@" \
     -- \
-    --volume-root "$root" \
-    --version-file "$FIX/version" \
-    --entrypoint "$DIR/entrypoint.sh" \
-    --status-file "$FIX/run/settings-api-status.json" \
-    --session-env-file "$FIX/run/env" \
-    --session-env-state "$FIX/run/dev-env-state.json" \
-    --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
-    --read-token-mirror-file "$mirror" \
     --models-dev-url "http://127.0.0.1:9/api.json" \
     --cli-timeout-ms 200 \
     --models-dev-timeout-ms 200 \
     --chains-proc-root "$FIX/proc" \
     --chains-hc-timeout-ms 300 \
-    --cache-ttl-ms 60000 \
-    --test-harness --hc-binary "$FIX/hc-ok"
+    --cache-ttl-ms 60000
 }
 
 HTTP_CODE=""
 HTTP_BODY="$FIX/http.body"
 do_request() { # <method> <path> <auth-or-dash> [body-file-or-literal]
   local method="$1" path="$2" auth="$3" body="${4:-}"
-  local -a args=(-sS -o "$HTTP_BODY" -w '%{http_code}' -X "$method")
-  if [ "$auth" != "-" ]; then
-    args+=(-H "Authorization: Bearer $auth")
-  fi
-  if [ -n "$body" ]; then
-    if [ -f "$body" ]; then
-      args+=(-H 'Content-Type: application/json' --data-binary "@$body")
-    else
-      args+=(-H 'Content-Type: application/json' --data-binary "$body")
-    fi
-  fi
-  HTTP_CODE="$(curl "${args[@]}" "http://127.0.0.1:${PORT}${path}" 2>/dev/null || true)"
+  settings_api_http_request "$HTTP_BODY" - "$method" "$path" "$auth" "$body"
 }
-body_size() { wc -c < "$HTTP_BODY" | tr -d ' '; }
+body_size() { settings_api_body_size "$HTTP_BODY"; }
 
 # ---- 3. deploy env tokens, two-level REST authorization --------------------
 echo "== deploy env tokens and two-level REST authorization =="
@@ -625,6 +606,33 @@ grep -qi 'accidents' "$DIR/docs/PITFALLS.md" \
 grep -qi 'not a security boundary' "$DIR/docs/PITFALLS.md" \
   && ok "PITFALLS says the read token is not a security boundary" \
   || bad "PITFALLS does not call the read token not a security boundary"
+flat_env_skill="$(tr '\n' ' ' < "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" | tr -s ' ')"
+if printf '%s' "$flat_env_skill" | grep -qF 'REST routes and `POST /mcp` need `Authorization: Bearer <token>`; `GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the `Origin` check.'; then
+  ok "environment skill scopes the token rule to REST and POST /mcp, with GET/DELETE /mcp 405 before authentication"
+else
+  bad "environment skill does not state the 405-before-authentication rule for GET/DELETE /mcp"
+fi
+if printf '%s' "$flat_env_skill" | grep -qF 'Every request needs `Authorization: Bearer <token>`'; then
+  bad "environment skill still claims every request needs the token"
+else
+  ok "environment skill no longer claims every request needs the token"
+fi
+flat_pitfalls="$(tr '\n' ' ' < "$DIR/docs/PITFALLS.md" | tr -s ' ')"
+if printf '%s' "$flat_pitfalls" | grep -qF 'REST routes and `POST /mcp` need `Authorization: Bearer <token>`; `GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the `Origin` check.'; then
+  ok "PITFALLS scopes the token rule to REST and POST /mcp, with GET/DELETE /mcp 405 before authentication"
+else
+  bad "PITFALLS does not state the 405-before-authentication rule for GET/DELETE /mcp"
+fi
+if printf '%s' "$flat_pitfalls" | grep -qF 'Every request needs `Authorization: Bearer <token>`'; then
+  bad "PITFALLS still claims every request needs the token"
+else
+  ok "PITFALLS no longer claims every request needs the token"
+fi
+check_doc "GLOSSARY defines the admin token and read token" \
+  "$DIR/GLOSSARY.md" '**Admin token**:' '**Read token**:' \
+  'DEVSERVER_API_TOKEN' '/config/.dev-server/api/token' \
+  'DEVSERVER_API_READ_TOKEN' '/run/dev-server/api-read-token' \
+  'not a security boundary'
 
 echo
 echo "PASS=$pass FAIL=$fail"

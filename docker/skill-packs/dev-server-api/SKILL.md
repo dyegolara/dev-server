@@ -31,8 +31,9 @@ token.
 
 MCP speaks protocol `2026-07-28` (stateless, single JSON responses, no SSE or
 server sessions) and the `initialize` handshake of `2025-11-25` and
-`2025-06-18` for older clients. A request with an `Origin` header gets `403`;
-`GET /mcp` and `DELETE /mcp` get `405`.
+`2025-06-18` for older clients. `POST /mcp` refuses a request with an `Origin`
+header with `403` after authentication; `GET /mcp` and `DELETE /mcp` answer
+`405` before authentication and before the `Origin` check.
 
 ## The read token
 

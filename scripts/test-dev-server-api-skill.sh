@@ -90,6 +90,11 @@ if [ -f "$SKILL" ]; then
     "skill authenticates examples with the read token file"
   has "$SKILL" 'http://127.0.0.1:7322/mcp' \
     "skill names the MCP endpoint URL"
+  if tr '\n' ' ' < "$SKILL" | tr -s ' ' | grep -qF '`GET /mcp` and `DELETE /mcp` answer `405` before authentication'; then
+    ok "skill says GET/DELETE /mcp answer 405 before authentication"
+  else
+    bad "skill does not state GET/DELETE /mcp answer 405 before authentication"
+  fi
   has "$SKILL" '"jsonrpc":"2.0"' \
     "skill gives a JSON-RPC MCP example"
   has "$SKILL" '"tools/call"' \
@@ -163,6 +168,23 @@ if [ -f "$ADR" ]; then
   else
     bad "ADR does not record the one-token amendment of ADR-0022"
   fi
+  flat_adr="$(tr '\n' ' ' < "$ADR" | tr -s ' ')"
+  if printf '%s' "$flat_adr" | grep -qF '`GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the `Origin` check'; then
+    ok "ADR records GET/DELETE /mcp 405 before authentication and Origin"
+  else
+    bad "ADR does not record GET/DELETE /mcp 405 before authentication and Origin"
+  fi
+  if printf '%s' "$flat_adr" | grep -qF 'every request still'; then
+    bad "ADR still claims every request needs the token"
+  else
+    ok "ADR no longer claims every request needs the token"
+  fi
+  flat_adr22="$(tr '\n' ' ' < "$DIR/docs/adr/0022-dev-server-owns-its-settings.md" | tr -s ' ')"
+  if printf '%s' "$flat_adr22" | grep -qF '`GET /mcp` and `DELETE /mcp`, which answer `405` before authentication'; then
+    ok "ADR-0022 status records the 405-before-authentication amendment for GET/DELETE /mcp"
+  else
+    bad "ADR-0022 status does not point at the 405-before-authentication amendment"
+  fi
 fi
 echo "== ADR-0016 records the /run/dev-server traversal mode =="
 pam="$DIR/docs/adr/0016-dev-env-arrives-through-pam.md"
@@ -189,4 +211,4 @@ has "$DIR/docs/adr/0022-dev-server-owns-its-settings.md" 'ADR-0023' \
 
 echo
 echo "PASS=$pass FAIL=$fail"
-[ "$fail" -eq 0 ]
+exit "$fail"

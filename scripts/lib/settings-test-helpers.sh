@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # settings-test-helpers.sh - shared helpers for the settings API shell tests:
-# secret redaction, shared test digests, API process start/stop and status wait.
-# Source after defining ok/bad; tests add fake secrets to SENSITIVE before
-# printing diagnostics.
+# secret redaction, shared test digests, API fixture start/stop, HTTP requests
+# and status wait. Source after defining ok/bad and DIR; tests add fake secrets
+# to SENSITIVE before printing diagnostics.
 
 # Every fake secret stays in this list and is redacted before diagnostics.
 SENSITIVE=()
@@ -109,6 +109,72 @@ settings_api_start() {
     return 1
   fi
 }
+
+# settings_api_start_fixture <pid-var> <port-var> <log> <node> <root>
+#   <run-dir> <version-file> <entrypoint> <session-env-file> <mirror-file>
+#   <hc-binary> [env assignment...] [-- server-arg...]
+# Starts server.mjs with the flags shared by the settings shell tests; status,
+# state and lock files live under <run-dir>.
+settings_api_start_fixture() {
+  local pid_var="$1" port_var="$2" log="$3" node_bin="$4" root="$5"
+  local run_dir="$6" version_file="$7" entrypoint="$8" session_env_file="$9"
+  local mirror_file="${10}" hc_binary="${11}"
+  shift 11
+  local -a env_args=() server_args=()
+  local sep=0 arg
+  for arg in "$@"; do
+    if [ "$sep" -eq 1 ]; then
+      server_args+=("$arg")
+    elif [ "$arg" = "--" ]; then
+      sep=1
+    else
+      env_args+=("$arg")
+    fi
+  done
+  settings_api_start "$pid_var" "$port_var" "$log" "$node_bin" \
+    "$DIR/docker/settings-api/server.mjs" \
+    SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
+    "${env_args[@]}" \
+    -- \
+    --volume-root "$root" \
+    --version-file "$version_file" \
+    --entrypoint "$entrypoint" \
+    --status-file "$run_dir/settings-api-status.json" \
+    --session-env-file "$session_env_file" \
+    --session-env-state "$run_dir/dev-env-state.json" \
+    --hc-refresh-lock-file "$run_dir/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$mirror_file" \
+    --test-harness --hc-binary "$hc_binary" \
+    "${server_args[@]}"
+}
+
+# settings_api_http_request <body-file> <headers-file-or-dash> <method>
+#   <path> <auth-or-dash> <body-literal-or-file-or-empty> [header...]
+# Sends one request to 127.0.0.1:$PORT and sets HTTP_CODE.
+settings_api_http_request() {
+  local body_file="$1" headers_file="$2" method="$3" path="$4"
+  local auth="$5" body="${6:-}"
+  shift 6
+  local -a args=(-sS -o "$body_file" -w '%{http_code}' -X "$method")
+  if [ "$headers_file" != "-" ]; then
+    args+=(-D "$headers_file")
+  fi
+  if [ "$auth" != "-" ]; then
+    args+=(-H "Authorization: Bearer $auth")
+  fi
+  if [ -n "$body" ]; then
+    if [ -f "$body" ]; then
+      args+=(-H 'Content-Type: application/json' --data-binary "@$body")
+    else
+      args+=(-H 'Content-Type: application/json' --data-binary "$body")
+    fi
+  fi
+  local h
+  for h in "$@"; do args+=(-H "$h"); done
+  HTTP_CODE="$(curl "${args[@]}" "http://127.0.0.1:${PORT}${path}" 2>/dev/null || true)"
+}
+
+settings_api_body_size() { wc -c < "$1" | tr -d ' '; }
 
 # settings_api_wait_status <port> <token> <out-file> <jq-filter> [attempts]
 settings_api_wait_status() {

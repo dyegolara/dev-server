@@ -109,10 +109,11 @@ inside the container; `DEVSERVER_API_PORT` publishes it from `deploy.sh` only
 when set, and `DEVSERVER_API_BIND` (and `docker-compose.yml`) defaults to
 `127.0.0.1`.
 
-Every request needs `Authorization: Bearer <token>`. There are two token
-levels. The admin token is `DEVSERVER_API_TOKEN` when set in the deploy env,
-otherwise the first boot generates it at `/config/.dev-server/api/token`
-(root-only; read it over SSH with `sudo cat /config/.dev-server/api/token`),
+REST routes and `POST /mcp` need `Authorization: Bearer <token>`; `GET /mcp`
+and `DELETE /mcp` answer `405` before authentication and before the `Origin`
+check. There are two token levels. The admin token is `DEVSERVER_API_TOKEN`
+when set in the deploy env, otherwise the first boot generates it at
+`/config/.dev-server/api/token` (root-only; read it over SSH with `sudo cat /config/.dev-server/api/token`),
 and has full access. The read token is `DEVSERVER_API_READ_TOKEN` when set in
 the deploy env, otherwise the first boot generates it at
 `/config/.dev-server/api/read-token` (root-only); every start mirrors the

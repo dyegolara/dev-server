@@ -3,7 +3,10 @@
 ## Status
 
 Accepted (2026-12-30). Amends the one-token part of ADR-0022 decision 2: the
-Settings API now has an admin token and a read token.
+Settings API now has an admin token and a read token. It also amends decision
+2's every-request authentication rule for `/mcp`: REST routes and `POST /mcp`
+need `Authorization: Bearer <token>`, while `GET /mcp` and `DELETE /mcp`
+answer `405` before authentication and before the `Origin` check.
 It also amends the `/run/dev-server` mode rule in ADR-0016: the directory is
 root-owned `0711` (traverse-only) so the dev user reaches the mirrored read
 token. Decisions 1 to 7 record the MCP endpoint and the read token; the agent
@@ -29,8 +32,9 @@ read state and give authorized clients a standard way to change settings.
 2. **Protocol.** Implement 2026-07-28, which has no sessions, with single JSON
    responses and no SSE. Also answer the `initialize` handshake of 2025-11-25
    and 2025-06-18, without a session id, for older clients. Other versions get
-   the error that the specification defines. `GET /mcp` and `DELETE /mcp` get
-   `405`.
+   the error that the specification defines. `GET /mcp` and `DELETE /mcp`
+   answer `405` before authentication and before the `Origin` check; `POST /mcp`
+   authenticates first and then refuses an `Origin` header with `403`.
 
 3. **Tools.**
 
@@ -71,13 +75,15 @@ read state and give authorized clients a standard way to change settings.
 
 ## Consequences
 
-- ADR-0022 decision 2's single-token rule is amended: every request still
-  needs `Authorization: Bearer <token>`, but the token is either the admin
-  token (`DEVSERVER_API_TOKEN` or `/config/.dev-server/api/token`, full access)
-  or the read token (`DEVSERVER_API_READ_TOKEN` or
+- ADR-0022 decision 2 is amended: REST routes and `POST /mcp` need
+  `Authorization: Bearer <token>`, but the token is either the admin token
+  (`DEVSERVER_API_TOKEN` or `/config/.dev-server/api/token`, full access) or
+  the read token (`DEVSERVER_API_READ_TOKEN` or
   `/config/.dev-server/api/read-token`, mirrored to
-  `/run/dev-server/api-read-token`). The admin token keeps its value, location
-  and full access. REST stays as it is for the admin token; the read token is
+  `/run/dev-server/api-read-token`). `GET /mcp` and `DELETE /mcp` answer `405`
+  before authentication and before the `Origin` check, so they are exempt from
+  the every-request token rule. The admin token keeps its value, location and
+  full access. REST stays as it is for the admin token; the read token is
   accepted on REST GET routes and MCP read tools.
 - The image ships the `dev-server-api` skill beside the other `dev-server-*`
   skills: what an agent can read, where the read token lives, one REST and one

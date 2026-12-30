@@ -5,7 +5,9 @@
 Accepted (2026-12-24). Supersedes the dashboard parts of ADR-0016 and amends
 ADR-0002, which forbids keys in the volume. Amended by ADR-0023 (2026-12-30):
 the one-token rule in decision 2 is replaced by an admin token and a read
-token.
+token, and decision 2's every-request authentication rule is amended for
+`GET /mcp` and `DELETE /mcp`, which answer `405` before authentication and
+before the `Origin` check; REST routes and `POST /mcp` still need the token.
 
 ## Context
 

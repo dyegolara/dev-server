@@ -15,17 +15,6 @@ export function toolOutcome(data, isError = false) {
   return { data, isError: Boolean(isError) };
 }
 
-function typeMatches(value, type) {
-  if (type === 'boolean') return typeof value === 'boolean';
-  if (type === 'string') return typeof value === 'string';
-  if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
-  if (type === 'integer') return Number.isInteger(value);
-  if (type === 'array') return Array.isArray(value);
-  if (type === 'object') return isPlainObject(value);
-  if (type === 'null') return value === null;
-  return true;
-}
-
 function invalidArgument(tool, args) {
   const schema = tool?.inputSchema;
   const properties = schema?.properties;
@@ -35,8 +24,10 @@ function invalidArgument(tool, args) {
       if (schema.additionalProperties === false) return { name, unknown: true };
       continue;
     }
+    // Read tools declare only boolean arguments; update_settings keeps the
+    // shared PATCH validation for its richer schema.
     const type = isPlainObject(properties[name]) ? properties[name].type : undefined;
-    if (typeof type === 'string' && !typeMatches(value, type)) {
+    if (type === 'boolean' && typeof value !== 'boolean') {
       return { name, type };
     }
   }

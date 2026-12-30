@@ -98,27 +98,19 @@ start_server() { # <root> <log> [env assignment...]
   local path_env="${TEST_PATH_ENV:-$FIX/cleanbin:/usr/bin:/bin}"
   shift 2
   local session_env_file="${TEST_SESSION_ENV_FILE:-$FIX/run/env}"
-  settings_api_start ACTIVE_PID PORT "$log" "$NODE_BIN" "$DIR/docker/settings-api/server.mjs" \
+  settings_api_start_fixture ACTIVE_PID PORT "$log" "$NODE_BIN" \
+    "$root" "$FIX/run" "$FIX/version" "$DIR/entrypoint.sh" \
+    "$session_env_file" "$FIX/run/api-read-token" "$FIX/hc-ok" \
     HOME="$FIX/home" \
     PATH="$path_env" \
-    SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
     "$@" \
     -- \
-    --volume-root "$root" \
-    --version-file "$FIX/version" \
-    --entrypoint "$DIR/entrypoint.sh" \
-    --status-file "$FIX/run/settings-api-status.json" \
-    --session-env-file "$session_env_file" \
-    --session-env-state "$FIX/run/dev-env-state.json" \
-    --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
-    --read-token-mirror-file "$FIX/run/api-read-token" \
     --models-dev-url "$models_url" \
     --cli-timeout-ms 200 \
     --models-dev-timeout-ms 200 \
     --chains-proc-root "$FIX/proc" \
     --chains-hc-timeout-ms 300 \
-    --cache-ttl-ms 60000 \
-    --test-harness --hc-binary "$FIX/hc-ok"
+    --cache-ttl-ms 60000
 }
 
 HTTP_CODE=""
@@ -127,23 +119,10 @@ HTTP_HEADERS="$FIX/http.headers"
 http_request() { # <method> <path> <auth-or-dash> <body-literal-or-file-or-empty> [header...]
   local method="$1" path="$2" auth="$3" body="${4:-}"
   shift 4
-  local -a args=(-sS -D "$HTTP_HEADERS" -o "$HTTP_BODY" -w '%{http_code}' -X "$method")
-  if [ "$auth" != "-" ]; then
-    args+=(-H "Authorization: Bearer $auth")
-  fi
-  if [ -n "$body" ]; then
-    if [ -f "$body" ]; then
-      args+=(-H 'Content-Type: application/json' --data-binary "@$body")
-    else
-      args+=(-H 'Content-Type: application/json' --data-binary "$body")
-    fi
-  fi
-  local h
-  for h in "$@"; do args+=(-H "$h"); done
-  HTTP_CODE="$(curl "${args[@]}" "http://127.0.0.1:${PORT}${path}" 2>/dev/null || true)"
+  settings_api_http_request "$HTTP_BODY" "$HTTP_HEADERS" "$method" "$path" "$auth" "$body" "$@"
 }
 
-body_size() { wc -c < "$HTTP_BODY" | tr -d ' '; }
+body_size() { settings_api_body_size "$HTTP_BODY"; }
 header_value() { # <header-name>
   grep -i "^$1:" "$HTTP_HEADERS" 2>/dev/null | tail -1 | tr -d '\r' | sed 's/^[^:]*:[[:space:]]*//'
 }

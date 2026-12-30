@@ -82,37 +82,21 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 start_api() { # <root> <log> [env assignment...]
   local root="$1" log="$2"
   shift 2
-  settings_api_start ACTIVE_PID PORT "$log" node "$DIR/docker/settings-api/server.mjs" \
-    SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
-    "$@" \
-    -- \
-    --volume-root "$root" \
-    --version-file "$FIX/version" \
-    --entrypoint "$DIR/entrypoint.sh" \
-    --status-file "$root/settings-api-status.json" \
-    --session-env-file "$root/session-env" \
-    --session-env-state "$root/dev-env-state.json" \
-    --hc-refresh-lock-file "$root/hc-refresh-v2.lock" \
-    --read-token-mirror-file "$FIX/api-read-token" \
-    --test-harness --hc-binary "$FIX/hc-stub"
+  settings_api_start_fixture ACTIVE_PID PORT "$log" node \
+    "$root" "$root" "$FIX/version" "$DIR/entrypoint.sh" \
+    "$root/session-env" "$FIX/api-read-token" "$FIX/hc-stub" \
+    "$@"
 }
 
 HTTP_CODE=""
 HTTP_BODY=""
 do_request() { # <method> <path> <auth-or-dash> [body-file]
   local method="$1" path="$2" auth="$3" bodyfile="${4:-}"
-  local -a args=(-sS -o "$FIX/http.body" -w '%{http_code}' -X "$method")
-  if [ "$auth" != "-" ]; then
-    args+=(-H "Authorization: Bearer $auth")
-  fi
-  if [ -n "$bodyfile" ]; then
-    args+=(-H 'Content-Type: application/json' --data-binary "@$bodyfile")
-  fi
   HTTP_BODY="$FIX/http.body"
-  HTTP_CODE="$(curl "${args[@]}" "http://127.0.0.1:${PORT}${path}" 2>/dev/null || true)"
+  settings_api_http_request "$HTTP_BODY" - "$method" "$path" "$auth" "$bodyfile"
 }
 
-body_size() { wc -c < "$HTTP_BODY" | tr -d ' '; }
+body_size() { settings_api_body_size "$HTTP_BODY"; }
 
 # Node sqlite inspection helpers.
 db_query() { # <db-path> <sql>
