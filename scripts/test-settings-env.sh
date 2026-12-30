@@ -533,31 +533,24 @@ await check('import refusal skip log names variable and fixed reason without slo
   const { db } = freshDb('import-refusal-log');
   try {
     const logs = [];
-    const markers = [
-      'marker-model-grill',
-      'marker-effort-grill',
-      'marker-mode-grill',
-      'marker-model-dev-flow',
-      'marker-effort-dev-flow',
-      'marker-mode-dev-flow',
-      'marker-model-implement-spec',
-      'marker-mode-implement-spec',
-    ];
-    const result = deployImport.importDeployEnv(db, {
-      DEV_ENV_AGENT_GRILL: 'opencode',
-      DEV_ENV_PROVIDER_GRILL: 'anthropic',
+    const markers = {
       DEV_ENV_MODEL_GRILL: 'marker-model-grill',
       DEV_ENV_EFFORT_GRILL: 'marker-effort-grill',
       DEV_ENV_MODES_GRILL: 'marker-mode-grill',
-      DEV_ENV_AGENT_DEV_FLOW: 'claude-code',
-      DEV_ENV_PROVIDER_DEV_FLOW: 'anthropic',
       DEV_ENV_MODEL_DEV_FLOW: 'marker-model-dev-flow',
       DEV_ENV_EFFORT_DEV_FLOW: 'marker-effort-dev-flow',
       DEV_ENV_MODES_DEV_FLOW: 'marker-mode-dev-flow',
-      DEV_ENV_AGENT_IMPLEMENT_SPEC: 'opencode',
-      DEV_ENV_PROVIDER_IMPLEMENT_SPEC: 'opencode-go',
       DEV_ENV_MODEL_IMPLEMENT_SPEC: 'marker-model-implement-spec',
       DEV_ENV_MODES_IMPLEMENT_SPEC: 'marker-mode-implement-spec',
+    };
+    const result = deployImport.importDeployEnv(db, {
+      DEV_ENV_AGENT_GRILL: 'opencode',
+      DEV_ENV_PROVIDER_GRILL: 'anthropic',
+      ...markers,
+      DEV_ENV_AGENT_DEV_FLOW: 'claude-code',
+      DEV_ENV_PROVIDER_DEV_FLOW: 'anthropic',
+      DEV_ENV_AGENT_IMPLEMENT_SPEC: 'opencode',
+      DEV_ENV_PROVIDER_IMPLEMENT_SPEC: 'opencode-go',
     }, { log: (message) => logs.push(String(message)) });
     assert.equal(result.imported, true);
     assert.equal(result.written, 0);
@@ -567,7 +560,7 @@ await check('import refusal skip log names variable and fixed reason without slo
       'ignored deploy env slot IMPLEMENT_SPEC primary (DEV_ENV_MODES_IMPLEMENT_SPEC): modes are not supported',
     ]);
     const logText = logs.join('\n');
-    for (const marker of markers) {
+    for (const marker of Object.values(markers)) {
       assert.equal(logText.includes(marker), false, `skip log leaked slot value ${marker}`);
     }
     assert.equal(
