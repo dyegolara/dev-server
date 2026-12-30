@@ -22,7 +22,8 @@ import {
   slotEnvName,
 } from './settings.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 const AGENT_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
 // Reverse of the catalog's favored-provider relation: a provider named alone
@@ -65,7 +66,7 @@ function parseModes(raw) {
 export function importDeployEnv(
   db,
   env = process.env,
-  { log = () => {}, maxLine = DEFAULT_MAX_LINE } = {}
+  { log = () => {}, options, maxLine } = {}
 ) {
   const warn = (message) => {
     try {
@@ -73,11 +74,13 @@ export function importDeployEnv(
     } catch {}
   };
   const source = env && typeof env === 'object' ? env : {};
+  const opts = options ?? resolveRuntimeOptions(source, maxLine !== undefined ? { maxLine } : {});
+  const limit = opts.maxLine;
   const readGlobalProvider = (position) => {
     const name = GLOBAL_PROVIDER_VAR[position];
     const raw = source[name];
     if (typeof raw !== 'string' || raw === '') return null;
-    if (!encodableImportValue(name, raw, maxLine)) {
+    if (!encodableImportValue(name, raw, limit)) {
       warn(`ignored ${name}: value cannot be written to the session env`);
       return null;
     }
@@ -96,7 +99,7 @@ export function importDeployEnv(
         const name = slotEnvName(field, stage, position);
         const raw = source[name];
         if (typeof raw !== 'string' || raw === '') return null;
-        if (!encodableImportValue(name, raw, maxLine)) {
+        if (!encodableImportValue(name, raw, limit)) {
           warn(`ignored ${name}: value cannot be written to the session env`);
           return null;
         }
@@ -138,7 +141,7 @@ export function importDeployEnv(
       if (modesRaw) {
         const parsed = parseModes(modesRaw);
         const name = slotEnvName('MODES', stage, position);
-        if (parsed.length > 0 && encodableImportValue(name, parsed.join(','), maxLine)) {
+        if (parsed.length > 0 && encodableImportValue(name, parsed.join(','), limit)) {
           modes = parsed;
         } else {
           warn(`ignored ${name}: value cannot be written to the session env`);
@@ -161,7 +164,7 @@ export function importDeployEnv(
         effort,
         modes,
       };
-      let encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine });
+      let encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       let skipEncoding = false;
       while (encodingFailures.length > 0) {
         const failure = encodingFailures[0];
@@ -176,7 +179,7 @@ export function importDeployEnv(
           skipEncoding = true;
           break;
         }
-        encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine });
+        encodingFailures = validateSlotEnvEncoding(slot, { stage, position, maxLine: limit });
       }
       if (skipEncoding) continue;
       // Same rules as PATCH: refuse/skip what static catalog data proves wrong
@@ -209,7 +212,7 @@ export function importDeployEnv(
     }
     if (chosen === null) continue;
     const documented = PROVIDER_KEY_VARS[provider];
-    if (!encodableImportValue(documented, chosen, maxLine)) {
+    if (!encodableImportValue(documented, chosen, limit)) {
       warn(`ignored ${chosenName}: value cannot be written to the session env`);
       continue;
     }

@@ -7,20 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  beginHcRefreshAttempt,
   hcRefreshNeeded,
   readHcRefreshRevision,
   readHcRestartRevision,
   readPublishedRevision,
-  recordHcRefreshOutcome,
 } from './meta.mjs';
+import { beginHcRefreshAttempt, recordHcRefreshOutcome } from './refresh-state.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { envPositiveInt } from './validation.mjs';
-import { DEFAULTS } from './runtime.mjs';
+import { DEFAULTS, buildRuntimeEnv, resolveRuntimeOptions } from './runtime.mjs';
 import { readStateRestartRevision } from './dev-env-state.mjs';
 
-export const DEFAULT_HC_TIMEOUT_MS = 15000;
-export const DEFAULT_HC_RETRY_MS = 2000;
+export const DEFAULT_HC_TIMEOUT_MS = DEFAULTS.refreshTimeoutMs;
+export const DEFAULT_HC_RETRY_MS = DEFAULTS.refreshRetryMs;
 export const MAX_HC_RETRY_MS = 30000;
 export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
 export const DEFAULT_SESSION_ENV_STATE = DEFAULTS.sessionEnvState;
@@ -159,11 +157,7 @@ export function retryDelayMs(failures, baseMs) {
 export function createHcRefresher({
   db,
   env = process.env,
-  sessionEnvFile: explicitSessionEnvFile,
-  sessionEnvState: explicitSessionEnvState,
-  hcRefreshLockFile: explicitHcRefreshLockFile,
-  statusFile,
-  versionFile,
+  options,
   log = () => {},
   driverPath = DRIVER_PATH,
 } = {}) {
@@ -174,11 +168,14 @@ export function createHcRefresher({
     } catch {}
   };
   const envObj = env && typeof env === 'object' ? env : process.env;
-  const sessionEnvFile = explicitSessionEnvFile || envObj.SESSION_ENV_FILE || DEFAULT_SESSION_ENV_FILE;
-  const stateFile = explicitSessionEnvState || envObj.SESSION_ENV_STATE || DEFAULT_SESSION_ENV_STATE;
-  const lockFile = explicitHcRefreshLockFile || envObj.HC_REFRESH_LOCK_FILE || DEFAULT_HC_REFRESH_LOCK_FILE;
-  const timeoutMs = envPositiveInt(envObj, 'SETTINGS_API_HC_TIMEOUT_MS', DEFAULT_HC_TIMEOUT_MS);
-  const retryBaseMs = envPositiveInt(envObj, 'SETTINGS_API_HC_RETRY_MS', DEFAULT_HC_RETRY_MS);
+  // Refresh timeout knobs are parsed once by runtime.mjs with validation.mjs's envPositiveInt.
+  const opts = options ?? resolveRuntimeOptions(envObj);
+  const childBaseEnv = buildRuntimeEnv(envObj, opts);
+  const sessionEnvFile = opts.sessionEnvFile;
+  const stateFile = opts.sessionEnvState;
+  const lockFile = opts.hcRefreshLockFile;
+  const timeoutMs = opts.refreshTimeoutMs;
+  const retryBaseMs = opts.refreshRetryMs;
 
   let stopped = false;
   let running = false;
@@ -215,7 +212,7 @@ export function createHcRefresher({
 
   function ensurePendingForTarget() {
     applyRefreshTransition(() =>
-      beginHcRefreshAttempt(db, { env: envObj, statusFile, versionFile })
+      beginHcRefreshAttempt(db, { env: envObj, options: opts })
     );
   }
 
@@ -274,7 +271,7 @@ export function createHcRefresher({
           restartDone: stateRestart === target || restarted,
           reason,
         },
-        { env: envObj, statusFile, versionFile }
+        { env: envObj, options: opts }
       )
     );
     const kind = outcomeRecord && outcomeRecord.kind;
@@ -326,7 +323,7 @@ export function createHcRefresher({
     const stateRestart = readStateRestartRevision(stateFile);
     const dbRestart = readHcRestartRevision(db);
     const restartDone = dbRestart === target || stateRestart === target;
-    const env = childEnvironment(envObj, { sessionEnvFile, stateFile, lockFile });
+    const env = childEnvironment(childBaseEnv, { sessionEnvFile, stateFile, lockFile });
     const startEnvHash = fileDigest(sessionEnvFile);
     running = true;
     safeLog(`hc refresh start for revision ${target}`);

@@ -18,7 +18,8 @@ import {
 import { getSettings, slotEnvName } from './settings.mjs';
 import { publishFailureResponse } from './http.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 const STAGE_SET = new Set(STAGES);
 const POSITION_SET = new Set(SLOT_POSITIONS);
@@ -302,17 +303,13 @@ export function patchSettings(options = {}) {
 async function runPatchSettings({
   db,
   env = process.env,
-  maxLine = DEFAULT_MAX_LINE,
-  modelsDevUrl,
-  cacheTtlMs,
-  cliTimeoutMs,
-  modelsDevTimeoutMs,
-  volumeRoot,
+  options,
   body,
   now,
   fetchFn,
   postCommitHook,
 } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
   try {
     const currentRevision = readRevision(db);
     const revisionSent = isPlainObject(body) && Object.hasOwn(body, 'revision');
@@ -325,7 +322,7 @@ async function runPatchSettings({
       }
     }
 
-    const planned = planChanges(db, body, maxLine);
+    const planned = planChanges(db, body, opts.maxLine);
     if (planned.length === 0) {
       return { status: 200, body: getSettings(db) };
     }
@@ -339,11 +336,7 @@ async function runPatchSettings({
     let catalog = await loadCatalog({
       db,
       env,
-      modelsDevUrl,
-      cacheTtlMs,
-      cliTimeoutMs,
-      modelsDevTimeoutMs,
-      volumeRoot,
+      options: opts,
       now,
       fetchFn,
       deferCache: true,
@@ -360,11 +353,7 @@ async function runPatchSettings({
         catalog = await loadCatalog({
           db,
           env,
-          modelsDevUrl,
-          cacheTtlMs,
-          cliTimeoutMs,
-          modelsDevTimeoutMs,
-          volumeRoot,
+          options: opts,
           refresh: true,
           now,
           fetchFn,

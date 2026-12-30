@@ -15,6 +15,7 @@ import {
 import { buildPresetFromEnv, readStageEnvs } from './chains-env.mjs';
 import { readTerminalText } from './chains-hc.mjs';
 import { hasStageStartLine, normalizeStage, stripTerminalAnsi } from './chains-state.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
 
 export const LAUNCH_SCRIPT_RE = /skillbook-chain-[^/]*\/launch\.sh$/;
 
@@ -479,12 +480,13 @@ export async function resolveSlotPreset({
   spec,
   stage,
   env = process.env,
-  volumeRoot,
-  testHarness = false,
+  options,
+  testHarness,
 } = {}) {
   if (!terminal || terminal.state === 'finished') {
     return { slot: null, preset: null };
   }
+  const opts = options ?? resolveRuntimeOptions(env);
   let loaded = false;
   let text = null;
   const readText = async () => {
@@ -509,8 +511,8 @@ export async function resolveSlotPreset({
       procRoot,
       pids: plan.envPids,
       env,
-      volumeRoot,
-      testHarness,
+      options: opts,
+      testHarness: testHarness ?? Boolean(opts.testHarness),
     });
     envs = result.envs;
   }

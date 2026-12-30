@@ -17,9 +17,10 @@ import { publishSessionEnv, runBootSequence } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
 import {
   DEFAULTS,
-  buildRuntimeEnv,
+  applyRuntimeOptions,
   filterDeployEnv,
   parseRuntimeOptions,
+  resolveRuntimeOptions,
 } from './runtime.mjs';
 
 export const DEFAULT_HOST = DEFAULTS.host;
@@ -87,15 +88,16 @@ export function createRequestHandler({
   token,
   opened,
   env = process.env,
-  options = {},
+  options,
   version,
   postCommitHook,
   onSettingsCommitted,
   chains,
 }) {
   const log = (message) => console.error(`[settings-api] ${message}`);
-  const currentVersion = version ?? readVersion(env, options.versionFile);
-  const chainsService = chains ?? createChainsService({ env, log });
+  const opts = applyRuntimeOptions(resolveRuntimeOptions(env), options);
+  const currentVersion = version ?? readVersion(env, opts);
+  const chainsService = chains ?? createChainsService({ env, options: opts, log });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -110,20 +112,19 @@ export function createRequestHandler({
     const revisionChanged = readRevision(opened.db) !== beforeRevision;
     return revisionChanged ? scheduleRefresh : undefined;
   };
+  const sendCommitResult = (res, beforeRevision, result) => {
+    sendJson(
+      res,
+      result.status,
+      result.body,
+      result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
+    );
+  };
   // Handler-bound post-commit hook: no module-global mutable state, so
   // handlers and tests sharing a process cannot leak publishes between them.
   const requestPostCommitHook = typeof postCommitHook === 'function'
     ? postCommitHook
-    : ({ db }) => publishSessionEnv({
-        db,
-        env,
-        entrypoint: options.entrypoint,
-        sessionEnvFile: options.sessionEnvFile,
-        maxLine: options.maxLine,
-        statusFile: options.statusFile,
-        versionFile: options.versionFile,
-        log,
-      });
+    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
   const sendDatabaseUnavailable = (res) => {
     sendJson(res, 503, { error: opened.problem, problem: opened.problem });
   };
@@ -131,18 +132,14 @@ export function createRequestHandler({
     const beforeRevision = readRevision(opened.db);
     const result = await handleKeyRequest({
       db: opened.db,
+      env,
+      options: opts,
       method: req.method,
       pathname: url.pathname,
       body: parsedBody,
-      maxLine: options.maxLine,
       postCommitHook: requestPostCommitHook,
     });
-    sendJson(
-      res,
-      result.status,
-      result.body,
-      result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-    );
+    sendCommitResult(res, beforeRevision, result);
   };
   const routes = [
     {
@@ -153,7 +150,7 @@ export function createRequestHandler({
         if (!opened.ok) {
           sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
         } else {
-          sendJson(res, 200, buildStatus(opened.db, { env, versionFile: options.versionFile }));
+          sendJson(res, 200, buildStatus(opened.db, { env, options: opts }));
         }
       },
     },
@@ -175,11 +172,7 @@ export function createRequestHandler({
           await getOptions({
             db: opened.db,
             env,
-            modelsDevUrl: options.modelsDevUrl,
-            cacheTtlMs: options.cacheTtlMs,
-            cliTimeoutMs: options.cliTimeoutMs,
-            modelsDevTimeoutMs: options.modelsDevTimeoutMs,
-            volumeRoot: options.volumeRoot,
+            options: opts,
             refresh,
           })
         );
@@ -211,21 +204,11 @@ export function createRequestHandler({
         const result = await patchSettings({
           db: opened.db,
           env,
-          maxLine: options.maxLine,
-          modelsDevUrl: options.modelsDevUrl,
-          cacheTtlMs: options.cacheTtlMs,
-          cliTimeoutMs: options.cliTimeoutMs,
-          modelsDevTimeoutMs: options.modelsDevTimeoutMs,
-          volumeRoot: options.volumeRoot,
+          options: opts,
           body: parsedBody,
           postCommitHook: requestPostCommitHook,
         });
-        sendJson(
-          res,
-          result.status,
-          result.body,
-          result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-        );
+        sendCommitResult(res, beforeRevision, result);
       },
     },
     {
@@ -316,33 +299,22 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
   }
   const { options, token, opened } = boot;
   const { host, port } = options;
-  const boundaryEnv = buildRuntimeEnv(env, options);
   const deployEnv = filterDeployEnv(env);
-  const version = readVersion(deployEnv, options.versionFile);
+  const version = readVersion(deployEnv, options);
 
   let refresher = null;
   if (opened.ok) {
     refresher = createHcRefresher({
       db: opened.db,
-      env: boundaryEnv,
-      sessionEnvFile: options.sessionEnvFile,
-      sessionEnvState: options.sessionEnvState,
-      hcRefreshLockFile: options.hcRefreshLockFile,
-      statusFile: options.statusFile,
-      versionFile: options.versionFile,
+      env: deployEnv,
+      options,
       log,
     });
   }
 
   const chains = createChainsService({
-    env: boundaryEnv,
-    procRoot: options.chainsProcRoot,
-    volumeRoot: options.volumeRoot,
-    hcRefreshLockFile: options.hcRefreshLockFile,
-    testHarness: options.testHarness,
-    hcBinary: options.hcBinary,
-    cacheTtlMs: options.chainsCacheTtlMs,
-    hcTimeoutMs: options.chainsHcTimeoutMs,
+    env: deployEnv,
+    options,
     log,
   });
 
@@ -353,18 +325,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
       env: deployEnv,
       version,
       chains,
-      options: {
-        entrypoint: options.entrypoint,
-        sessionEnvFile: options.sessionEnvFile,
-        maxLine: options.maxLine,
-        statusFile: options.statusFile,
-        versionFile: options.versionFile,
-        modelsDevUrl: options.modelsDevUrl,
-        cacheTtlMs: options.cacheTtlMs,
-        cliTimeoutMs: options.cliTimeoutMs,
-        modelsDevTimeoutMs: options.modelsDevTimeoutMs,
-        volumeRoot: options.volumeRoot,
-      },
+      options,
       onSettingsCommitted: refresher ? () => refresher.schedule() : undefined,
     })
   );

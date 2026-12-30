@@ -7,22 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { resolveApiToken } from './api-token.mjs';
 import { atomicWriteFile } from './atomic-write.mjs';
 import { importDeployEnv } from './deploy-import.mjs';
+import { readRevision, writeMeta } from './meta.mjs';
 import {
-  readRevision,
   recordHcRefreshProblem,
   recordHcRefreshPublished,
-  writeMeta,
-} from './meta.mjs';
+} from './refresh-state.mjs';
 import { publishedVariables } from './published-env.mjs';
 import { sanitizeReason } from './sanitize.mjs';
 import { rewriteStatusFile } from './status-file.mjs';
 import { openSettingsDb } from './storage.mjs';
-import { DEFAULTS, filterDeployEnv, parseRuntimeOptions } from './runtime.mjs';
-import { managedEnvNames } from './settings.mjs';
 import {
-  DEFAULT_MAX_LINE,
-  validateSessionEnvValue,
-} from './validation.mjs';
+  DEFAULTS,
+  filterDeployEnv,
+  parseRuntimeOptions,
+  resolveRuntimeOptions,
+} from './runtime.mjs';
+import { managedEnvNames } from './settings.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 export const DEFAULT_ENTRYPOINT = DEFAULTS.entrypoint;
 export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
@@ -113,15 +114,13 @@ function unmanagedEntries({ entrypoint, env, managed, maxLine, log }) {
 export function publishSessionEnv({
   db,
   env = process.env,
-  entrypoint = env.SETTINGS_API_ENTRYPOINT || DEFAULT_ENTRYPOINT,
-  sessionEnvFile = env.SESSION_ENV_FILE || DEFAULT_SESSION_ENV_FILE,
-  maxLine = DEFAULT_MAX_LINE,
-  statusFile,
-  versionFile,
+  options,
   log = defaultLog,
 } = {}) {
   const logFn = typeof log === 'function' ? log : defaultLog;
   const envObj = env && typeof env === 'object' ? env : process.env;
+  const opts = options ?? resolveRuntimeOptions(envObj);
+  const { entrypoint, sessionEnvFile, maxLine } = opts;
   const managed = managedEnvNames();
   const recordFailure = (rawProblem) => {
     const problem = sanitizeReason(rawProblem);
@@ -133,41 +132,25 @@ export function publishSessionEnv({
     } catch (err) {
       logFn(`cannot record publish failure: ${sanitizeReason(err)}`);
     }
+    try {
+      recordHcRefreshProblem(db, {
+        reason: problem,
+        env: envObj,
+        options: opts,
+        rewriteStatus: false,
+      });
+    } catch (err) {
+      logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
+    }
     let statusError = null;
-    if (recorded) {
-      try {
-        const result = recordHcRefreshProblem(db, {
-          reason: problem,
-          env: envObj,
-          statusFile,
-          versionFile,
-        });
-        if (result.statusError) statusError = result.statusError;
-      } catch (err) {
-        logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
-        try {
-          rewriteStatusFile({ db, env: envObj, statusFile, versionFile });
-        } catch (statusErr) {
-          statusError = statusErr;
-        }
-      }
-    } else {
-      try {
-        recordHcRefreshProblem(db, {
-          reason: problem,
-          env: envObj,
-          statusFile,
-          versionFile,
-          rewriteStatus: false,
-        });
-      } catch (err) {
-        logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
-      }
-      try {
-        rewriteStatusFile({ problem, env: envObj, statusFile, versionFile });
-      } catch (statusErr) {
-        statusError = statusErr;
-      }
+    try {
+      rewriteStatusFile(
+        recorded
+          ? { db, env: envObj, options: opts }
+          : { problem, env: envObj, options: opts }
+      );
+    } catch (statusErr) {
+      statusError = statusErr;
     }
     if (statusError) logFn(`cannot write status file: ${sanitizeReason(statusError)}`);
     return { ok: false, problem };
@@ -186,8 +169,7 @@ export function publishSessionEnv({
     writeMeta(db, 'publish_problem', '');
     const transition = recordHcRefreshPublished(db, publishedRevision, {
       env: envObj,
-      statusFile,
-      versionFile,
+      options: opts,
     });
     if (transition.statusError) {
       return recordFailure(
@@ -259,12 +241,7 @@ export function runBootSequence({
       }
     }
     try {
-      rewriteStatusFile({
-        problem,
-        env: deployEnv,
-        statusFile: options.statusFile,
-        versionFile: options.versionFile,
-      });
+      rewriteStatusFile({ problem, env: deployEnv, options });
     } catch (err) {
       logFn(`cannot write status file: ${sanitizeReason(err)}`);
     }
@@ -282,15 +259,11 @@ export function runBootSequence({
   try {
     // Idempotent by the persisted imported marker: retries after a failed
     // first import even when the DB file already existed.
-    importDeployEnv(opened.db, deployEnv, { log: logFn, maxLine });
+    importDeployEnv(opened.db, deployEnv, { log: logFn, options });
     const published = publishSessionEnv({
       db: opened.db,
       env: deployEnv,
-      entrypoint,
-      sessionEnvFile,
-      maxLine,
-      statusFile: options.statusFile,
-      versionFile: options.versionFile,
+      options,
       log: logFn,
     });
     return {
