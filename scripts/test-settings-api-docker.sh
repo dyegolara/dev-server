@@ -235,19 +235,17 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
   || abort "SSH login failed (rc=$rc): $ssh_out"
 
 echo "== base utilities: tmux =="
-for tmux_who in root user; do
-  if [ "$tmux_who" = root ]; then
-    tmux_path_out="$(in_root sh -c 'command -v tmux && tmux -V' 2>&1)"; rc=$?
-    tmux_label="root"
-  else
-    tmux_path_out="$(ssh_run "$HOST_PORT" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
-    tmux_label="the container user"
-  fi
+tmux_probe() { # <label> <runner...>
+  local tmux_label="$1"; shift
+  local tmux_path_out rc
+  tmux_path_out="$("$@" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
   [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_path_out" | grep -q '/tmux$' \
     && printf '%s\n' "$tmux_path_out" | grep -q '^tmux ' \
     && ok "tmux is on PATH for $tmux_label and tmux -V succeeds" \
     || bad "tmux as $tmux_label (rc=$rc): $tmux_path_out"
-done
+}
+tmux_probe root in_root sh -c
+tmux_probe "the container user" ssh_run "$HOST_PORT"
 tmux_sock="devserver-tmux-test-$$"
 tmux_session="tmux-check"
 tmux_out="$(ssh_run "$HOST_PORT" "tmux -L $tmux_sock new-session -d -s $tmux_session && tmux -L $tmux_sock list-sessions && tmux -L $tmux_sock kill-session -t $tmux_session && if tmux -L $tmux_sock has-session -t $tmux_session 2>/dev/null; then exit 1; fi" 2>&1)"; rc=$?
