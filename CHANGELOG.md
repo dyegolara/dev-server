@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.9
+## 2.5.1
 
 During an upgrade, only the upgrade script relaunches terminals. It takes a
 hold in the persistent volume with its own run owner and a 30-minute lifetime
@@ -31,6 +31,14 @@ reporting `applied`. The upgrade waits for boot and for the refresh before
 reviving terminals, so relaunched terminals receive the published session
 environment, and exits 41 if the core still does not match. The saved settings
 and the `GET /v1/chains` response are unchanged.
+
+## 2.5.0
+
+`tmux` from the distribution packages is now part of the image's base
+utilities, on `PATH` for every user. The build fails if the binary is missing,
+and `doctor` checks it with the other base tools. No tmux configuration,
+plugin, wrapper, default session or service is added; `hc` and how chains
+choose a host are unchanged, as is the `GET /v1/chains` response.
 
 ## 2.4.8
 

@@ -20,7 +20,7 @@ Postgres procedure.
 
 - **Image** (initial state, rebuildable): the toolchain (`node`, `bun`,
   `opencode`, `claude`, `copilot`, `pi`, `playwright`, `chromium`,
-  `agent-browser`, `maestro`, `java`, `psql`, `postgres`, `rg`, `fd`,
+  `agent-browser`, `maestro`, `java`, `psql`, `postgres`, `rg`, `fd`, `tmux`,
   `vercel`, `wrangler`, `pnpm`, `gcc`/`g++`/`make`, `python3-venv`), skill
   packs, the browser stack, sshd config, and the baked commands (`doctor`,
   `preview`, `dev-server-mirror`). Versions

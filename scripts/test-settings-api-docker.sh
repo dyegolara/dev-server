@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test-settings-api-docker.sh - settings API container contract:
-# boot without a dashboard, SSH login, every endpoint with/without the token,
-# supervisor restart without closing SSH, settings/provider-key persistence
-# across a container recreate with the same volume and old deploy env,
-# compose pass-through of provider keys and DEV_ENV_* to first boot, and the
-# corrupt database case.
+# boot without a dashboard, base utilities on the built image (tmux on PATH
+# for root and the container user, detached session on a throwaway socket),
+# SSH login, every endpoint with/without the token, supervisor restart
+# without closing SSH, settings/provider-key persistence across a container
+# recreate with the same volume and old deploy env, compose pass-through of
+# provider keys and DEV_ENV_* to first boot, and the corrupt database case.
 #
 # Throwaway containers from the local dev-server:<VERSION> image only. Without
 # Docker or the image this SKIPs, except in CI where it fails: the criteria are
@@ -232,6 +233,25 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
 [ "$rc" -eq 0 ] && printf '%s\n' "$ssh_out" | grep -qx "ssh-ok:$GH_VALUE" \
   && ok "SSH login works and the session env carries the deploy token despite deploy-env path overrides" \
   || abort "SSH login failed (rc=$rc): $ssh_out"
+
+echo "== base utilities: tmux =="
+tmux_probe() { # <label> <runner...>
+  local tmux_label="$1"; shift
+  local tmux_probe_out rc
+  tmux_probe_out="$("$@" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_probe_out" | grep -q '/tmux$' \
+    && printf '%s\n' "$tmux_probe_out" | grep -q '^tmux ' \
+    && ok "tmux is on PATH for $tmux_label and tmux -V succeeds" \
+    || bad "tmux as $tmux_label (rc=$rc): $tmux_probe_out"
+}
+tmux_probe root in_root sh -c
+tmux_probe "the container user" ssh_run "$HOST_PORT"
+tmux_sock="devserver-tmux-test-$$"
+tmux_session="tmux-check"
+tmux_out="$(ssh_run "$HOST_PORT" "tmux -L $tmux_sock new-session -d -s $tmux_session && tmux -L $tmux_sock list-sessions && tmux -L $tmux_sock kill-session -t $tmux_session && if tmux -L $tmux_sock has-session -t $tmux_session 2>/dev/null; then exit 1; fi" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$tmux_out" | grep -q "^$tmux_session:" \
+  && ok "detached tmux session created, listed and killed on a throwaway socket with no TTY" \
+  || bad "tmux detached session (rc=$rc): $tmux_out"
 
 ! in_root test -e /config/evil-env \
   && ! in_root test -e /config/evil-state.json \
