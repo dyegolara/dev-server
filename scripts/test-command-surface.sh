@@ -99,7 +99,7 @@ node "$DIR/docker/skill-commands.mjs" "$ROOT" "$REG" >/dev/null 2>&1
 rc=$?
 [ "$rc" -eq 0 ] && ok "generator produces the registry from the real packs" || bad "generator exit $rc"
 
-jq -e 'has("grill-with-spec") and has("dev-server-environment") and has("dev-server-maestro")' "$REG" >/dev/null 2>&1 \
+jq -e 'has("grill-with-spec") and has("dev-server-api") and has("dev-server-environment") and has("dev-server-maestro")' "$REG" >/dev/null 2>&1 \
   && ok "the generated OpenCode command registry carries grill-with-spec and the baked skills" \
   || bad "grill-with-spec or a baked skill missing from the generated command registry"
 jq -e '.["grill-with-spec"].template | type == "string" and contains("skill tool")' "$REG" >/dev/null 2>&1 \

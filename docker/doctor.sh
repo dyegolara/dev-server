@@ -966,6 +966,7 @@ check_skill_link() {
   [ "$ok" -eq 1 ] && echo "  OK    $name skill linked into the image"
   return 0
 }
+check_skill_link dev-server-api
 check_skill_link dev-server-browsers
 check_skill_link dev-server-environment
 check_skill_link dev-server-maestro

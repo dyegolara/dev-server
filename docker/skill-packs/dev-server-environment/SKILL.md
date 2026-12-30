@@ -125,8 +125,10 @@ change nothing. A missing or wrong token gets `401` with no detail. Equal
 resolved read and admin tokens refuse to start. The read token prevents
 accidents only: it is not a security boundary, because the dev user has
 `sudo` and an agent that sets out to read the admin token can. Never print a
-token or a provider key. Traffic is plain HTTP: use a proxy with HTTPS outside
-a trusted network and do not expose the port to the internet. Endpoints:
+token or a provider key. The `dev-server-api` skill has REST and MCP examples,
+the client registration commands and the read token's limits. Traffic is
+plain HTTP: use a proxy with HTTPS outside a trusted network and do not expose
+the port to the internet. Endpoints:
 `GET /v1/options`, `GET /v1/settings`, `PATCH /v1/settings`,
 `PUT /v1/keys/{provider}`, `DELETE /v1/keys/{provider}`, `GET /v1/status`,
 `GET /v1/chains`. The API speaks in stages and slots, refuses known-bad
