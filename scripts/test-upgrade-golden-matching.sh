@@ -34,7 +34,7 @@ done
 BIN="$FIX/bin"
 REVIVE_BIN="$FIX/revive-bin"
 HC_FIX="$FIX/hc"
-mkdir -p "$BIN" "$REVIVE_BIN" "$HC_FIX/get" "$FIX/bk"
+mkdir -p "$BIN" "$REVIVE_BIN" "$HC_FIX/get" "$FIX/bk" "$FIX/vol"
 export FIX BIN DIR
 
 write_fake_sleep "$REVIVE_BIN/sleep" "$FIX/sleep.log"
@@ -46,8 +46,8 @@ write_fake_docker "$BIN/docker" "$FIX" \
   started_at=2020-01-01T00:00:00Z inspect_id=fakeid readlink=/wt
 
 reset_fixtures() {
-  rm -rf "$HC_FIX" "$FIX/bk" "$FIX/sleep.log" "$FIX/docker.log" "$FIX/top.txt"
-  mkdir -p "$HC_FIX/get" "$FIX/bk"
+  rm -rf "$HC_FIX" "$FIX/bk" "$FIX/vol" "$FIX/sleep.log" "$FIX/docker.log" "$FIX/top.txt"
+  mkdir -p "$HC_FIX/get" "$FIX/bk" "$FIX/vol"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
   printf 'PID ARGS\n1 /sbin/init\n' >"$FIX/top.txt"
 }
