@@ -11,7 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 revive_hc_from_snapshot() {
   local c="$1" u="$2" bk="$3"
-  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out label_failed=0
+  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out label_failed=0 repo_claimed
   work="$(mktemp -d)"
   snap="$work/agents.json"
   live="$work/live-gets.json"
@@ -40,9 +40,15 @@ revive_hc_from_snapshot() {
   outlive=""
   [ "$(upgrade_hc_outlive_flag "$c" "$u")" = 1 ] && outlive="--outlive-parent"
   upgrade_write_live_gets "$c" "$u" "$live"
+  repo_claimed="$work/repo-space-claimed"
+  : >"$repo_claimed"
   while IFS=$'\t' read -r main space; do
     [ -n "$main" ] || continue
     upgrade_hc_core_running "$c" "$u" || continue
+    if ! upgrade_upgrade_hold_check; then break; fi
+    if _upgrade_repo_space_prelaunch "$c" "$u" "$live" "$repo_claimed" "$main" "$space"; then
+      continue
+    fi
     if ! upgrade_upgrade_hold_check; then break; fi
     run_rc=0
     # shellcheck disable=SC2086

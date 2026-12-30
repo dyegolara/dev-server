@@ -1644,6 +1644,31 @@ except Exception: print("")' 2>/dev/null)" || want_name=""
   return 0
 }
 
+# _upgrade_repo_space_prelaunch <container> <user> <live-file> <claimed-file> <main> <space>
+# Refreshes the live list before a missing repo-space shell launch and adopts a
+# free live shell in <main> that is the same session as the unnamed repo-space
+# row, restoring its herdr.space label. Returns 0 when adopted, 1 to launch it.
+_upgrade_repo_space_prelaunch() {
+  local c="$1" u="$2" live="$3" claimed="$4" main="$5" space="$6"
+  local row match_out match_rc=0 label_row label_out addr
+  upgrade_refresh_live_gets "$c" "$u" "$live" lenient || true
+  row="$(python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1],"argv":["bash"],"labels":{}}))' "$main")"
+  match_out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
+    UPGRADE_CLAIMED_FILE="$claimed" \
+    UPGRADE_LAUNCHED_FILE=/dev/null UPGRADE_FALLBACK_LAUNCHED_FILE=/dev/null \
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" match-row 2>/dev/null)" || match_rc=$?
+  [ "$match_rc" -eq 0 ] || return 1
+  case "$match_out" in matched*) ;; *) return 1 ;; esac
+  addr="$(printf '%s\n' "$match_out" | sed -n 2p)"
+  [ -n "$addr" ] || return 1
+  label_row="$(python3 -c 'import json,sys; print(json.dumps({"live_address":sys.argv[1],"labels":{"herdr.space":sys.argv[2]}}))' "$addr" "$space")"
+  label_out="$(printf '%s' "$label_row" | UPGRADE_LIVE_GETS_FILE="$live" \
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" missing-labels 2>/dev/null)" || label_out=""
+  case "$label_out" in matched*) _upgrade_restore_matched_labels "$c" "$u" "$label_out" || true ;; esac
+  printf '%s\n' "$addr" >>"$claimed"
+  return 0
+}
+
 # _upgrade_revive_settle_launched <container> <user> <snapshot-file> <outlive> <errors-file> <live-file> <launched-file> <fallback-launched-file>
 # Settles <launched-file>, relaunches each dead row once in its snapshot form
 # into <fallback-launched-file>, and settles those fallback launches.
