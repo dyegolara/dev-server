@@ -22,7 +22,7 @@ unset _hc_resume_dir
 # counts as no hold and is logged once per watcher state change.
 hc_resume_upgrade_hold_blocked() {
   local state
-  state="$(hc_upgrade_hold_state)"
+  state="$(hc_upgrade_hold_parse)"
   case "$state" in
     active)
       HC_RESUME_HOLD_WARNED=""

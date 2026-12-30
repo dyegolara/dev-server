@@ -404,11 +404,21 @@ deploy_snapshot_pre_recreate() {
 # Write or renew the upgrade hold in the pre-recreate step, after the build and
 # last busy check. A plain deploy.sh never takes a hold, so this does not run.
 deploy_snapshot_renew_upgrade_hold() {
-  local c="$1" build="$2"
+  local c="$1" build="$2" rc=0
   local -x UPGRADE_NO_SUDO=1
   # shellcheck disable=SC1090
   . "$(_deploy_snapshot_agent_lib "$build")"
-  upgrade_upgrade_hold_write "$c"
+  upgrade_upgrade_hold_take "$c" || rc=$?
+  if [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_BUSY" ]; then
+    echo "deploy: another upgrade holds it"
+    echo "deploy: busy, nothing changed"
+    return "$DEPLOY_SNAPSHOT_RC_BUSY"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "deploy: cannot write upgrade hold: ${UPGRADE_HOLD_WRITE_ERROR:-unknown error}" >&2
+    return 1
+  fi
+  return 0
 }
 
 deploy_snapshot_post_verify() {

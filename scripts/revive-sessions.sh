@@ -43,6 +43,7 @@ revive_hc_from_snapshot() {
   while IFS=$'\t' read -r main space; do
     [ -n "$main" ] || continue
     upgrade_hc_core_running "$c" "$u" || continue
+    if ! upgrade_upgrade_hold_check; then break; fi
     run_rc=0
     # shellcheck disable=SC2086
     run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config -w "$main" "$c" \
@@ -95,9 +96,10 @@ IDS="$(_upgrade_sudo tail -n +2 "$CSV" 2>/dev/null | cut -d, -f1 | tr '\n' ' ')"
 }
 
 if ! _upgrade_docker exec "$C" pgrep -f 'kepler-server/server/index.js' >/dev/null 2>&1; then
-  # Read the root-only session env inside the container, build the clean
-  # session environment, and exec the server as the dev user (ADR-0021).
-  _upgrade_docker exec -d -w /config "$C" bash -c '
+  if upgrade_upgrade_hold_check; then
+    # Read the root-only session env inside the container, build the clean
+    # session environment, and exec the server as the dev user (ADR-0021).
+    _upgrade_docker exec -d -w /config "$C" bash -c '
 set -euo pipefail
 . /usr/local/lib/dev-server/session-env.sh
 . /usr/local/lib/dev-server/postgres.sh
@@ -115,12 +117,13 @@ else
 fi
 postgres_exec_as DEV_ENV_HC_REFRESH_IDENTITY "${env_prefix[@]}" sh -c "$launch"
 ' 2>/dev/null || true
-  sleep 15
+    sleep 15
+  fi
 fi
 
 _out="${TMPDIR:-/tmp}/revive-$C.json"
 for id in $IDS; do
-  upgrade_upgrade_hold_renew
+  if ! upgrade_upgrade_hold_check; then break; fi
   _upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
 code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \

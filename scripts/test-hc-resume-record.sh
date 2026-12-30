@@ -364,7 +364,7 @@ wait "$lock_holder" 2>/dev/null || true
 
 echo "== watcher tick does nothing under a valid upgrade hold =="
 rm -f "$HC_UPGRADE_HOLD_FILE"
-printf '%s\n' "$(( $(date +%s) + 600 ))" >"$HC_UPGRADE_HOLD_FILE"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" owner-watcher >"$HC_UPGRADE_HOLD_FILE"
 write_ls '{"terminals":[]}'
 jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",
   argv:["grok","--resume","s-hold"],labels:{"herdr.space":"spHold","herdr.tab":"tbHold"}}]}' \
@@ -400,9 +400,9 @@ grep -q '^run ' "$FIX/fixtures/calls.log" \
 for hold_state in expired empty unreadable; do
   rm -f "$HC_UPGRADE_HOLD_FILE"
   case "$hold_state" in
-    expired) printf '%s\n' "$(( $(date +%s) - 10 ))" >"$HC_UPGRADE_HOLD_FILE" ;;
+    expired) printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$HC_UPGRADE_HOLD_FILE" ;;
     empty) : >"$HC_UPGRADE_HOLD_FILE" ;;
-    unreadable) printf 'not-a-number\n' >"$HC_UPGRADE_HOLD_FILE" ;;
+    unreadable) printf '%s %s\n' "$(( $(date +%s) + 600 ))" 'bad/owner' >"$HC_UPGRADE_HOLD_FILE" ;;
   esac
   write_ls '{"terminals":[]}'
   jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",

@@ -109,7 +109,7 @@ if cmd == "inspect":
         elif fmt == "{{.State.StartedAt}}":
             print(c.get("started", "2020-01-01T00:00:00.000000000Z"))
         elif "Mounts" in fmt:
-            print("/fake/vol")
+            print(os.path.join(fix, "vol"))
         else:
             print("")
         sys.exit(0)
@@ -334,8 +334,8 @@ PY
   : >"$FIX/docker.log"
   rm -f "$FIX/build-fail" "$FIX/build-same" "$FIX/fail-tag" "$FIX/wrong-tag" "$FIX/missing-tag" "$FIX/run-fail" "$FIX/hc-ls.json" \
     "$FIX/fail-inspect" "$FIX/fail-inspect-after-build" "$FIX/fail-rmi"
-  rm -rf "$FIX/hc-get"
-  mkdir -p "$FIX/hc-get"
+  rm -rf "$FIX/hc-get" "$FIX/vol"
+  mkdir -p "$FIX/hc-get" "$FIX/vol"
 }
 
 tag_id() {
@@ -366,6 +366,7 @@ max_generations_ok() {
 run_deploy() {
   # shellcheck disable=SC2086
   env -u DEVSERVER_UPGRADE_SECOND_LOOK -u DEVSERVER_DEPLOY_SNAPSHOT \
+    -u DEVSERVER_UPGRADE_HOLD_OWNER \
     -u DEVSERVER_KILL_SESSIONS -u DEVSERVER_ACK_UNREVIVABLE \
     -u DEVSERVER_IMAGE -u DEVSERVER_MIN_FREE_GB -u DEVSERVER_PRUNE_ALL \
     -u DEVSERVER_FORCE -u DEVSERVER_UID -u DEVSERVER_DNS -u DEVSERVER_USER \
@@ -458,6 +459,19 @@ out="$(run_deploy)"; rc=$?
   && [ "$(container_image)" = "sha256:build-2" ] && max_generations_ok \
   && ok "good upgrade after a refused recreate keeps the last good one as -prev" \
   || bad "good after refused rc=$rc tags=$(cat "$FIX/state.json") out=$(echo "$out" | tail -5)"
+
+echo "== another run's unexpired hold stops deploy with 10 before the recreate =="
+state_init sha256:old sha256:old sha256:older
+mkdir -p "$FIX/vol/.dev-server"
+printf '%s other-upgrade\n' "$(( $(date +%s) + 600 ))" >"$FIX/vol/.dev-server/hc-upgrade-hold"
+cp "$FIX/vol/.dev-server/hc-upgrade-hold" "$FIX/hold-race"
+out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1 DEVSERVER_UPGRADE_HOLD_OWNER=deploy-owner)"; rc=$?
+[ "$rc" -eq 10 ] && echo "$out" | grep -q 'another upgrade holds it' \
+  && echo "$out" | grep -q 'busy, nothing changed' \
+  && cmp -s "$FIX/vol/.dev-server/hc-upgrade-hold" "$FIX/hold-race" \
+  && ! grep -qE '^(rm -f|run -d)' "$FIX/docker.log" \
+  && ok "another run's hold stops deploy with 10 and stays byte-for-byte" \
+  || bad "deploy hold race rc=$rc same=$(cmp -s "$FIX/vol/.dev-server/hc-upgrade-hold" "$FIX/hold-race" && echo yes || echo no) out=$(echo "$out" | tail -8)"
 
 echo "== busy second look exits 10 and leaves the container and -prev unchanged =="
 state_init sha256:old sha256:old sha256:older
@@ -588,17 +602,19 @@ out="$(run_deploy)"; rc=$?
 # upgrade-instance.sh; the tag state is what a later revive or N/N failure keeps.
 echo "== failed upgrade after recreate with no prior -prev sets -prev to the running image =="
 state_init sha256:old sha256:old
-out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1)"; rc=$?
+out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1 DEVSERVER_UPGRADE_HOLD_OWNER=deploy-owner)"; rc=$?
+hold_owner="$(cut -d' ' -f2 "$FIX/vol/.dev-server/hc-upgrade-hold" 2>/dev/null || true)"
 [ "$rc" -eq 0 ] && [ "$(tag_id dev-server:app)" = "sha256:build-1" ] \
   && [ "$(tag_id dev-server:app-prev)" = "sha256:old" ] \
   && [ "$(tag_id dev-server:app-prev-hold)" = "sha256:old" ] \
   && [ "$(container_image)" = "sha256:build-1" ] \
+  && [ "$hold_owner" = deploy-owner ] \
   && ok "failed upgrade after recreate with no prior -prev leaves the running image as -prev" \
   || bad "failed upgrade no prior prev rc=$rc tags=$(cat "$FIX/state.json") out=$(echo "$out" | tail -5)"
 
 echo "== failed upgrade after recreate with older -prev sets -prev to the running image =="
 state_init sha256:old sha256:old sha256:older
-out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1)"; rc=$?
+out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1 DEVSERVER_UPGRADE_HOLD_OWNER=deploy-owner)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$(tag_id dev-server:app)" = "sha256:build-1" ] \
   && [ "$(tag_id dev-server:app-prev)" = "sha256:old" ] \
   && [ "$(tag_id dev-server:app-prev-hold)" = "sha256:old" ] \
@@ -608,10 +624,10 @@ out="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1)"; rc=$?
 
 echo "== two failed attempts then a good one keep the last good image as -prev =="
 state_init sha256:old sha256:old
-out1="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1)"; rc1=$?
+out1="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1 DEVSERVER_UPGRADE_HOLD_OWNER=deploy-owner)"; rc1=$?
 prev1="$(tag_id dev-server:app-prev)"
 hold1="$(tag_id dev-server:app-prev-hold)"
-out2="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1)"; rc2=$?
+out2="$(run_deploy DEVSERVER_UPGRADE_SECOND_LOOK=1 DEVSERVER_UPGRADE_HOLD_OWNER=deploy-owner)"; rc2=$?
 prev2="$(tag_id dev-server:app-prev)"
 hold2="$(tag_id dev-server:app-prev-hold)"
 container2="$(container_image)"

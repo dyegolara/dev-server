@@ -30,6 +30,9 @@ unset DEVSERVER_UPGRADE_SECOND_LOOK
 # The validated approved-plan copy from upgrade-instance.sh.
 readonly APPROVED_PLAN_IN="${DEVSERVER_APPROVED_PLAN:-}"
 unset DEVSERVER_APPROVED_PLAN
+# The upgrade run owner, passed the same way as DEVSERVER_UPGRADE_SECOND_LOOK.
+readonly UPGRADE_HOLD_OWNER_IN="${DEVSERVER_UPGRADE_HOLD_OWNER:-}"
+unset DEVSERVER_UPGRADE_HOLD_OWNER
 
 # optional flags travel as one comma-separated word into the host-side payload
 FLAGS=""
@@ -105,6 +108,7 @@ export DEVSERVER_ACK_UNREVIVABLE
 UPGRADE_SECOND_LOOK="${10:-}"
 DEVSERVER_APPROVED_PLAN="${11:-}"
 export DEVSERVER_APPROVED_PLAN
+UPGRADE_HOLD_OWNER="${12:-}"
 # Preserve caller-supplied version overrides across the SSH boundary.
 VERSION_OVERRIDES_B64="${5:-}"
 if [ -n "$VERSION_OVERRIDES_B64" ]; then
@@ -200,7 +204,7 @@ if [ "$UPGRADE_SECOND_LOOK" = 1 ]; then
   deploy_snapshot_busy_second_look "$CONTAINER_NAME" "$DEVSERVER_USER" "$BUILD_CONTEXT" || exit $?
   # Renew the upgrade hold after the build and last busy check, right before
   # the old container is removed; a plain deploy.sh never takes a hold.
-  deploy_snapshot_renew_upgrade_hold "$CONTAINER_NAME" "$BUILD_CONTEXT" || exit 1
+  deploy_snapshot_renew_upgrade_hold "$CONTAINER_NAME" "$BUILD_CONTEXT" || exit $?
 fi
 # Set -prev after the last check and right before removing the container, so a
 # failed upgrade after the recreate still names the image that was running.
@@ -246,7 +250,7 @@ if [ -n "$HOST" ]; then
   fi
   echo "==> build + run on $HOST"
   REMOTE_ARGS=""
-  for arg in "$DEPLOY_DIR/envs/$ENV_NAME" "$SRC" "$DEVSERVER_VERSION" "$FLAGS" "$VERSION_OVERRIDES_B64" "$KILL_SESSIONS" "$DEPLOY_SNAPSHOT_DIR_IN" "$SNAPSHOT_FLAG" "$ACK_UNREVIVABLE" "$UPGRADE_SECOND_LOOK_IN" "$APPROVED_PLAN_PATH"; do
+  for arg in "$DEPLOY_DIR/envs/$ENV_NAME" "$SRC" "$DEVSERVER_VERSION" "$FLAGS" "$VERSION_OVERRIDES_B64" "$KILL_SESSIONS" "$DEPLOY_SNAPSHOT_DIR_IN" "$SNAPSHOT_FLAG" "$ACK_UNREVIVABLE" "$UPGRADE_SECOND_LOOK_IN" "$APPROVED_PLAN_PATH" "$UPGRADE_HOLD_OWNER_IN"; do
     quoted_arg="${arg//\'/\'\\\'\'}"
     REMOTE_ARGS="${REMOTE_ARGS:+$REMOTE_ARGS }'$quoted_arg'"
   done
@@ -254,6 +258,6 @@ if [ -n "$HOST" ]; then
 else
   echo "==> local build + run"
   APPROVED_PLAN_PATH="$APPROVED_PLAN_IN"
-  build_and_run | bash -s -- "$ENV_FILE" "$DIR" "$DEVSERVER_VERSION" "$FLAGS" "$VERSION_OVERRIDES_B64" "$KILL_SESSIONS" "$DEPLOY_SNAPSHOT_DIR_IN" "$SNAPSHOT_FLAG" "$ACK_UNREVIVABLE" "$UPGRADE_SECOND_LOOK_IN" "$APPROVED_PLAN_PATH"
+  build_and_run | bash -s -- "$ENV_FILE" "$DIR" "$DEVSERVER_VERSION" "$FLAGS" "$VERSION_OVERRIDES_B64" "$KILL_SESSIONS" "$DEPLOY_SNAPSHOT_DIR_IN" "$SNAPSHOT_FLAG" "$ACK_UNREVIVABLE" "$UPGRADE_SECOND_LOOK_IN" "$APPROVED_PLAN_PATH" "$UPGRADE_HOLD_OWNER_IN"
 fi
 echo "OK: $CONTAINER_NAME on :$DEVSERVER_PORT"

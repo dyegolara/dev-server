@@ -436,7 +436,7 @@ echo "$out" | grep -q 'deploy: missing:' && [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MIS
 
 echo "== valid upgrade hold makes post-recreate wait and N/N no-ops =="
 mkdir -p "$FIX/.dev-server"
-printf '%s\n' "$(( $(date +%s) + 600 ))" >"$FIX/.dev-server/hc-upgrade-hold"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" other-owner >"$FIX/.dev-server/hc-upgrade-hold"
 : >"$FIX/sleep.log"
 : >"$FIX/hc-calls.log"
 rc=0
@@ -447,7 +447,7 @@ out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=4
   || bad "hold post verify rc=$rc out=$out sleeps=$(cat "$FIX/sleep.log" 2>/dev/null | tr '\n' '|') hc=$(cat "$FIX/hc-calls.log" 2>/dev/null | tr '\n' '|')"
 
 echo "== an expired upgrade hold does not skip post-recreate N/N =="
-printf '%s\n' "$(( $(date +%s) - 10 ))" >"$FIX/.dev-server/hc-upgrade-hold"
+printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$FIX/.dev-server/hc-upgrade-hold"
 : >"$FIX/sleep.log"
 rc=0
 out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
@@ -1024,7 +1024,7 @@ printf '%s\n' CONTAINER_NAME=test-c DEVSERVER_USER=dev DEVSERVER_UID=2100 DEVSER
 { cat "$E2E/plain.env"; echo DEVSERVER_ACK_UNREVIVABLE=test-c; } >"$E2E/acked.env"
 run_deploy() {
   env -u DEVSERVER_ACK_UNREVIVABLE -u DEVSERVER_KILL_SESSIONS -u DEVSERVER_DEPLOY_SNAPSHOT \
-    -u DEVSERVER_APPROVED_PLAN \
+    -u DEVSERVER_APPROVED_PLAN -u DEVSERVER_UPGRADE_HOLD_OWNER \
     -u DEVSERVER_USER -u DEVSERVER_UID -u DEVSERVER_GID -u UPGRADE_NO_SUDO -u UPGRADE_CWD_OK_JSON \
     PATH="$EBIN:$PATH" TMPDIR="$E2E/tmp" UPGRADE_HOST_PROC="$E2E/proc" DEPLOY_DIR="$E2E/remote" \
     DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 $E2E_EXACTS "$@"
@@ -1046,6 +1046,16 @@ remote_cmd="$(grep -- 'bash -s -- ' "$E2E/ssh.log" | sed 's/^user@host bash -s -
 remote_ack="$(eval "set -- $remote_cmd"; printf '%s' "${9:-}")"
 [ "$rc" -eq 0 ] && [ "$remote_ack" = test-c ] \
   && ok "ack reaches the remote host" || bad "rc=$rc ack=$remote_ack ssh=$(cat "$E2E/ssh.log") out=$(echo "$out" | tail -3)"
+
+echo "== upgrade hold owner reaches the remote host as positional 12 =="
+: >"$E2E/ssh.log"
+rc=0
+out="$(run_deploy DEVSERVER_UPGRADE_HOLD_OWNER=run-owner "$DIR/scripts/deploy.sh" "$E2E/plain.env" user@host 2>&1)" || rc=$?
+remote_cmd="$(grep -- 'bash -s -- ' "$E2E/ssh.log" | sed 's/^user@host bash -s -- //')"
+remote_owner="$(eval "set -- $remote_cmd"; printf '%s' "${12:-}")"
+[ "$rc" -eq 0 ] && [ "$remote_owner" = run-owner ] \
+  && ok "upgrade hold owner reaches the remote host as positional 12" \
+  || bad "remote hold owner rc=$rc owner=$remote_owner ssh=$(cat "$E2E/ssh.log") out=$(echo "$out" | tail -3)"
 
 echo "== deploy.sh --snapshot copies the handoff =="
 touch "$E2E/handoff"
