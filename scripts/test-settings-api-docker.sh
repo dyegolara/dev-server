@@ -233,6 +233,24 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
   && ok "SSH login works and the session env carries the deploy token despite deploy-env path overrides" \
   || abort "SSH login failed (rc=$rc): $ssh_out"
 
+echo "== base utilities: tmux =="
+root_tmux="$(in_root sh -c 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$root_tmux" | grep -q '/tmux$' \
+  && printf '%s\n' "$root_tmux" | grep -q '^tmux ' \
+  && ok "tmux is on PATH for root and tmux -V succeeds" \
+  || bad "tmux as root (rc=$rc): $root_tmux"
+dev_tmux="$(ssh_run "$HOST_PORT" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$dev_tmux" | grep -q '/tmux$' \
+  && printf '%s\n' "$dev_tmux" | grep -q '^tmux ' \
+  && ok "tmux is on PATH for the container user and tmux -V succeeds" \
+  || bad "tmux as container user (rc=$rc): $dev_tmux"
+tmux_sock="devserver-tmux-test-$$"
+tmux_session="tmux-check"
+tmux_out="$(ssh_run "$HOST_PORT" "tmux -L $tmux_sock new-session -d -s $tmux_session && tmux -L $tmux_sock list-sessions && tmux -L $tmux_sock kill-session -t $tmux_session && if tmux -L $tmux_sock has-session -t $tmux_session 2>/dev/null; then exit 1; fi" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$tmux_out" | grep -q "^$tmux_session:" \
+  && ok "detached tmux session created, listed and killed on a throwaway socket with no TTY" \
+  || bad "tmux detached session (rc=$rc): $tmux_out"
+
 ! in_root test -e /config/evil-env \
   && ! in_root test -e /config/evil-state.json \
   && ! in_root test -e /config/evil-refresh.lock \

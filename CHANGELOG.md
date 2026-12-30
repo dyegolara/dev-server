@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.0
+
+`tmux` from the distribution packages is now part of the image's base
+utilities, on `PATH` for every user. The build fails if the binary is missing,
+and `doctor` checks it with the other base tools. No tmux configuration,
+plugin, wrapper, default session or service is added; the bundled multiplexer
+and how chains choose a host are unchanged, as is the `GET /v1/chains`
+response.
+
 ## 2.4.8
 
 `GET /v1/options` now recomputes the stored Warnings for every saved Slot
