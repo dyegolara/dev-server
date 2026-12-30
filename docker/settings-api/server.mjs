@@ -3,19 +3,17 @@ import http from 'node:http';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolveApiToken, tokenDigest } from './api-token.mjs';
+import { tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus, rewriteStatusFile } from './status-file.mjs';
-import { openSettingsDb } from './storage.mjs';
+import { buildStatus } from './status-file.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
-import { importDeployEnv } from './deploy-import.mjs';
 import { patchSettings } from './patch.mjs';
 import { getOptions } from './catalog-options.mjs';
 import { handleKeyRequest } from './keys.mjs';
-import { publishSessionEnv } from './publish-env.mjs';
+import { publishSessionEnv, runBootSequence } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
 import {
   DEFAULTS,
@@ -298,57 +296,16 @@ export function parseListenOptions(argv = []) {
 export function main(env = process.env, argv = process.argv.slice(2)) {
   process.umask(0o077);
   const log = (message) => console.error(`[settings-api] ${message}`);
-  let options;
-  try {
-    options = parseRuntimeOptions(argv, env);
-  } catch (err) {
-    log(sanitizeReason(err));
+  const boot = runBootSequence({ argv, env, entry: 'api', log });
+  if (boot.stage === 'options' || boot.stage === 'token') {
     process.exitCode = 1;
     return;
   }
+  const { options, token, opened } = boot;
   const { host, port } = options;
   const boundaryEnv = buildRuntimeEnv(env, options);
   const deployEnv = filterDeployEnv(env);
-  const root = options.volumeRoot;
   const version = readVersion(deployEnv, options.versionFile);
-
-  let token;
-  try {
-    token = resolveApiToken({ volumeRoot: root, env: deployEnv });
-  } catch (err) {
-    log(sanitizeReason(err));
-    process.exitCode = 1;
-    return;
-  }
-
-  const opened = openSettingsDb({ volumeRoot: root, env: deployEnv });
-  if (!opened.ok) {
-    log(opened.problem);
-    try {
-      rewriteStatusFile({
-        problem: opened.problem,
-        env: deployEnv,
-        statusFile: options.statusFile,
-        versionFile: options.versionFile,
-      });
-    } catch (err) {
-      log(`cannot write status file: ${sanitizeReason(err)}`);
-    }
-  } else {
-    // Same idempotent marker rule as the boot writer: retry until marker
-    // commits, then reconcile the session env, published revision and hc state.
-    importDeployEnv(opened.db, deployEnv, { log, maxLine: options.maxLine });
-    publishSessionEnv({
-      db: opened.db,
-      env: deployEnv,
-      entrypoint: options.entrypoint,
-      sessionEnvFile: options.sessionEnvFile,
-      maxLine: options.maxLine,
-      statusFile: options.statusFile,
-      versionFile: options.versionFile,
-      log,
-    });
-  }
 
   let refresher = null;
   if (opened.ok) {

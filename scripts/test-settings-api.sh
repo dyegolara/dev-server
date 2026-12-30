@@ -493,6 +493,11 @@ if start_api "$ROOT3" "$LOG5" "DEVSERVER_API_TOKEN=$DEPLOY_TOKEN"; then
     && jq -e --arg p "$CORRUPT_DB" '.version == "2.0.0" and .ok == false and (.problem | contains($p))' "$FIX/status-corrupt.json" >/dev/null 2>&1 \
     && ok "corrupt DB API answers authenticated 200 status with ok:false and problem" \
     || bad "corrupt status response code=$HTTP_CODE body=$(redact "$(cat "$FIX/status-corrupt.json" 2>/dev/null)")"
+  [ ! -e "$ROOT3/session-env" ] \
+    && [ -f "$ROOT3/settings-api-status.json" ] \
+    && jq -e --arg p "$CORRUPT_DB" '.ok == false and (.problem | contains($p))' "$ROOT3/settings-api-status.json" >/dev/null 2>&1 \
+    && ok "corrupt DB API writes the status file only, not the session env" \
+    || bad "corrupt DB API wrote a session env or missed the status file"
   do_request GET /v1/settings "$DEPLOY_TOKEN"
   cp "$HTTP_BODY" "$FIX/settings-corrupt.json"
   [ "$HTTP_CODE" = 503 ] \
