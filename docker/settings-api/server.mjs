@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus } from './status-file.mjs';
+import { readStatus } from './status-file.mjs';
+import { createMcpEndpoint } from './mcp.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
@@ -99,6 +100,8 @@ export function createRequestHandler({
   const opts = applyRuntimeOptions(resolveRuntimeOptions(env), options);
   const currentVersion = version ?? readVersion(env, opts);
   const chainsService = chains ?? createChainsService({ env, options: opts, log });
+  const getStatus = () => readStatus({ opened, version: currentVersion, env, options: opts });
+  const mcp = createMcpEndpoint({ version: currentVersion, getStatus });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -148,13 +151,7 @@ export function createRequestHandler({
       pathname: '/v1/status',
       access: 'read',
       requiresDb: false,
-      handle: async (req, { res }) => {
-        if (!opened.ok) {
-          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
-        } else {
-          sendJson(res, 200, buildStatus(opened.db, { env, options: opts }));
-        }
-      },
+      handle: async (req, { res }) => sendJson(res, 200, getStatus()),
     },
     {
       method: 'GET',
@@ -242,13 +239,58 @@ export function createRequestHandler({
   };
   return async (req, res) => {
     try {
+      const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/mcp' && req.headers.origin !== undefined) {
+        sendJson(res, 403, { error: 'forbidden' });
+        return;
+      }
       const access = accessFor(req);
       if (!access) {
         res.writeHead(401);
         res.end();
         return;
       }
-      const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/mcp') {
+        if (req.method !== 'POST') {
+          sendJson(res, 405, { error: 'method not allowed' });
+          return;
+        }
+        let raw;
+        try {
+          raw = await readBody(req, MAX_BODY_BYTES);
+        } catch (err) {
+          if (err && err.code === 'BODY_TOO_LARGE') {
+            sendJson(res, 413, { error: 'request body too large' });
+          } else {
+            sendJson(res, 400, { error: 'invalid request body' });
+          }
+          return;
+        }
+        const parseError = () => ({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: 'Parse error' },
+        });
+        if (raw.length === 0) {
+          sendJson(res, 400, parseError());
+          return;
+        }
+        let message;
+        try {
+          message = JSON.parse(raw.toString('utf8'));
+        } catch {
+          sendJson(res, 400, parseError());
+          return;
+        }
+        const response = await mcp.handle({ message, headers: req.headers, access });
+        if (response.body === undefined) {
+          res.writeHead(response.status);
+          res.end();
+        } else {
+          sendJson(res, response.status, response.body);
+        }
+        return;
+      }
       const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
       const methodRoute = pathRoutes.find((candidate) => candidate.method === req.method);
       if (methodRoute && methodRoute.access !== 'read' && access !== 'admin') {

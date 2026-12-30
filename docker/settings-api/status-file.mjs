@@ -32,6 +32,14 @@ export function buildStatus(db, { env = process.env, options } = {}) {
   return status;
 }
 
+// One status function shared by GET /v1/status and the get_status MCP tool.
+export function readStatus({ opened, version, env = process.env, options } = {}) {
+  if (opened && opened.ok) {
+    return buildStatus(opened.db, { env, options });
+  }
+  return { version, ok: false, problem: opened ? opened.problem : null };
+}
+
 export function writeStatusFile(status, { env = process.env, options } = {}) {
   const opts = options ?? resolveRuntimeOptions(env);
   atomicWriteFile(statusFilePath(opts), `${JSON.stringify(status, null, 2)}\n`, {
