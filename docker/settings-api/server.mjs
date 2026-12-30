@@ -299,14 +299,14 @@ export function createRequestHandler({
   return async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://localhost');
-      if (url.pathname === '/mcp' && req.headers.origin !== undefined) {
-        sendJson(res, 403, { error: 'forbidden' });
-        return;
-      }
       const access = accessFor(req);
       if (!access) {
         res.writeHead(401);
         res.end();
+        return;
+      }
+      if (url.pathname === '/mcp' && req.headers.origin !== undefined) {
+        sendJson(res, 403, { error: 'forbidden' });
         return;
       }
       if (url.pathname === '/mcp') {
