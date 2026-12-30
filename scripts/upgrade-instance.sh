@@ -604,9 +604,18 @@ repo_created=0
 outlive=""
 [ "$(upgrade_hc_outlive_flag "$C" "$U")" = 1 ] && outlive="--outlive-parent"
 upgrade_write_live_gets "$C" "$U" "$LIVE"
+repo_claimed="$BK/repo-space-claimed"
+: >"$repo_claimed"
 while IFS=$'\t' read -r main space; do
   [ -n "$main" ] || continue
   if ! upgrade_hc_core_running "$C" "$U"; then
+    continue
+  fi
+  if ! upgrade_upgrade_hold_check; then
+    break
+  fi
+  if _upgrade_repo_space_prelaunch "$C" "$U" "$LIVE" "$repo_claimed" "$main" "$space"; then
+    repo_created=$((repo_created + 1))
     continue
   fi
   if ! upgrade_upgrade_hold_check; then

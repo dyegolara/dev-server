@@ -31,6 +31,7 @@ BIN="$FIX/bin"
 SLEEP_BIN="$FIX/sleep-bin"
 HC_FIX="$FIX/fixtures/hc"
 BK="$FIX/bk/dev-box-preupgrade-teststamp"
+REAL_PYTHON3="$(command -v python3)"
 mkdir -p "$BIN" "$SLEEP_BIN" "$HC_FIX/get" "$FIX/bk" "$FIX/inst" "$FIX/vol"
 
 write_fake_sleep "$SLEEP_BIN/sleep" "$FIX/sleep.log"
@@ -38,11 +39,31 @@ write_fake_sudo "$BIN/sudo"
 write_fake_docker "$BIN/docker" "$FIX" \
   log="$FIX/docker.log" top="$FIX/top.txt" version=1.18.10 uid=2100 gid=2101 \
   started_at=2020-01-01T00:00:00Z inspect_id=fakeid readlink=/wt
+cat >"$BIN/python3" <<EOS
+#!/usr/bin/env bash
+is_repo_spaces=0
+want_repo_spaces=0
+for a in "\$@"; do
+  if [ "\$want_repo_spaces" = 1 ]; then
+    [ "\$a" = repo-spaces ] && is_repo_spaces=1
+    want_repo_spaces=0
+  fi
+  case "\$a" in *upgrade_revive.py) want_repo_spaces=1 ;; esac
+done
+if [ "\$is_repo_spaces" = 1 ] && [ -f "$FIX/inject_on_repo_spaces" ]; then
+  rm -f "$FIX/inject_on_repo_spaces"
+  bash "$FIX/inject_hook" || exit \$?
+fi
+exec "$REAL_PYTHON3" "\$@"
+EOS
+chmod +x "$BIN/python3"
 
 reset_fixtures() {
   rm -rf "$HC_FIX" "$FIX/bk" "$FIX/inst" "$FIX/vol" "$FIX/sleep.log" \
     "$FIX/docker.log" "$FIX/top.txt" "$FIX/late-ls-count" \
-    "$FIX/late-holder.done" "$FIX/run-hook.done" "$FIX/deploy.marker"
+    "$FIX/late-holder.done" "$FIX/run-hook.done" "$FIX/deploy.marker" \
+    "$FIX/inject_hook" "$FIX/inject_on_repo_spaces" "$FIX/drop_hold_on_ls" \
+    "$FIX/bulk-ls.json" "$FIX/vol/.dev-server"
   mkdir -p "$HC_FIX/get" "$FIX/bk" "$FIX/inst" "$FIX/vol"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
   printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/top.txt"
@@ -116,6 +137,44 @@ identity_snapshot() {
   env -u UPGRADE_KEPLER_FILE -u UPGRADE_DOCKER_TOP_FILE \
     UPGRADE_HC_GETS_FILE="$FIX/snap-gets.json" UPGRADE_DOCKER_TOP=$'PID ARGS\n1 /sbin/init' \
     python3 "$DIR/scripts/lib/upgrade_snapshot.py" build dev-box s
+}
+
+# snapshot_from_live <address...>: build one snapshot from the get bodies of the fixture.
+snapshot_from_live() {
+  local gets='{}' a body
+  for a in "$@"; do
+    body="$(cat "$HC_FIX/get/$a.json")"
+    gets="$(jq -c --argjson g "$gets" --arg a "$a" --argjson t "$body" '$g + {($a): $t}' <<<"{}")"
+  done
+  printf '%s' "$gets" >"$FIX/snap-gets.json"
+  env -u UPGRADE_KEPLER_FILE -u UPGRADE_DOCKER_TOP_FILE \
+    UPGRADE_HC_GETS_FILE="$FIX/snap-gets.json" UPGRADE_DOCKER_TOP=$'PID ARGS\n1 /sbin/init' \
+    python3 "$DIR/scripts/lib/upgrade_snapshot.py" build dev-box s
+}
+
+# backup_from_live <backup-dir> <address...>: agents.json and an empty Kepler CSV.
+backup_from_live() {
+  local bk="$1"; shift
+  rm -rf "$bk"
+  mkdir -p "$bk"
+  snapshot_from_live "$@" >"$bk/agents.json"
+  printf 'id,adapter,state,label\n' >"$bk/live-sessions.csv"
+}
+
+# write_repo_shell_hook [space]: arm the python3 wrapper to create a live
+# repo-space shell at /config/repo when the repo-spaces list is computed.
+write_repo_shell_hook() {
+  local space="${1:-spOther}" labels
+  labels="$(jq -nc --arg sp "$space" '{"herdr.space":$sp,"title":"repo keep"}')"
+  cat >"$FIX/inject_hook" <<EOS
+#!/usr/bin/env bash
+set -e
+jq --arg a t-repo '.terminals += [{address:\$a}]' "$HC_FIX/ls.json" >"$HC_FIX/ls.json.tmp" && mv "$HC_FIX/ls.json.tmp" "$HC_FIX/ls.json"
+$(declare -f term_json)
+term_json t-repo - /config/repo '["bash"]' '$labels' >"$HC_FIX/get/t-repo.json"
+EOS
+  chmod +x "$FIX/inject_hook"
+  touch "$FIX/inject_on_repo_spaces"
 }
 
 # identity_case <name> <live-name|-> <live-labels-json> <live-argv-json> <want: ok|missing>
@@ -691,6 +750,89 @@ live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
   && ok "attach name_taken with another program holder stays missing, reason names t10 bash, exit 40" \
   || bad "attach holder rc=$rc live=$live_n missing=$missing errs=$(cat "$errs" 2>/dev/null) out=$out"
 
+echo "== end-to-end: a repo-space shell created before launch is adopted, not duplicated =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree"
+add_live_term t26 claude /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spPin","herdr.tab":"tbW"}'
+add_live_term t27 attacher /config/repo '["hc","attach","t26"]' '{"herdr.space":"spPin","herdr.tab":"tbA"}'
+write_repo_shell_hook spOther
+cat >"$FIX/deploy-repo-clear.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-repo-clear.sh"
+rc=0
+out="$(run_upgrade "$FIX/deploy-repo-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+repo_runs="$(grep -c '^run .*--cwd /config/repo -- bash$' "$HC_FIX/calls.log" || true)"
+repo_shells="$(jq -s '[.[] | select(.cwd=="/config/repo" and ((.foreground.argv // [])|join(" "))=="bash")] | length' "$HC_FIX"/get/*.json 2>/dev/null || echo 0)"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+errs="$BK/revive-errors.jsonl"
+labels="$(jq -c '.labels' "$HC_FIX/get/t-repo.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$repo_runs" -eq 0 ] && [ "$repo_shells" -eq 1 ] && [ "$live_n" -eq 3 ] \
+  && [ ! -s "$errs" ] && [ "$labels" = '{"herdr.space":"spPin","title":"repo keep"}' ] \
+  && printf '%s\n' "$out" | grep -q 'repo spaces created 1$' \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "repo-space shell created before launch is adopted once, labels restored, no duplicate" \
+  || bad "repo-space adopt rc=$rc repo_runs=$repo_runs shells=$repo_shells live=$live_n labels=$labels errs=$(cat "$errs" 2>/dev/null) out=$out"
+
+echo "== end-to-end: a failed repo-space shell launch is still reported =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree"
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}'
+printf '/config/repo' >"$HC_FIX/run_fails_in"
+cat >"$FIX/deploy-repo-clear.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-repo-clear.sh"
+rc=0
+out="$(run_upgrade "$FIX/deploy-repo-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+repo_runs="$(grep -c '^run .*--cwd /config/repo -- bash$' "$HC_FIX/calls.log" || true)"
+[ "$rc" -eq 41 ] && [ "$repo_runs" -eq 1 ] \
+  && printf '%s\n' "$out" | grep -q 'repo spaces created 0$' \
+  && printf '%s\n' "$out" | grep -q 'repo space /config/repo: hc run failed: spawn_failed: cannot start a terminal in /config/repo' \
+  && printf '%s\n' "$out" | grep -q '^post-check fail: dev-box: missing repo space for main checkout /config/repo' \
+  && ok "failed repo-space shell launch is still reported and not counted" \
+  || bad "repo-space failure rc=$rc repo_runs=$repo_runs out=$out"
+rm -f "$HC_FIX/run_fails_in"
+
+echo "== lost hold launches no repo-space shell =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree"
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}'
+cat >"$FIX/inject_hook" <<EOS
+#!/usr/bin/env bash
+: >"$FIX/drop_hold_on_ls"
+EOS
+chmod +x "$FIX/inject_hook"
+touch "$FIX/inject_on_repo_spaces"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = ls ] && [ -f "$FIX/drop_hold_on_ls" ]; then
+  rm -f "$FIX/drop_hold_on_ls"
+  rm -f "$FIX/vol/.dev-server/hc-upgrade-hold"
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+cat >"$FIX/deploy-repo-clear.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-repo-clear.sh"
+rc=0
+out="$(UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-repo-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+mv -f "$BIN/hc.impl" "$BIN/hc"
+repo_runs="$(grep -c '^run .*--cwd /config/repo -- bash$' "$HC_FIX/calls.log" || true)"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+[ "$rc" -eq 40 ] && [ "$repo_runs" -eq 0 ] && [ "$loss_n" -eq 1 ] \
+  && ok "hold lost during the repo-space live read launches no repo-space shell" \
+  || bad "repo-space hold loss rc=$rc repo_runs=$repo_runs loss=$loss_n out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
 echo "== manual revive uses the same identity rule =="
 run_revive_sessions() {
   local bk="$1"
@@ -736,6 +878,26 @@ missing="$(printf '%s\n' "$out" | grep '^MISSING: address=t1 ' || true)"
   && ok "manual revive keeps a same-name bare shell missing and exits non-zero" \
   || bad "manual loss rc=$rc missing=$missing out=$out"
 
+echo "== manual revive adopts a repo-space shell created before launch =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree"
+add_live_term t26 claude /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spPin","herdr.tab":"tbW"}'
+add_live_term t27 attacher /config/repo '["hc","attach","t26"]' '{"herdr.space":"spPin","herdr.tab":"tbA"}'
+backup_from_live "$FIX/manual-repo-adopt" t26 t27
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+write_repo_shell_hook spManual
+rc=0
+out="$(run_revive_sessions "$FIX/manual-repo-adopt" 2>&1)" || rc=$?
+repo_runs="$(grep -c '^run .*--cwd /config/repo -- bash$' "$HC_FIX/calls.log" || true)"
+repo_shells="$(jq -s '[.[] | select(.cwd=="/config/repo" and ((.foreground.argv // [])|join(" "))=="bash")] | length' "$HC_FIX"/get/*.json 2>/dev/null || echo 0)"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+labels="$(jq -c '.labels' "$HC_FIX/get/t-repo.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$repo_runs" -eq 0 ] && [ "$repo_shells" -eq 1 ] && [ "$live_n" -eq 3 ] \
+  && [ "$labels" = '{"herdr.space":"spPin","title":"repo keep"}' ] \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "manual revive adopts a repo-space shell created before launch, labels restored, no duplicate" \
+  || bad "manual repo-space adopt rc=$rc repo_runs=$repo_runs shells=$repo_shells live=$live_n labels=$labels out=$out"
+
 echo "== 200 rows: docker calls do not grow with rows times terminals =="
 reset_fixtures
 ROWS=200
@@ -766,6 +928,76 @@ max_calls=$((ROWS * 25))
   && [ ! -s "$errs" ] && [ "$docker_calls" -le "$max_calls" ] \
   && ok "200 rows: $docker_calls docker calls <= $max_calls, $ROWS live sessions" \
   || bad "200 rows rc=$rc live=$live_n runs=$runs docker=$docker_calls max=$max_calls errs=$(cat "$errs" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -5)"
+
+echo "== 200 live rows: repo-space prelaunch refresh stays constant per launch =="
+reset_fixtures
+touch "$FIX/fixtures/git_worktree"
+mv "$BIN/docker" "$BIN/docker.impl"
+cat >"$BIN/docker" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = exec ]; then
+  case " \$* " in
+    *" git -C /config/wt2 rev-parse "*|*" git -C /config/repo2 rev-parse "*)
+      printf '%s\n' /config/repo2/.git
+      exit 0 ;;
+  esac
+fi
+exec "$BIN/docker.impl" "\$@"
+EOS
+chmod +x "$BIN/docker"
+ROWS2=200
+add_live_term t1 w1 /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spW1","herdr.tab":"tbW1"}'
+add_live_term t2 w2 /config/wt2 '["claude","--resume","s2"]' '{"herdr.space":"spW2","herdr.tab":"tbW2"}'
+python3 - "$HC_FIX" "$FIX/bulk-ls.json" "$ROWS2" <<'PY'
+import json, os, sys
+hc, out, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+terms = []
+for i in range(1, n + 1):
+    a = f"m{i}"
+    body = {
+        "address": a,
+        "cwd": "/config/bulk",
+        "name": None,
+        "labels": {"herdr.space": "spBulk"},
+        "status": {"state": "idle"},
+        "foreground": {"name": "bash", "cwd": "/config/bulk", "argv": ["bash"]},
+    }
+    with open(os.path.join(hc, "get", a + ".json"), "w", encoding="utf-8") as f:
+        json.dump(body, f)
+    terms.append({"address": a})
+with open(out, "w", encoding="utf-8") as f:
+    json.dump({"terminals": terms}, f)
+PY
+cat >"$FIX/deploy-repo-bulk.sh" <<EOS
+#!/usr/bin/env bash
+cp "$FIX/bulk-ls.json" "$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-repo-bulk.sh"
+: >"$HC_FIX/calls.log"
+: >"$FIX/docker.log"
+rc=0
+out="$(run_upgrade "$FIX/deploy-repo-bulk.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+mv -f "$BIN/docker.impl" "$BIN/docker"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+runs="$(grep -c '^run ' "$HC_FIX/calls.log" || true)"
+errs="$BK/revive-errors.jsonl"
+run1_line="$(grep -n -m1 '^run .*--cwd /config/repo -- bash$' "$HC_FIX/calls.log" | cut -d: -f1)"
+run2_line="$(grep -n -m1 '^run .*--cwd /config/repo2 -- bash$' "$HC_FIX/calls.log" | cut -d: -f1)"
+ls_before_run1="$(grep -n '^ls --json$' "$HC_FIX/calls.log" | awk -F: -v r="${run1_line:-0}" '$1<r{last=$1} END{print last+0}')"
+gets_before_run1="$(awk -v a="$ls_before_run1" -v b="${run1_line:-0}" 'NR>a && NR<b && /^get /{n++} END{print n+0}' "$HC_FIX/calls.log")"
+ls_between="$(awk -v a="${run1_line:-0}" -v b="${run2_line:-0}" 'NR>a && NR<b && $0=="ls --json"{n++} END{print n+0}' "$HC_FIX/calls.log")"
+ls_before_run2="$(grep -n '^ls --json$' "$HC_FIX/calls.log" | awk -F: -v r="${run2_line:-0}" '$1<r{last=$1} END{print last+0}')"
+gets_before_run2="$(awk -v a="$ls_before_run2" -v b="${run2_line:-0}" 'NR>a && NR<b && /^get /{n++} END{print n+0}' "$HC_FIX/calls.log")"
+d1="$(grep -n -m1 -- '--cwd /config/repo -- bash$' "$FIX/docker.log" | cut -d: -f1)"
+d2="$(grep -n -m1 -- '--cwd /config/repo2 -- bash$' "$FIX/docker.log" | cut -d: -f1)"
+docker_between="$(awk -v a="${d1:-0}" -v b="${d2:-0}" 'NR>a && NR<b{n++} END{print n+0}' "$FIX/docker.log")"
+[ "$rc" -eq 0 ] && [ "$live_n" -eq $((ROWS2 + 4)) ] && [ "$runs" -eq 4 ] \
+  && [ ! -s "$errs" ] && [ -n "$run1_line" ] && [ -n "$run2_line" ] \
+  && [ "$ls_between" -eq 1 ] && [ "$gets_before_run1" -eq 0 ] && [ "$gets_before_run2" -eq 1 ] \
+  && [ "$docker_between" -le 12 ] \
+  && ok "200 live rows: repo-space prelaunch refresh is one ls plus only new gets (docker between launches=$docker_between)" \
+  || bad "repo-space cost rc=$rc live=$live_n runs=$runs errs=$(cat "$errs" 2>/dev/null) ls_between=$ls_between gets1=$gets_before_run1 gets2=$gets_before_run2 docker_between=$docker_between run1=$run1_line run2=$run2_line out=$(printf '%s\n' "$out" | tail -5)"
 
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]
