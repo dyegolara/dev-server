@@ -1,6 +1,7 @@
 // Meta rows: revisions, markers and the hc refresh state.
 import { sanitizeReason } from './sanitize.mjs';
 import { withTransaction } from './schema.mjs';
+import { rewriteStatusFile } from './status-file.mjs';
 
 const HC_REFRESH_STATES = ['applied', 'pending', 'problem'];
 
@@ -92,4 +93,110 @@ export function updateHcRefreshMeta(
     }
     return { changed, statusChanged };
   });
+}
+
+// Read path: a published revision that is not yet verified reads as pending
+// even while the persisted state still says applied.
+export function readHcRefreshStatus(db) {
+  const hcRefresh = readHcRefresh(db);
+  if (hcRefresh.state === 'applied' && readPublishedRevision(db) < readRevision(db)) {
+    return { state: 'pending', reason: null };
+  }
+  return hcRefresh;
+}
+
+// A published revision still needs its hc refresh; a publish failure keeps its
+// problem state until a later publish clears it.
+export function hcRefreshNeeded(db) {
+  if (readMeta(db, 'publish_problem', '') !== '') return false;
+  return readPublishedRevision(db) !== readHcRefreshRevision(db);
+}
+
+// Applies a refresh transition and rewrites the status file after a
+// status-visible change. A status-file failure is returned so callers keep
+// their own error policy.
+function transitionHcRefresh(
+  db,
+  fields,
+  { env, alwaysRewrite = false, syncStatus = true } = {}
+) {
+  const result = updateHcRefreshMeta(db, fields);
+  if (!syncStatus || !(alwaysRewrite || result.statusChanged)) return result;
+  try {
+    rewriteStatusFile({ db, env });
+    return result;
+  } catch (err) {
+    return { ...result, statusError: err };
+  }
+}
+
+// A newly published revision is pending until its hc refresh verifies; an
+// unchanged published revision already verified stays applied.
+export function recordHcRefreshPublished(db, publishedRevision, { env } = {}) {
+  const state = readHcRefreshRevision(db) === publishedRevision ? 'applied' : 'pending';
+  return transitionHcRefresh(db, { state, reason: '' }, { env, alwaysRewrite: true });
+}
+
+// Marks the hc refresh state problem with its reason after a publish failure.
+export function recordHcRefreshProblem(
+  db,
+  { reason, env, rewriteStatus = true } = {}
+) {
+  return transitionHcRefresh(
+    db,
+    { state: 'problem', reason },
+    { env, alwaysRewrite: rewriteStatus, syncStatus: rewriteStatus }
+  );
+}
+
+// Called when a refresh attempt starts: a target that is neither pending nor
+// problem becomes pending; a pending target drops a stale reason.
+export function beginHcRefreshAttempt(db, { env } = {}) {
+  const { state, reason } = readHcRefresh(db);
+  if (state !== 'pending' && state !== 'problem') {
+    return transitionHcRefresh(db, { state: 'pending', reason: '' }, { env });
+  }
+  if (state === 'pending' && reason !== null) {
+    return transitionHcRefresh(db, { reason: '' }, { env });
+  }
+  return { changed: false, statusChanged: false };
+}
+
+// Records the outcome of one refresh attempt: a verified core applies the
+// latest published revision or records the verified target while a newer
+// revision stays pending; an unverified superseded attempt only updates the
+// restart marker; otherwise the attempt is a problem with its reason.
+export function recordHcRefreshOutcome(
+  db,
+  { target, latest, verified, appliedRevision, restartDone, reason },
+  { env } = {}
+) {
+  const restart = restartDone ? { restartRevision: target } : {};
+  let kind;
+  let fields;
+  if (verified) {
+    if (appliedRevision === latest) {
+      kind = 'applied';
+      fields = {
+        state: 'applied',
+        reason: '',
+        refreshRevision: latest,
+        restartRevision: latest,
+      };
+    } else {
+      kind = 'pending';
+      fields = { state: 'pending', reason: '', refreshRevision: target, ...restart };
+    }
+  } else if (latest !== target) {
+    kind = 'superseded';
+    fields = restart;
+  } else {
+    kind = 'problem';
+    fields = { state: 'problem', reason, ...restart };
+  }
+  try {
+    return { kind, ...transitionHcRefresh(db, fields, { env }) };
+  } catch (err) {
+    return { kind, persistError: err };
+  }
 }

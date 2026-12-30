@@ -1,6 +1,11 @@
 // Status JSON for /v1/status and the status fallback file. Never a secret.
 import { atomicWriteFile } from './atomic-write.mjs';
-import { readHcRefresh, readMeta, readPublishedRevision, readRevision } from './meta.mjs';
+import {
+  readHcRefreshStatus,
+  readMeta,
+  readPublishedRevision,
+  readRevision,
+} from './meta.mjs';
 import { DEFAULTS } from './runtime.mjs';
 import { readVersion } from './version.mjs';
 
@@ -14,10 +19,7 @@ export function buildStatus(db, { env = process.env } = {}) {
   const publishProblem = readMeta(db, 'publish_problem', '');
   const savedRevision = readRevision(db);
   const publishedRevision = readPublishedRevision(db);
-  let hcRefresh = readHcRefresh(db);
-  if (hcRefresh.state === 'applied' && publishedRevision < savedRevision) {
-    hcRefresh = { state: 'pending', reason: null };
-  }
+  const hcRefresh = readHcRefreshStatus(db);
   const status = {
     version: readVersion(env),
     ok: true,
@@ -36,4 +38,13 @@ export function writeStatusFile(status, { env = process.env } = {}) {
     mode: 0o600,
     dirMode: 0o700,
   });
+}
+
+// One convention for rewriting the status file: from the database after a
+// status-visible meta change, or the degraded shape without a database.
+export function rewriteStatusFile({ db, problem, env = process.env } = {}) {
+  const status = db
+    ? buildStatus(db, { env })
+    : { version: readVersion(env), ok: false, problem };
+  writeStatusFile(status, { env });
 }

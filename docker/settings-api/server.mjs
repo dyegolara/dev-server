@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveApiToken, tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus, writeStatusFile } from './status-file.mjs';
+import { buildStatus, rewriteStatusFile } from './status-file.mjs';
 import { openSettingsDb, volumeRoot } from './storage.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
@@ -289,7 +289,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
   if (!opened.ok) {
     log(opened.problem);
     try {
-      writeStatusFile({ version, ok: false, problem: opened.problem }, { env: runtimeEnv });
+      rewriteStatusFile({ problem: opened.problem, env: runtimeEnv });
     } catch (err) {
       log(`cannot write status file: ${sanitizeReason(err)}`);
     }

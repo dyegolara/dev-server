@@ -7,18 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  readHcRefresh,
+  beginHcRefreshAttempt,
+  hcRefreshNeeded,
   readHcRefreshRevision,
   readHcRestartRevision,
-  readMeta,
   readPublishedRevision,
-  updateHcRefreshMeta,
+  recordHcRefreshOutcome,
 } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import {
-  buildStatus,
-  writeStatusFile,
-} from './status-file.mjs';
 import { envPositiveInt } from './validation.mjs';
 import { DEFAULTS } from './runtime.mjs';
 import { readStateRestartRevision } from './dev-env-state.mjs';
@@ -189,36 +185,31 @@ export function createHcRefresher({
   function needsRefresh() {
     if (stopped) return false;
     try {
-      // A publish failure keeps its problem state until a later publish clears it.
-      if (readMeta(db, 'publish_problem', '') !== '') return false;
-      return readPublishedRevision(db) !== readHcRefreshRevision(db);
+      return hcRefreshNeeded(db);
     } catch {
       return false;
     }
   }
 
-  function writeRefreshFields(fields = {}) {
+  function applyRefreshTransition(transition) {
+    let result = null;
     try {
-      const result = updateHcRefreshMeta(db, fields);
-      if (result.statusChanged) {
-        try {
-          writeStatusFile(buildStatus(db, { env: envObj }), { env: envObj });
-        } catch (err) {
-          safeLog(`cannot write status file: ${sanitizeReason(err)}`);
-        }
-      }
+      result = transition();
     } catch (err) {
       safeLog(`cannot persist hc refresh state: ${sanitizeReason(err)}`);
+      return null;
     }
+    if (result && result.persistError) {
+      safeLog(`cannot persist hc refresh state: ${sanitizeReason(result.persistError)}`);
+    }
+    if (result && result.statusError) {
+      safeLog(`cannot write status file: ${sanitizeReason(result.statusError)}`);
+    }
+    return result;
   }
 
   function ensurePendingForTarget() {
-    const { state, reason } = readHcRefresh(db);
-    if (state !== 'pending' && state !== 'problem') {
-      writeRefreshFields({ state: 'pending', reason: '' });
-    } else if (state === 'pending' && reason !== null) {
-      writeRefreshFields({ reason: '' });
-    }
+    applyRefreshTransition(() => beginHcRefreshAttempt(db, { env: envObj }));
   }
 
   function clearRetryTimer() {
@@ -248,9 +239,6 @@ export function createHcRefresher({
     // hcRefreshRevision from an earlier run.
     const verified = verifiedByRun;
     const restarted = Boolean(result && result.restarted);
-    const restartUpdate = stateRestart === target || restarted
-      ? { restartRevision: target }
-      : {};
 
     const latest = readPublishedRevision(db);
     // A change made while this attempt waited can land in the session env
@@ -265,44 +253,47 @@ export function createHcRefresher({
     ) {
       appliedRevision = latest;
     }
-    if (verified) {
+    const reason = verified
+      ? undefined
+      : failureReason({ outcome, result, timedOut, timeoutMs });
+    const outcomeRecord = applyRefreshTransition(() =>
+      recordHcRefreshOutcome(
+        db,
+        {
+          target,
+          latest,
+          verified,
+          appliedRevision,
+          restartDone: stateRestart === target || restarted,
+          reason,
+        },
+        { env: envObj }
+      )
+    );
+    const kind = outcomeRecord && outcomeRecord.kind;
+
+    if (kind === 'applied') {
       failures = 0;
-      if (appliedRevision === latest) {
-        writeRefreshFields({
-          state: 'applied',
-          reason: '',
-          refreshRevision: latest,
-          restartRevision: latest,
-        });
-        safeLog(`hc refresh applied revision ${latest}`);
-      } else {
-        writeRefreshFields({
-          state: 'pending',
-          reason: '',
-          refreshRevision: target,
-          ...restartUpdate,
-        });
-        safeLog(`hc refresh verified revision ${target}; revision ${latest} is pending`);
-      }
+      safeLog(`hc refresh applied revision ${latest}`);
       if (needsRefresh()) startSoon();
       return;
     }
 
-    if (latest !== target) {
+    if (kind === 'pending') {
+      failures = 0;
+      safeLog(`hc refresh verified revision ${target}; revision ${latest} is pending`);
+      if (needsRefresh()) startSoon();
+      return;
+    }
+
+    if (kind === 'superseded') {
       // A newer save superseded this attempt; collapse to the latest revision
       // instead of surfacing the obsolete attempt as a problem.
-      writeRefreshFields(restartUpdate);
       if (needsRefresh()) startSoon();
       return;
     }
 
-    const reason = failureReason({ outcome, result, timedOut, timeoutMs });
     failures += 1;
-    writeRefreshFields({
-      state: 'problem',
-      reason,
-      ...restartUpdate,
-    });
     safeLog(`hc refresh problem for revision ${target}: ${reason}`);
     const delay = retryDelayMs(failures, retryBaseMs);
     clearRetryTimer();

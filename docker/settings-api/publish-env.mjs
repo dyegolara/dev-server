@@ -8,16 +8,15 @@ import { resolveApiToken } from './api-token.mjs';
 import { atomicWriteFile } from './atomic-write.mjs';
 import { importDeployEnv } from './deploy-import.mjs';
 import {
-  readHcRefreshRevision,
   readRevision,
-  updateHcRefreshMeta,
+  recordHcRefreshProblem,
+  recordHcRefreshPublished,
   writeMeta,
 } from './meta.mjs';
 import { publishedVariables } from './published-env.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus, writeStatusFile } from './status-file.mjs';
+import { rewriteStatusFile } from './status-file.mjs';
 import { openSettingsDb, volumeRoot } from './storage.mjs';
-import { readVersion } from './version.mjs';
 import { DEFAULTS, buildRuntimeEnv, parseRuntimeOptions } from './runtime.mjs';
 import { managedEnvNames } from './settings.mjs';
 import {
@@ -132,19 +131,32 @@ export function publishSessionEnv({
     } catch (err) {
       logFn(`cannot record publish failure: ${sanitizeReason(err)}`);
     }
-    try {
-      updateHcRefreshMeta(db, { state: 'problem', reason: problem });
-    } catch (err) {
-      logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
+    let statusError = null;
+    if (recorded) {
+      try {
+        const result = recordHcRefreshProblem(db, { reason: problem, env: envObj });
+        if (result.statusError) statusError = result.statusError;
+      } catch (err) {
+        logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
+        try {
+          rewriteStatusFile({ db, env: envObj });
+        } catch (statusErr) {
+          statusError = statusErr;
+        }
+      }
+    } else {
+      try {
+        recordHcRefreshProblem(db, { reason: problem, env: envObj, rewriteStatus: false });
+      } catch (err) {
+        logFn(`cannot record hc refresh problem: ${sanitizeReason(err)}`);
+      }
+      try {
+        rewriteStatusFile({ problem, env: envObj });
+      } catch (statusErr) {
+        statusError = statusErr;
+      }
     }
-    try {
-      const status = recorded
-        ? buildStatus(db, { env: envObj })
-        : { version: readVersion(envObj), ok: false, problem };
-      writeStatusFile(status, { env: envObj });
-    } catch (err) {
-      logFn(`cannot write status file: ${sanitizeReason(err)}`);
-    }
+    if (statusError) logFn(`cannot write status file: ${sanitizeReason(statusError)}`);
     return { ok: false, problem };
   };
 
@@ -159,16 +171,11 @@ export function publishSessionEnv({
     const publishedRevision = readRevision(db);
     writeMeta(db, 'published_revision', String(publishedRevision));
     writeMeta(db, 'publish_problem', '');
-    // A newly published revision is pending until its hc refresh verifies;
-    // an unchanged published revision already verified stays applied.
-    updateHcRefreshMeta(db, {
-      state: readHcRefreshRevision(db) === publishedRevision ? 'applied' : 'pending',
-      reason: '',
-    });
-    try {
-      writeStatusFile(buildStatus(db, { env: envObj }), { env: envObj });
-    } catch (err) {
-      return recordFailure(`session env publish failed: cannot write status file: ${sanitizeReason(err)}`);
+    const transition = recordHcRefreshPublished(db, publishedRevision, { env: envObj });
+    if (transition.statusError) {
+      return recordFailure(
+        `session env publish failed: cannot write status file: ${sanitizeReason(transition.statusError)}`
+      );
     }
     return { ok: true, problem: null };
   } catch (err) {
@@ -227,7 +234,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       log(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
     }
     try {
-      writeStatusFile({ version: readVersion(runtimeEnv), ok: false, problem }, { env: runtimeEnv });
+      rewriteStatusFile({ problem, env: runtimeEnv });
     } catch (err) {
       log(`cannot write status file: ${sanitizeReason(err)}`);
     }
