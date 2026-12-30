@@ -347,14 +347,6 @@ jq -n '{
   }
 }' > "$FIX/req/unsupported-modern.json"
 jq -n '{
-  jsonrpc: "2.0", id: 15, method: "initialize",
-  params: {
-    protocolVersion: "1900-01-01",
-    capabilities: {},
-    clientInfo: { name: "fixture", version: "1" }
-  }
-}' > "$FIX/req/unsupported-initialize.json"
-jq -n '{
   jsonrpc: "2.0", id: 16, method: "tools/list",
   params: {
     _meta: {
@@ -602,17 +594,31 @@ if start_server "$ROOT1" "$LOG1" \
 
   # ---- 4. version errors and header validation ----------------------------
   echo "== version negotiation and header validation =="
-  http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/unsupported-initialize.json"
-  [ "$HTTP_CODE" = 400 ] \
-    && jq -e '
-      .id == 15 and .error.code == -32022
-      and .error.data.requested == "1900-01-01"
-      and (.error.data.supported | index("2026-07-28") != null)
-      and (.error.data.supported | index("2025-11-25") != null)
-      and (.error.data.supported | index("2025-06-18") != null)
-    ' "$HTTP_BODY" >/dev/null 2>&1 \
-    && ok "legacy initialize with unsupported version -> -32022 with supported list" \
-    || bad "unsupported initialize: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+  for version in 1900-01-01 2026-07-28; do
+    jq -n --arg v "$version" '{
+      jsonrpc: "2.0", id: 15, method: "initialize",
+      params: {
+        protocolVersion: $v,
+        capabilities: {},
+        clientInfo: { name: "fixture", version: "1" }
+      }
+    }' > "$FIX/req/unsupported-initialize.json"
+    http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/unsupported-initialize.json"
+    [ "$HTTP_CODE" = 200 ] \
+      && jq -e --arg v "$version" '
+        .jsonrpc == "2.0" and .id == 15
+        and (.result.protocolVersion == "2025-11-25"
+          or .result.protocolVersion == "2025-06-18")
+        and .result.protocolVersion != $v
+        and (.result.resultType == null)
+        and (.result.capabilities.tools | type) == "object"
+        and (.result.serverInfo.name | type) == "string"
+      ' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ok "legacy initialize $version negotiates a supported legacy version" \
+      || bad "unsupported initialize $version: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+    json_content_type "unsupported initialize $version"
+    no_session_header "unsupported initialize $version"
+  done
 
   http_request POST /mcp "$READ_MARKER" "$FIX/req/unsupported-modern.json" \
     'MCP-Protocol-Version: 1900-01-01' 'Mcp-Method: tools/list'
