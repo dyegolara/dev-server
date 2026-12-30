@@ -948,6 +948,10 @@ fi
 snap="$WORK/bk/$C-preupgrade-run1/agents.json"
 [ "$rc" -eq 0 ] && echo "$out" | grep -q "post-check: read 1 instance(s)$" && ok "upgrade-instance exits 0 on the throwaway after its post-check" \
   || bad "upgrade-instance rc=$rc: $(printf '%s' "$out" | tail -5 | tr '\n' ' ')"
+echo "$out" | grep -qx 'hc machine rm <machine-name>' \
+  && echo "$out" | grep -qxF "hc machine add $U@<host>:2299 --name <machine-name>" \
+  && ok "hc machine rm and add commands print after the recreate" \
+  || bad "hc machine commands missing: $(printf '%s' "$out" | tail -6 | tr '\n' '|')"
 echo "$out" | grep -q 'runtime limits skipped: UPGRADE_SKIP_RUNTIME_LIMITS=1' \
   && ok "upgrade-instance names the runtime limit override" || bad "no runtime limit override line in: $out"
 grep -q "recreated $C from $WORK/deploy/$C.inspect.json" "$WORK/bk/$C-preupgrade-run1/deploy.log" 2>/dev/null \
@@ -1056,6 +1060,9 @@ out="$(run_upgrade run2 2>&1)" || rc=$?
 [ "$rc" -ne 0 ] && echo "$out" | grep -q "$gone_cwd" \
   && ok "deleted cwd: non-zero exit ($rc) names $gone_cwd" \
   || bad "deleted cwd rc=$rc out=$(printf '%s' "$out" | tail -5 | tr '\n' ' ')"
+! printf '%s\n' "$out" | grep -q '^hc machine ' \
+  && ok "no hc machine commands after a run that changed nothing" \
+  || bad "hc machine commands after a pre-deploy stop: $(printf '%s' "$out" | tail -4 | tr '\n' '|')"
 
 [ "$(preupgrade_in_tmp)" = "$tmp_before" ] \
   && ok "no new /tmp/*-preupgrade-* dir" || bad "/tmp preupgrade dirs: $tmp_before -> $(preupgrade_in_tmp)"
