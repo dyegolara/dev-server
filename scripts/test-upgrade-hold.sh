@@ -33,6 +33,7 @@ CLOCK="$FIX/clock"
 REAL_DOCKER="$BIN/docker.real"
 REAL_DATE="$(command -v date)"
 REAL_MV="$(command -v mv)"
+REAL_PYTHON3="$(command -v python3)"
 mkdir -p "$BIN" "$SLEEP_BIN" "$FIX/fixtures" "$FIX/bk" "$FIX/inst" "$FIX/vol" "$HC_FIX/get"
 
 cat >"$SLEEP_BIN/sleep" <<EOS
@@ -132,6 +133,21 @@ case "\$args" in
   *" hc ls --json"*)
     if [ -f "\$FIX/advance-clock-on-hc-ls" ]; then
       advance_clock "\$(cat "\$FIX/advance-clock-on-hc-ls")"
+    fi
+    if [ -f "\$FIX/tick-after-hc-ls-on" ]; then
+      lcount=0
+      [ -f "\$FIX/hc-ls-wrap-count" ] && lcount="\$(cat "\$FIX/hc-ls-wrap-count")"
+      lcount=\$((lcount + 1))
+      printf '%s\n' "\$lcount" >"\$FIX/hc-ls-wrap-count"
+      read -r lwant ldelta <"\$FIX/tick-after-hc-ls-on"
+      if [ "\$lcount" -eq "\$lwant" ]; then
+        rm -f "\$FIX/tick-after-hc-ls-on"
+        advance_clock "\$ldelta"
+        "\$REAL" "\$@"
+        rrc=\$?
+        run_watcher_tick
+        exit \$rrc
+      fi
     fi ;;
   *"agent/sessions"*)
     if [ -f "\$FIX/advance-clock-on-final-kepler" ]; then
@@ -275,7 +291,8 @@ reset_fixtures() {
     "$FIX/advance-hc-run-on" "$FIX/tick-after-hc-run-on" \
     "$FIX/reconnect-wrap-count" "$FIX/hc-run-wrap-count" "$FIX/hold-before-deploy" \
     "$FIX/on-sleep.sh" "$FIX/bad-mounts" "$FIX/advance-clock-on-hc-ls" \
-    "$FIX/advance-clock-on-final-kepler"
+    "$FIX/advance-clock-on-final-kepler" "$FIX/tick-after-hc-ls-on" \
+    "$FIX/hc-ls-wrap-count" "$FIX/on-fallback-builder.sh"
   mkdir -p "$HC_FIX/get" "$VOL" "$FIX/bk" "$FIX/inst" "$FIX/fixtures"
   printf '%s\n' 1000000 >"$CLOCK"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
@@ -674,6 +691,97 @@ echo "== hold expires during one hc launch: watcher relaunches the rest, script 
 run_lost_launch_case normal 0
 run_lost_launch_case missing 40
 run_lost_launch_case label 41
+
+echo "== hold expires during the adoption live read before hc run: watcher relaunches once, script launches nothing =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$labels"
+seed_record "$(record_row t1 s1 /config/wt "$labels")"
+# The 5th hc ls after deploy is the adoption live read of the rest row.
+cat >"$FIX/deploy-adopt-race.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+rm -f "$FIX/hc-ls-wrap-count"
+printf '5 300\n' >"$FIX/tick-after-hc-ls-on"
+exit 0
+EOS
+chmod +x "$FIX/deploy-adopt-race.sh"
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-adopt-race.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+wrap_runs="$(cat "$FIX/hc-run-wrap-count" 2>/dev/null || echo 0)"
+runs="$(grep -c . "$HC_FIX/run.log" 2>/dev/null || true)"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null || echo 0)"
+ticks="$(grep -c . "$FIX/ticks.log" 2>/dev/null || true)"
+ls_count="$(cat "$FIX/hc-ls-wrap-count" 2>/dev/null || echo 0)"
+dup_argv="$(
+  for a in $(jq -r '.terminals[].address' "$HC_FIX/ls.json" 2>/dev/null); do
+    jq -r '.foreground.argv | join(" ")' "$HC_FIX/get/$a.json" 2>/dev/null
+  done | sort | uniq -d
+)"
+[ "$rc" -eq 0 ] && [ "$loss_n" -eq 1 ] && [ "$wrap_runs" -eq 0 ] \
+  && [ "$runs" -eq 1 ] && [ "$live_n" -eq 1 ] && [ "$ticks" -eq 1 ] \
+  && [ "$ls_count" -eq 5 ] && [ -z "$dup_argv" ] \
+  && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "hold expires during the adoption live read: watcher relaunches once, script does not launch the row" \
+  || bad "adoption race rc=$rc loss=$loss_n wrap_runs=$wrap_runs runs=$runs live=$live_n ticks=$ticks ls_count=$ls_count dup=[$dup_argv] hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log") out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
+echo "== hold expires before the fallback relaunch after the settle wait: watcher relaunches once, fallback launches nothing =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA"}'
+add_live_term t1 - /config/wt '["claude"]' "$labels"
+seed_record "$(jq -nc --argjson l "$labels" '{address:"t1",agent:"claude",cwd:"/config/wt",argv:["claude"],labels:$l}')"
+printf -- '--continue' >"$HC_FIX/run_exits_in"
+# Expire the hold while the fallback argv is built, after the loop-top check;
+# drop run_exits_in first so the real watcher's relaunch stays live.
+cat >"$FIX/on-fallback-builder.sh" <<EOS
+#!/usr/bin/env bash
+rm -f "$HC_FIX/run_exits_in"
+printf '%s\n' "\$(( \$(cat "$CLOCK") + 300 ))" >"$CLOCK"
+printf 'tick\n' >>"$FIX/ticks.log"
+PATH="$SLEEP_BIN:$BIN:/bin:/usr/bin" \
+HC_RESUME_RECORD_FILE="$VOL/.dev-server/hc-resume-record.json" \
+HC_UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold" \
+HC_UPGRADE_HOLD_TTL="\${HC_UPGRADE_HOLD_TTL:-1800}" \
+HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
+HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
+HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
+HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
+  bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1 || true
+exit 0
+EOS
+chmod +x "$FIX/on-fallback-builder.sh"
+cat >"$BIN/python3" <<EOS
+#!/usr/bin/env bash
+case " \$* " in
+  *"upgrade_revive.py fallback-cmd "*)
+    if [ -f '$FIX/on-fallback-builder.sh' ]; then
+      bash '$FIX/on-fallback-builder.sh'
+      rm -f '$FIX/on-fallback-builder.sh'
+    fi ;;
+esac
+exec '$REAL_PYTHON3' "\$@"
+EOS
+chmod +x "$BIN/python3"
+write_clear_deploy "$FIX/deploy-clear.sh"
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$BIN/python3"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+wrap_runs="$(cat "$FIX/hc-run-wrap-count" 2>/dev/null || echo 0)"
+runs="$(grep -c . "$HC_FIX/run.log" 2>/dev/null || true)"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null || echo 0)"
+ticks="$(grep -c . "$FIX/ticks.log" 2>/dev/null || true)"
+dup_argv="$(
+  for a in $(jq -r '.terminals[].address' "$HC_FIX/ls.json" 2>/dev/null); do
+    jq -r '.foreground.argv | join(" ")' "$HC_FIX/get/$a.json" 2>/dev/null
+  done | sort | uniq -d
+)"
+[ "$rc" -eq 0 ] && [ "$loss_n" -eq 1 ] && [ "$wrap_runs" -eq 1 ] \
+  && [ "$runs" -eq 2 ] && [ "$live_n" -eq 1 ] && [ "$ticks" -eq 1 ] \
+  && [ -z "$dup_argv" ] && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "hold expires before the fallback relaunch: watcher relaunches once, script launches no fallback" \
+  || bad "fallback race rc=$rc loss=$loss_n wrap_runs=$wrap_runs runs=$runs live=$live_n ticks=$ticks dup=[$dup_argv] hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log") out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
 
 echo "== hold expires during one Kepler reconnect: no later reconnect, revived N/M last, exit 40 =="
 reset_fixtures
