@@ -30,8 +30,9 @@ export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
 
 const TOOLCHAIN_SKILL_VAR = 'PONYTAIL_SKILL_PATH';
 
-// Plain parse of the record's quoted KEY="value" lines; no shell per publish.
-function readToolchainValue(recordPath, name) {
+// Plain parse of the record's quoted KEY="value" lines (the Dockerfile's
+// printf '%s="%s"\n' form); no shell per publish.
+function readToolchainValue(recordPath) {
   let text;
   try {
     text = fs.readFileSync(recordPath, 'utf8');
@@ -40,8 +41,8 @@ function readToolchainValue(recordPath, name) {
   }
   let value = '';
   for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith(`${name}=`)) continue;
-    const raw = line.slice(name.length + 1);
+    if (!line.startsWith(`${TOOLCHAIN_SKILL_VAR}=`)) continue;
+    const raw = line.slice(TOOLCHAIN_SKILL_VAR.length + 1);
     if (
       raw.length >= 2
       && ((raw.startsWith('"') && raw.endsWith('"'))
@@ -128,24 +129,26 @@ export function deployValuesFrom(entrypoint, env, log = defaultLog) {
   return deployValues;
 }
 
-function unmanagedEntries({ entrypoint, env, managed, maxLine, log }) {
+// Base entries shared by the normal and corrupt-DB writers: unmanaged deploy
+// values from the entrypoint whitelist plus the image-owned toolchain skill path.
+function baseEnvEntries({ entrypoint, env, managed, maxLine, log }) {
   const entries = new Map();
   appendEntries(entries, deployValuesFrom(entrypoint, env, log), managed, true, maxLine, log);
   // Image-owned: only the toolchain record sets the skill path; a deploy value
   // with the same name is dropped even when the record is missing or empty.
   entries.delete(TOOLCHAIN_SKILL_VAR);
   const recordPath = env.DEV_SERVER_TOOLCHAIN || DEFAULTS.toolchainFile;
-  const skillPath = readToolchainValue(recordPath, TOOLCHAIN_SKILL_VAR);
+  const skillPath = readToolchainValue(recordPath);
   if (skillPath !== '') {
     appendEntries(entries, { [TOOLCHAIN_SKILL_VAR]: skillPath }, managed, false, maxLine, log);
   }
   return entries;
 }
 
-// Reusable synchronous writer for an already-open DB: unmanaged deploy values
-// from the entrypoint whitelist plus DB published settings/keys, written
-// atomically; published_revision is set only after the session env write
-// succeeds, then the status file is updated. Never throws.
+// Reusable synchronous writer for an already-open DB: base env entries plus DB
+// published settings/keys, written atomically; published_revision is set only
+// after the session env write succeeds, then the status file is updated. Never
+// throws.
 export function publishSessionEnv({
   db,
   env = process.env,
@@ -184,7 +187,7 @@ export function publishSessionEnv({
   };
 
   try {
-    const entries = unmanagedEntries({ entrypoint, env: envObj, managed, maxLine, log: logFn });
+    const entries = baseEnvEntries({ entrypoint, env: envObj, managed, maxLine, log: logFn });
     appendEntries(entries, publishedVariables(db), managed, false, maxLine, logFn);
     try {
       atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
@@ -247,7 +250,7 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (!opened.ok) {
     // Corrupt DB: never touch it; leave every managed name out and still
     // write unmanaged deploy values so SSH can start.
-    const entries = unmanagedEntries({
+    const entries = baseEnvEntries({
       entrypoint,
       env: runtimeEnv,
       managed: managedEnvNames(),

@@ -379,6 +379,31 @@ doctor_hc_core_pid() {
   printf '%s' "$pid"
 }
 
+doctor_hc_core_environ_path() {
+  printf '%s/%s/environ\n' "${SESSION_ENV_HC_PROC_ROOT:-/proc}" "$1"
+}
+
+doctor_hc_core_snapshot_lib() {
+  local lib="${DOCTOR_HC_CORE_SNAPSHOT_LIB:-$(payload_lib_path hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh)}"
+  if [ -r "$lib" ]; then
+    doctor_source_lib "$lib" >/dev/null 2>&1 || true
+  fi
+}
+
+doctor_hc_core_read_environ() {
+  # Read the core environ as newline-separated lines; non-zero when unreadable.
+  local pid="$1"
+  if declare -F session_env_hc_core_read_environ >/dev/null 2>&1; then
+    session_env_hc_core_read_environ "$pid" 2>/dev/null
+    return
+  fi
+  if [ -n "${SESSION_ENV_HC_CORE_ENV_FILE:-}" ] && [ -r "$SESSION_ENV_HC_CORE_ENV_FILE" ]; then
+    cat "$SESSION_ENV_HC_CORE_ENV_FILE"
+    return 0
+  fi
+  ( set -o pipefail; cat "$(doctor_hc_core_environ_path "$pid")" 2>/dev/null | tr '\0' '\n' )
+}
+
 section_hc() {
   # The image ships an unpinned fallback under /usr/local/bin; a volume copy in
   # ~/.local/bin wins on PATH. No hc on PATH is an image gap. A newer volume
@@ -571,25 +596,15 @@ session_env_doctor_checks() {
   if [ -n "$hc_core_pid" ] && session_env_sudo_readable "$SESSION_ENV_FILE"; then
     hc_env=""
     hc_env_readable=0
-    hc_proc_root="${SESSION_ENV_HC_PROC_ROOT:-/proc}"
-    hc_environ_path="$hc_proc_root/$hc_core_pid/environ"
-    if [ -n "${SESSION_ENV_HC_CORE_ENV_FILE:-}" ] && [ -r "$SESSION_ENV_HC_CORE_ENV_FILE" ]; then
-      hc_env="$(cat "$SESSION_ENV_HC_CORE_ENV_FILE")"
-      hc_env_readable=1
-    elif hc_env="$(set -o pipefail; cat "$hc_environ_path" 2>/dev/null | tr '\0' '\n')"; then
-      # The read's own result decides: [ -r ] says yes to root either way.
+    doctor_hc_core_snapshot_lib
+    if hc_env="$(doctor_hc_core_read_environ "$hc_core_pid")"; then
       hc_env_readable=1
     fi
-    if [ "$hc_env_readable" -eq 0 ] && [ -e "$hc_environ_path" ]; then
+    if [ "$hc_env_readable" -eq 0 ] && [ -e "$(doctor_hc_core_environ_path "$hc_core_pid")" ]; then
       echo "  SKIP  hc core snapshot stale check (core environ not readable by this user)"
     elif [ "$hc_env_readable" -eq 0 ]; then
       doctor_hc_core_snapshot_skip
     else
-      _doctor_hc_core_snapshot_lib="${DOCTOR_HC_CORE_SNAPSHOT_LIB:-$(payload_lib_path hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh)}"
-      if [ -r "$_doctor_hc_core_snapshot_lib" ]; then
-        # shellcheck disable=SC1091
-        . "$_doctor_hc_core_snapshot_lib"
-      fi
       hc_devserver_leak=0
       hc_stale=0
       if declare -F session_env_hc_core_snapshot_classify >/dev/null 2>&1; then
@@ -712,8 +727,14 @@ section_ponytail() {
   if session_env_sudo_is_regfile "$session_env_file"; then
     while IFS= read -r _ponytail_line || [ -n "$_ponytail_line" ]; do
       [ -n "$_ponytail_line" ] || continue
+      # PAM ignores malformed lines; env -i fails on an invalid variable name.
       case "$_ponytail_line" in
-        *=*) session_env_lines+=("$_ponytail_line") ;;
+        *=*)
+          case "${_ponytail_line%%=*}" in
+            ''|[0-9]*|*[!A-Za-z0-9_]*) ;;
+            *) session_env_lines+=("$_ponytail_line") ;;
+          esac
+          ;;
       esac
       case "$_ponytail_line" in
         PONYTAIL_SKILL_PATH=*) session_env_ponytail_value="${_ponytail_line#PONYTAIL_SKILL_PATH=}" ;;
@@ -730,25 +751,18 @@ section_ponytail() {
     [ -n "$expected_ponytail_path" ] && [ "$nonlogin_val" = "$expected_ponytail_path" ]
   }
   ponytail_hc_core_check() {
-    local hc_core_pid="$1" hc_env="" hc_env_readable=0 core_val=""
-    local hc_proc_root="${SESSION_ENV_HC_PROC_ROOT:-/proc}" snapshot_lib
+    local hc_core_pid="$1" hc_env="" core_val=""
     if [ -z "$hc_core_pid" ]; then
       echo "  SKIP  ponytail path in hc core environment (no running core)"
       return 0
     fi
-    snapshot_lib="${DOCTOR_HC_CORE_SNAPSHOT_LIB:-$(payload_lib_path hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh)}"
-    if [ -r "$snapshot_lib" ]; then
-      doctor_source_lib "$snapshot_lib" >/dev/null 2>&1 || true
-    fi
+    doctor_hc_core_snapshot_lib
     if ! declare -F session_env_hc_core_read_environ >/dev/null 2>&1; then
       echo "  SKIP  ponytail path in hc core environment (core snapshot helper unavailable)"
       return 0
     fi
-    if hc_env="$(session_env_hc_core_read_environ "$hc_core_pid" 2>/dev/null)"; then
-      hc_env_readable=1
-    fi
-    if [ "$hc_env_readable" -eq 0 ]; then
-      if [ -e "$hc_proc_root/$hc_core_pid/environ" ]; then
+    if ! hc_env="$(doctor_hc_core_read_environ "$hc_core_pid")"; then
+      if [ -e "$(doctor_hc_core_environ_path "$hc_core_pid")" ]; then
         echo "  SKIP  ponytail path in hc core environment (core environ not readable by this user)"
       else
         echo "  SKIP  ponytail path in hc core environment (no running core)"

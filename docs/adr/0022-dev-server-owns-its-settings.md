@@ -132,11 +132,14 @@ pull; a dev-server is a complete product on its own.
 8. **The session env file is published from settings.** The boot writer
    combines the entrypoint whitelist's unmanaged deploy values (such as
    `GH_TOKEN`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
-   `COPILOT_PROVIDER_*`, `COPILOT_MODEL` and `PI_*`) with the slots and keys
+   `COPILOT_PROVIDER_*`, `COPILOT_MODEL` and `PI_*`) and the image-owned
+   `PONYTAIL_SKILL_PATH` read from the toolchain record with the slots and keys
    published from the database, writes `/run/dev-server/env` atomically
    (`root:root 0600`) before
-   sshd starts, and does not depend on the API process. `DEVSERVER_*` names
-   and the API token are never written there. The API rewrites the file
+   sshd starts, and does not depend on the API process. `PONYTAIL_SKILL_PATH`
+   is published on every write, omitted when the record is missing or the value
+   is empty, and a deploy value with that name never replaces it. `DEVSERVER_*`
+   names and the API token are never written there. The API rewrites the file
    atomically after each committed change and before sending the response, so
    a new SSH session sees the change at once. Empty slot values publish no
    variable; `SESSION_ENV_MAX_LINE` (default 8191 bytes) remains a deploy env

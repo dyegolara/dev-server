@@ -952,12 +952,17 @@ ENV_PARAMS=(
   PI_MODEL="$PI_VALUE"
 )
 
-run_publish_env_with_record() { # <record> <root> <env-file> <status-file> <log> [env assignment...]
+run_publish_env_with_record() { # <record> <root> <env-file> <status-file> <log> [--entrypoint <path>] [env assignment...]
   local record="$1" root="$2" envfile="$3" statusfile="$4" log="$5"
   shift 5
+  local entrypoint="$DIR/entrypoint.sh"
+  if [ "${1:-}" = "--entrypoint" ]; then
+    entrypoint="$2"
+    shift 2
+  fi
   env DEVSERVER_API_TOKEN="$TOKEN" "$@" \
     "$NODE_BIN" "$DIR/docker/settings-api/publish-env.mjs" \
-    --entrypoint "$DIR/entrypoint.sh" \
+    --entrypoint "$entrypoint" \
     --volume-root "$root" \
     --version-file "$FIX/version" \
     --session-env-file "$envfile" \
@@ -1925,15 +1930,10 @@ ROOT_PT_DEPLOY="$FIX/vol-pt-deploy"
 ENV_PT_DEPLOY="$FIX/run/pt-deploy-env"
 STATUS_PT_DEPLOY="$FIX/run/pt-deploy-status.json"
 LOG_PT_DEPLOY="$FIX/pt-deploy.log"
-env DEVSERVER_API_TOKEN="$TOKEN" GH_TOKEN="$GH_VALUE" \
-  PONYTAIL_SKILL_PATH='/deploy/SKILL.md' \
-  "$NODE_BIN" "$DIR/docker/settings-api/publish-env.mjs" \
-    --entrypoint "$PT_DEPLOY_ENTRY" \
-    --volume-root "$ROOT_PT_DEPLOY" \
-    --version-file "$FIX/version" \
-    --session-env-file "$ENV_PT_DEPLOY" \
-    --status-file "$STATUS_PT_DEPLOY" \
-    --toolchain-file "$TOOLCHAIN_RECORD" >"$LOG_PT_DEPLOY" 2>&1
+run_publish_env_with_record "$TOOLCHAIN_RECORD" "$ROOT_PT_DEPLOY" \
+  "$ENV_PT_DEPLOY" "$STATUS_PT_DEPLOY" "$LOG_PT_DEPLOY" \
+  --entrypoint "$PT_DEPLOY_ENTRY" \
+  GH_TOKEN="$GH_VALUE" PONYTAIL_SKILL_PATH='/deploy/SKILL.md'
 rc=$?
 [ "$rc" -eq 0 ] && ok "writer with deploy value of the same name exits 0" \
   || { bad "deploy value writer exit $rc"; show_file_redacted "$LOG_PT_DEPLOY"; }
@@ -1945,15 +1945,10 @@ ROOT_PT_DEPLOY_MISSING="$FIX/vol-pt-deploy-missing"
 ENV_PT_DEPLOY_MISSING="$FIX/run/pt-deploy-missing-env"
 STATUS_PT_DEPLOY_MISSING="$FIX/run/pt-deploy-missing-status.json"
 LOG_PT_DEPLOY_MISSING="$FIX/pt-deploy-missing.log"
-env DEVSERVER_API_TOKEN="$TOKEN" GH_TOKEN="$GH_VALUE" \
-  PONYTAIL_SKILL_PATH='/deploy/SKILL.md' \
-  "$NODE_BIN" "$DIR/docker/settings-api/publish-env.mjs" \
-    --entrypoint "$PT_DEPLOY_ENTRY" \
-    --volume-root "$ROOT_PT_DEPLOY_MISSING" \
-    --version-file "$FIX/version" \
-    --session-env-file "$ENV_PT_DEPLOY_MISSING" \
-    --status-file "$STATUS_PT_DEPLOY_MISSING" \
-    --toolchain-file "$FIX/no-such-toolchain" >"$LOG_PT_DEPLOY_MISSING" 2>&1
+run_publish_env_with_record "$FIX/no-such-toolchain" "$ROOT_PT_DEPLOY_MISSING" \
+  "$ENV_PT_DEPLOY_MISSING" "$STATUS_PT_DEPLOY_MISSING" "$LOG_PT_DEPLOY_MISSING" \
+  --entrypoint "$PT_DEPLOY_ENTRY" \
+  GH_TOKEN="$GH_VALUE" PONYTAIL_SKILL_PATH='/deploy/SKILL.md'
 rc=$?
 [ "$rc" -eq 0 ] && ok "writer with deploy value and missing record exits 0" \
   || { bad "deploy value missing record exit $rc"; show_file_redacted "$LOG_PT_DEPLOY_MISSING"; }

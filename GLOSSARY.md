@@ -85,7 +85,7 @@ The older skillbook term for the binding of one stage on one dev-server to a pro
 _Avoid_: preset, allocation
 
 **Session env file**:
-The file PAM reads on every session open (`/run/dev-server/env`, root-owned 0600). The entrypoint writes it before sshd and the settings API rewrites it atomically after each settings or key change. It carries every unmanaged injected key the deploy env set plus the variables published from Settings. It lives outside the volume and dies with the container.
+The file PAM reads on every session open (`/run/dev-server/env`, root-owned 0600). The entrypoint writes it before sshd and the settings API rewrites it atomically after each settings or key change. It carries every unmanaged injected key the deploy env set, the image-owned values read from the toolchain record (such as `PONYTAIL_SKILL_PATH`) on every write, and the variables published from Settings. It lives outside the volume and dies with the container.
 _Avoid_: env drop-in, environment file
 
 **PONYTAIL_SKILL_PATH**:
