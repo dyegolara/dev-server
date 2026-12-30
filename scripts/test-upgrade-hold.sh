@@ -33,6 +33,8 @@ CLOCK="$FIX/clock"
 REAL_DOCKER="$BIN/docker.real"
 REAL_DATE="$(command -v date)"
 REAL_MV="$(command -v mv)"
+REAL_CAT="$(command -v cat)"
+REAL_BASH="$(command -v bash)"
 REAL_PYTHON3="$(command -v python3)"
 mkdir -p "$BIN" "$SLEEP_BIN" "$FIX/fixtures" "$FIX/bk" "$FIX/inst" "$FIX/vol" "$HC_FIX/get"
 
@@ -59,9 +61,29 @@ if [ -f '$FIX/fail-hold-forever' ] || { [ -f '$FIX/fail-hold-count' ] && [ "\$(c
       exit 1 ;;
   esac
 fi
+case "\$*" in
+  *hc-upgrade-hold*) printf 'write\n' >>"$FIX/hold-action-seq.log" ;;
+esac
 exec '$REAL_MV' "\$@"
 EOS
 chmod +x "$BIN/mv"
+cat >"$BIN/cat" <<EOS
+#!$REAL_BASH
+for a in "\$@"; do
+  case "\$a" in */hc-upgrade-hold) printf 'read\n' >>"$FIX/hold-action-seq.log" ;; esac
+done
+exec '$REAL_CAT' "\$@"
+EOS
+chmod +x "$BIN/cat"
+cat >"$BIN/bash" <<EOS
+#!$REAL_BASH
+case "\${1:-}" in
+  */upgrade-hold-action.*)
+    printf 'action %s\n' "\${2:-}" >>"$FIX/hold-action-seq.log" ;;
+esac
+exec '$REAL_BASH' "\$@"
+EOS
+chmod +x "$BIN/bash"
 
 write_docker_wrapper() {
   cat >"$BIN/docker" <<EOF
@@ -291,7 +313,7 @@ reset_fixtures() {
     "$FIX/on-sleep.sh" "$FIX/bad-mounts" "$FIX/advance-clock-on-hc-ls" \
     "$FIX/advance-clock-on-final-kepler" "$FIX/tick-after-hc-ls-on" \
     "$FIX/hc-ls-wrap-count" "$FIX/on-fallback-builder.sh" \
-    "$FIX/hold-at-hc-run"
+    "$FIX/hold-at-hc-run" "$FIX/hold-action-seq.log"
   mkdir -p "$HC_FIX/get" "$VOL" "$FIX/bk" "$FIX/inst" "$FIX/fixtures"
   printf '%s\n' 1000000 >"$CLOCK"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
@@ -1037,6 +1059,7 @@ export UPGRADE_HOLD_OWNER UPGRADE_NO_SUDO=1
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
 deploy_snapshot_renew_upgrade_hold dev-box "$DIR" || exit \$?
 cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/hold-at-recreate"
+: >"$FIX/hold-action-seq.log"
 printf '%s\n' "\$(( \$(cat "$CLOCK") + 40 ))" >"$CLOCK"
 jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
 exit 0
@@ -1048,14 +1071,16 @@ rec_exp="" rec_owner="" run_exp="" run_owner=""
 if [ -f "$FIX/hold-at-recreate" ]; then read -r rec_exp rec_owner <"$FIX/hold-at-recreate"; fi
 if [ -f "$FIX/hold-at-hc-run" ]; then read -r run_exp run_owner <"$FIX/hold-at-hc-run"; fi
 live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null || echo 0)"
+first_actions="$(head -n 3 "$FIX/hold-action-seq.log" 2>/dev/null | tr '\n' ',')"
 [ "$rc" -eq 0 ] && [ "$(cat "$FIX/hold-before-deploy" 2>/dev/null)" = absent ] \
+  && [ "$first_actions" = "action renew,read,write," ] \
   && [ -n "$rec_exp" ] && [ -n "$rec_owner" ] && [ "$run_owner" = "$rec_owner" ] \
   && [ -n "$run_exp" ] && [ "$run_exp" -eq $((rec_exp + 40)) ] \
   && [ "$live_n" -eq 1 ] \
   && ! printf '%s\n' "$out" | grep -q 'busy, nothing changed' \
   && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
   && ok "failed first hold write continues to deploy; deploy writes the hold and the first renewal reads and renews it" \
-  || bad "first write fail rc=$rc before=$(cat "$FIX/hold-before-deploy" 2>/dev/null) deploy=[$rec_exp $rec_owner] hcrun=[$run_exp $run_owner] live=$live_n hold_left=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+  || bad "first write fail rc=$rc actions=[$first_actions] before=$(cat "$FIX/hold-before-deploy" 2>/dev/null) deploy=[$rec_exp $rec_owner] hcrun=[$run_exp $run_owner] live=$live_n hold_left=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
 
 echo "== after deploy writes an expired hold, first renewal reads and loses it instead of taking it =="
 reset_fixtures

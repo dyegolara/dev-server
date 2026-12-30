@@ -133,9 +133,9 @@ runs="$(grep -c '^run ' "$HC_FIX/calls.log" || true)"
 gets="$(grep -c '^get ' "$HC_FIX/calls.log" || true)"
 lss="$(grep -c '^ls ' "$HC_FIX/calls.log" || true)"
 docker_calls="$(grep -c . "$FIX/docker.log" || true)"
-max_gets=$((2 * LIVE + 3 * ATTACH + 10))
+max_gets=$((LIVE + 3 * ATTACH + 10))
 max_ls=$((ATTACH + 3))
-max_docker=$((6 * LIVE + 30 * ATTACH + 50))
+max_docker=$((3 * LIVE + 20 * ATTACH + 80))
 [ "$rc" -eq 0 ] && [ "$runs" -eq "$ATTACH" ] && [ ! -s "$FIX/errors.jsonl" ] \
   && [ "$gets" -le "$max_gets" ] && [ "$lss" -le "$max_ls" ] \
   && [ "$docker_calls" -le "$max_docker" ] \

@@ -200,13 +200,16 @@ above for 10 and 41.
    can be replaced safely, so a build longer than the TTL is covered; a failed
    read of an existing regular file is retried and refused before any change
    (exit 10, `busy, nothing changed`, with the reason logged), because it may
-   be another run's valid hold. `deploy.sh` writes or renews the hold again
-   after the build and last busy check, immediately before `docker rm`, and
-   fails before removal if it cannot. An unexpired hold of another run is
-   never overwritten: the upgrade stops with exit 10 (`another upgrade holds
-   it`, `busy, nothing changed`), nothing changes, and the hold stays as it
-   was. The owner reaches deploy through `DEVSERVER_UPGRADE_HOLD_OWNER` and
-   the remote deploy's positional argument.
+   be another run's valid hold. A failed write of the first hold take is not a
+   refusal: `deploy.sh` writes the hold again before removal, so the run keeps
+   going. `deploy.sh` writes or renews the hold again after the build and last
+   busy check, immediately before `docker rm`, and fails before removal if it
+   cannot. After the recreate the first renewal reads the hold the deploy
+   wrote and renews it as the run's own instead of taking it again. An
+   unexpired hold of another run is never overwritten: the upgrade stops with
+   exit 10 (`another upgrade holds it`, `busy, nothing changed`), nothing
+   changes, and the hold stays as it was. The owner reaches deploy through
+   `DEVSERVER_UPGRADE_HOLD_OWNER` and the remote deploy's positional argument.
 
    After the recreate a run renews only an unexpired hold of its own.
    Renewal is by progress: before each hc launch and each Kepler reconnect,

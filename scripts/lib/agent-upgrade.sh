@@ -478,13 +478,6 @@ upgrade_upgrade_hold_renew() {
   esac
 }
 
-# True only while the run still holds its hold; checks and renews otherwise.
-upgrade_upgrade_hold_check() {
-  upgrade_upgrade_hold_lost && return 1
-  upgrade_upgrade_hold_renew || return 1
-  ! upgrade_upgrade_hold_lost
-}
-
 upgrade_upgrade_hold_release_file() {
   local file="${1:-${UPGRADE_HOLD_FILE:-}}" own="${UPGRADE_HOLD_OWNER:-}"
   local c="${UPGRADE_HOLD_CONTAINER:-}"
@@ -572,7 +565,7 @@ upgrade_rekey_hc_resume_record() {
     [ -s "$err" ] || echo "cannot rekey resume record" >&2
     return 1
   fi
-  upgrade_upgrade_hold_check || return 0
+  upgrade_upgrade_hold_renew || return 0
   _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
 }
 
@@ -602,7 +595,7 @@ upgrade_rewrite_hc_resume_record() {
     [ -s "$err" ] || echo "cannot rewrite resume record" >&2
     return 1
   fi
-  upgrade_upgrade_hold_check || return 0
+  upgrade_upgrade_hold_renew || return 0
   _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
 }
 
@@ -827,7 +820,7 @@ upgrade_write_herdr_layout() {
   if upgrade_upgrade_hold_lost; then return 0; fi
   rm -f "$bk/layout-errors.txt"
   [ -f "$bk/herdr-layout.json" ] || return 0
-  upgrade_upgrade_hold_check || return 0
+  upgrade_upgrade_hold_renew || return 0
   UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked" UPGRADE_LAYOUT_ERRORS="$bk/layout-errors.txt" \
     _upgrade_with_hc_connect "$c" "$u" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" write-layout "$bk/herdr-layout.json" <"$snap"
@@ -1466,12 +1459,14 @@ _upgrade_refresh_live_gets_strict() {
   return "$refresh_rc"
 }
 
-# _upgrade_settle_batch <container> <user> <launched-file> <live-file> <subcmd> <errors-file>
+# _upgrade_settle_batch <container> <user> <launched-file> <live-file> <subcmd> <errors-file> [incremental]
 # An empty batch or a down core returns without waiting and prints nothing.
 # A non-empty batch while the core is up waits one settle window, checks the
 # core again, refreshes the live list strictly, and runs <subcmd> over the rows
 # that are no longer live: settle-dead-rows prints their snapshot rows and
 # settle-not-live-errors writes not_live revive errors into <errors-file>.
+# With incremental set, the strict refresh is incremental (one hc ls --json
+# and hc get only for an address new since the last read or the wanted name).
 # When the strict refresh fails, a core
 # that is down still records no revive error (liveness unknown); a core that is
 # up is reported on stderr and records a live_refresh revive error for every
@@ -1479,12 +1474,16 @@ _upgrade_refresh_live_gets_strict() {
 # snapshot-form fallback launches from a batch whose liveness is unknown.
 _upgrade_settle_batch() {
   local c="$1" u="$2" launched="$3" live="$4" subcmd="$5" errors="$6"
-  local err refresh_rc=0
+  local incremental="${7:-0}" err refresh_rc=0
   [ -s "$launched" ] || return 0
   upgrade_hc_core_running "$c" "$u" || return 0
   sleep "${UPGRADE_HC_SETTLE_SEC:-3}"
   upgrade_hc_core_running "$c" "$u" || return 0
-  _upgrade_refresh_live_strict "$c" "$u" "$live" settle err || refresh_rc=$?
+  if [ "$incremental" = 1 ]; then
+    _upgrade_refresh_live_gets_strict "$c" "$u" "$live" settle err || refresh_rc=$?
+  else
+    _upgrade_refresh_live_strict "$c" "$u" "$live" settle err || refresh_rc=$?
+  fi
   [ "$refresh_rc" -ne 2 ] || return 0
   if [ "$refresh_rc" -ne 0 ]; then
     UPGRADE_REVIVE_ERRORS="$errors" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" \
@@ -1540,15 +1539,13 @@ _upgrade_launch_hc_row() {
     return "$UPGRADE_LAUNCH_BUILDER_NO_ARGV"
   fi
   upgrade_hc_core_running "$c" "$u" || return "$UPGRADE_LAUNCH_CORE_DOWN"
-  upgrade_upgrade_hold_check || return "$UPGRADE_LAUNCH_HOLD_LOST"
+  upgrade_upgrade_hold_renew || return "$UPGRADE_LAUNCH_HOLD_LOST"
   run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config "$c" "${run_argv[@]}" 2>&1)" || run_rc=$?
   if [ "$run_rc" -ne 0 ]; then
     if [[ "$run_out" == *name_taken* ]] && [ -n "${UPGRADE_REVIVE_LIVE_FILE:-}" ] \
       && upgrade_hc_core_running "$c" "$u"; then
       local row_name holder_out holder_rc=0
-      row_name="$(printf '%s' "$row" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("name") or "")
-except Exception: print("")' 2>/dev/null)" || row_name=""
+      row_name="$(printf '%s' "$row" | python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" row-name 2>/dev/null)" || row_name=""
       if [ -n "$row_name" ]; then
         upgrade_refresh_live_gets "$c" "$u" "$UPGRADE_REVIVE_LIVE_FILE" lenient "$row_name" || true
         holder_out="$(printf '%s' "$row" | \
@@ -1560,9 +1557,8 @@ except Exception: print("")' 2>/dev/null)" || row_name=""
           UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
           UPGRADE_REVIVE_ERRORS="$errors" \
           python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" name-taken 2>/dev/null)" || holder_rc=$?
-        if [ "$holder_rc" -eq 0 ] && [[ "$holder_out" == matched* ]]; then
-          _upgrade_restore_matched_labels "$c" "$u" "$holder_out"
-          _UPGRADE_ADOPTED_ADDR="$(printf '%s\n' "$holder_out" | sed -n 2p)"
+        if [ "$holder_rc" -eq 0 ] && _upgrade_restore_matched_labels "$c" "$u" "$holder_out"; then
+          _UPGRADE_ADOPTED_ADDR="$_UPGRADE_MATCHED_ADDR"
           if [ -n "$_UPGRADE_ADOPTED_ADDR" ] && [ -n "${UPGRADE_REVIVE_CLAIMED_FILE:-}" ] \
             && [ "$UPGRADE_REVIVE_CLAIMED_FILE" != /dev/null ]; then
             printf '%s\n' "$_UPGRADE_ADOPTED_ADDR" >>"$UPGRADE_REVIVE_CLAIMED_FILE"
@@ -1594,10 +1590,25 @@ _upgrade_apply_missing_labels() {
   if upgrade_hc_core_running "$c" "$u"; then
     for kv in "$@"; do
       [ -n "$kv" ] || continue
-      upgrade_upgrade_hold_check || break
+      upgrade_upgrade_hold_renew || break
       _upgrade_docker exec -u "$u" -e HOME=/config "$c" hc label "$addr" "$kv" 2>/dev/null || true
     done
   fi
+  return 0
+}
+
+# _upgrade_decode_matched <output>: the one decoder for the matched/address/k=v
+# protocol printed by match-row, missing-labels and name-taken. Sets
+# _UPGRADE_MATCHED_ADDR and _UPGRADE_MATCHED_LABELS; returns 1 when unmatched.
+_upgrade_decode_matched() {
+  local -a lines=()
+  _UPGRADE_MATCHED_ADDR=""
+  _UPGRADE_MATCHED_LABELS=()
+  mapfile -t lines <<<"$1"
+  [ "${lines[0]:-}" = matched ] || return 1
+  _UPGRADE_MATCHED_ADDR="${lines[1]:-}"
+  [ -n "$_UPGRADE_MATCHED_ADDR" ] || return 1
+  _UPGRADE_MATCHED_LABELS=("${lines[@]:2}")
   return 0
 }
 
@@ -1605,12 +1616,8 @@ _upgrade_apply_missing_labels() {
 # Applies the missing snapshot labels printed by match-row/missing-labels/name-taken.
 _upgrade_restore_matched_labels() {
   local c="$1" u="$2" out="$3"
-  local -a lines=()
-  mapfile -t lines <<<"$out"
-  [ "${lines[0]:-}" = matched ] || return 1
-  local addr="${lines[1]:-}"
-  [ -n "$addr" ] || return 1
-  _upgrade_apply_missing_labels "$c" "$u" "$addr" "${lines[@]:2}"
+  _upgrade_decode_matched "$out" || return 1
+  _upgrade_apply_missing_labels "$c" "$u" "$_UPGRADE_MATCHED_ADDR" "${_UPGRADE_MATCHED_LABELS[@]}"
   return 0
 }
 
@@ -1618,13 +1625,10 @@ _upgrade_restore_matched_labels() {
 # If the row assign-labels matched to a live terminal, adds the snapshot
 # labels it lacks and returns 0; returns 1 when the row still needs a launch.
 _upgrade_revive_matched_labels() {
-  local c="$1" u="$2" row="$3" live="$4"
-  local -a labels_to_add
-  mapfile -t labels_to_add < <(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" missing-labels)
-  [ "${labels_to_add[0]:-}" = matched ] || return 1
-  _upgrade_apply_missing_labels "$c" "$u" "${labels_to_add[1]:-}" "${labels_to_add[@]:2}"
-  return 0
+  local c="$1" u="$2" row="$3" live="$4" out
+  out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" missing-labels)"
+  _upgrade_restore_matched_labels "$c" "$u" "$out"
 }
 
 # _upgrade_revive_write_reserved <snapshot-file> <out-file>
@@ -1647,29 +1651,28 @@ print(json.dumps(out))
 PY
 }
 
-# _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback> [already-refreshed]
+# _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback> [already-refreshed] [label-kv]
 # Refreshes the live list before a launch and adopts a free live terminal that
-# is the same session; labels are restored. With already-refreshed set, the
-# caller refreshed <live> for this row already. Returns 0 when adopted.
+# is the same session; labels are restored (plus <label-kv> when given). With
+# already-refreshed set, the caller refreshed <live> for this row already.
+# Returns 0 when adopted; the adopted address is in _UPGRADE_MATCHED_ADDR.
 _upgrade_revive_prelaunch_adopt() {
   local c="$1" u="$2" row="$3" live="$4" claimed="$5" reserved="$6" launched="$7" fallback="$8"
-  local already_refreshed="${9:-0}"
-  local want_name match_out match_rc=0 addr
+  local already_refreshed="${9:-0}" label_kv="${10:-}"
+  local want_name match_out match_rc=0
+  local -a match_cmd=(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" match-row)
   if [ "$already_refreshed" != 1 ]; then
-    want_name="$(printf '%s' "$row" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("name") or "")
-except Exception: print("")' 2>/dev/null)" || want_name=""
+    want_name="$(printf '%s' "$row" | python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" row-name 2>/dev/null)" || want_name=""
     upgrade_refresh_live_gets "$c" "$u" "$live" lenient "$want_name" || true
   fi
+  [ -n "$label_kv" ] && match_cmd+=(--label "$label_kv")
   match_out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
     UPGRADE_CLAIMED_FILE="$claimed" UPGRADE_RESERVED_FILE="$reserved" \
     UPGRADE_LAUNCHED_FILE="$launched" UPGRADE_FALLBACK_LAUNCHED_FILE="$fallback" \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" match-row 2>/dev/null)" || match_rc=$?
+    "${match_cmd[@]}" 2>/dev/null)" || match_rc=$?
   [ "$match_rc" -eq 0 ] || return 1
-  case "$match_out" in matched*) ;; *) return 1 ;; esac
   _upgrade_restore_matched_labels "$c" "$u" "$match_out" || return 1
-  addr="$(printf '%s\n' "$match_out" | sed -n 2p)"
-  [ -n "$addr" ] && printf '%s\n' "$addr" >>"$claimed"
+  printf '%s\n' "$_UPGRADE_MATCHED_ADDR" >>"$claimed"
   return 0
 }
 
@@ -1679,40 +1682,62 @@ except Exception: print("")' 2>/dev/null)" || want_name=""
 # row, restoring its herdr.space label. Returns 0 when adopted, 1 to launch it.
 _upgrade_repo_space_prelaunch() {
   local c="$1" u="$2" live="$3" claimed="$4" main="$5" space="$6"
-  local row match_out match_rc=0 label_row label_out addr
-  upgrade_refresh_live_gets "$c" "$u" "$live" lenient || true
-  row="$(python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1],"argv":["bash"],"labels":{}}))' "$main")"
-  match_out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
-    UPGRADE_CLAIMED_FILE="$claimed" \
-    UPGRADE_LAUNCHED_FILE=/dev/null UPGRADE_FALLBACK_LAUNCHED_FILE=/dev/null \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" match-row 2>/dev/null)" || match_rc=$?
-  [ "$match_rc" -eq 0 ] || return 1
-  case "$match_out" in matched*) ;; *) return 1 ;; esac
-  addr="$(printf '%s\n' "$match_out" | sed -n 2p)"
-  [ -n "$addr" ] || return 1
-  label_row="$(python3 -c 'import json,sys; print(json.dumps({"live_address":sys.argv[1],"labels":{"herdr.space":sys.argv[2]}}))' "$addr" "$space")"
-  label_out="$(printf '%s' "$label_row" | UPGRADE_LIVE_GETS_FILE="$live" \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" missing-labels 2>/dev/null)" || label_out=""
-  case "$label_out" in matched*) _upgrade_restore_matched_labels "$c" "$u" "$label_out" || true ;; esac
-  printf '%s\n' "$addr" >>"$claimed"
-  return 0
+  local row
+  row="$(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-space-row "$main")" || return 1
+  _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" "$claimed" /dev/null /dev/null /dev/null 0 \
+    "herdr.space=$space"
 }
 
-# _upgrade_revive_settle_launched <container> <user> <snapshot-file> <outlive> <errors-file> <live-file> <launched-file> <fallback-launched-file>
+# upgrade_revive_repo_spaces <container> <user> <snapshot-file> <live-file> <claimed-file> [log-fn]
+# Revives the repo-space shells from upgrade_revive.py repo-spaces: each
+# missing space refreshes the live list, adopts a live same-session shell or
+# launches one, honoring the core gate and the hold. <log-fn> receives a launch
+# failure line (stderr when empty). UPGRADE_REPO_SPACES_CREATED is the number
+# of shells actually launched; an adopted shell is not counted as created.
+upgrade_revive_repo_spaces() {
+  local c="$1" u="$2" snap="$3" live="$4" claimed="$5" log_fn="${6:-}"
+  local main space run_rc run_out outlive=""
+  UPGRADE_REPO_SPACES_CREATED=0
+  upgrade_write_live_gets "$c" "$u" "$live"
+  : >"$claimed"
+  [ "$(upgrade_hc_outlive_flag "$c" "$u")" = 1 ] && outlive="--outlive-parent"
+  while IFS=$'\t' read -r main space; do
+    [ -n "$main" ] || continue
+    upgrade_hc_core_running "$c" "$u" || continue
+    upgrade_upgrade_hold_renew || break
+    if _upgrade_repo_space_prelaunch "$c" "$u" "$live" "$claimed" "$main" "$space"; then
+      continue
+    fi
+    upgrade_upgrade_hold_renew || break
+    run_rc=0
+    # shellcheck disable=SC2086
+    run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config -w "$main" "$c" \
+      hc run --bg $outlive --label "herdr.space=$space" --cwd "$main" -- bash 2>&1)" || run_rc=$?
+    if [ "$run_rc" -eq 0 ]; then
+      UPGRADE_REPO_SPACES_CREATED=$((UPGRADE_REPO_SPACES_CREATED + 1))
+    else
+      local line="repo space $main: hc run failed: $(UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
+        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" run-error-text)"
+      if [ -n "$log_fn" ]; then "$log_fn" "$line"; else echo "$line" >&2; fi
+    fi
+  done < <(UPGRADE_LIVE_GETS_FILE="$live" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-spaces <"$snap")
+}
+
+# _upgrade_revive_settle_launched <container> <user> <snapshot-file> <outlive> <errors-file> <live-file> <launched-file> <fallback-launched-file> [incremental]
 # Settles <launched-file>, relaunches each dead row once in its snapshot form
 # into <fallback-launched-file>, and settles those fallback launches.
 _upgrade_revive_settle_launched() {
   local c="$1" u="$2" snap_file="$3" outlive="$4" errors="$5"
-  local live="$6" launched="$7" fallback_launched="$8"
+  local live="$6" launched="$7" fallback_launched="$8" incremental="${9:-0}"
   local claimed="${UPGRADE_REVIVE_CLAIMED_FILE:-/dev/null}"
   local reserved="${UPGRADE_REVIVE_RESERVED_FILE:-/dev/null}"
   local dead row launch_rc
   dead="$(mktemp)"
-  _upgrade_settle_batch "$c" "$u" "$launched" "$live" settle-dead-rows "$errors" >"$dead"
+  _upgrade_settle_batch "$c" "$u" "$launched" "$live" settle-dead-rows "$errors" "$incremental" >"$dead"
   if [ -s "$dead" ] && ! upgrade_upgrade_hold_lost; then
     while IFS= read -r row; do
       [ -n "$row" ] || continue
-      upgrade_upgrade_hold_check || break
+      upgrade_upgrade_hold_renew || break
       if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
         "$claimed" "$reserved" "$launched" "$fallback_launched"; then
         continue
@@ -1728,7 +1753,7 @@ _upgrade_revive_settle_launched() {
       fi
     done <"$dead"
   fi
-  _upgrade_settle_batch "$c" "$u" "$fallback_launched" "$live" settle-not-live-errors "$errors" >/dev/null
+  _upgrade_settle_batch "$c" "$u" "$fallback_launched" "$live" settle-not-live-errors "$errors" "$incremental" >/dev/null
   rm -f "$dead"
 }
 
@@ -1744,14 +1769,19 @@ _upgrade_revive_phase_setup() {
   _fallback="$(mktemp)"
 }
 
-# _upgrade_revive_phase_teardown <container> <user> <snapshot-file> <outlive> <errors-file> <live-file> <launched-file> <fallback-launched-file> [extra-file...]
+# _upgrade_revive_phase_teardown <container> <user> <snapshot-file> <outlive> <errors-file> <live-file> <launched-file> <fallback-launched-file> [--incremental] [extra-file...]
 # Settles the phase's launched batch and removes its temp files.
 _upgrade_revive_phase_teardown() {
   local c="$1" u="$2" snap_file="$3" outlive="$4" errors="$5"
   local live="$6" launched="$7" fallback_launched="$8"
+  local incremental=0
   shift 8
+  if [ "${1:-}" = --incremental ]; then
+    incremental=1
+    shift
+  fi
   _upgrade_revive_settle_launched "$c" "$u" "$snap_file" "$outlive" "$errors" \
-    "$live" "$launched" "$fallback_launched"
+    "$live" "$launched" "$fallback_launched" "$incremental"
   rm -f "$live" "$launched" "$fallback_launched" "$@"
 }
 
@@ -1803,7 +1833,7 @@ upgrade_revive_hc_agents() {
   upgrade_write_live_gets "$c" "$u" "$live"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    if ! upgrade_upgrade_hold_check; then break; fi
+    if ! upgrade_upgrade_hold_renew; then break; fi
     if _upgrade_revive_row_ready "$c" "$u" "$row" "$live"; then
       if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
         "$claimed" "$reserved" "$launched" "$fallback_launched"; then
@@ -1857,7 +1887,7 @@ upgrade_revive_attach_agents() {
     UPGRADE_REVIVE_RESERVED_FILE="$reserved" \
     UPGRADE_REVIVE_LAUNCHED_FILE="$launched" \
     UPGRADE_REVIVE_FALLBACK_LAUNCHED_FILE="$fallback_launched"
-  if _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
+  if _upgrade_refresh_live_gets_strict "$c" "$u" "$live" attach refresh_err; then
     live_ok=1
   else
     rewrite_args=(--no-live-list)
@@ -1872,12 +1902,10 @@ upgrade_revive_attach_agents() {
   fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    if ! upgrade_upgrade_hold_check; then break; fi
+    if ! upgrade_upgrade_hold_renew; then break; fi
     live_refreshed=0
     if [ "$live_dirty" = 1 ]; then
-      row_name="$(printf '%s' "$row" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("name") or "")
-except Exception: print("")' 2>/dev/null)" || row_name=""
+      row_name="$(printf '%s' "$row" | python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" row-name 2>/dev/null)" || row_name=""
       if _upgrade_refresh_live_gets_strict "$c" "$u" "$live" attach refresh_err "$row_name"; then
         python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"
         live_dirty=0
@@ -1911,7 +1939,7 @@ except Exception: print("")' 2>/dev/null)" || row_name=""
   done < <(UPGRADE_ATTACH_PLAN="$attach_plan" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows attach <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
-    "$live" "$launched" "$fallback_launched" "$reserved" "$claimed" "$attach_plan"
+    "$live" "$launched" "$fallback_launched" --incremental "$reserved" "$claimed" "$attach_plan"
 }
 
 # upgrade_instance_user <container>: DEVSERVER_USER from the container's env, empty if unknown.

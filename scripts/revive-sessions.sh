@@ -11,7 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 revive_hc_from_snapshot() {
   local c="$1" u="$2" bk="$3"
-  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out label_failed=0 repo_claimed
+  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 label_failed=0 repo_claimed
   work="$(mktemp -d)"
   snap="$work/agents.json"
   live="$work/live-gets.json"
@@ -37,28 +37,8 @@ revive_hc_from_snapshot() {
   mv "$snap.new" "$snap"
   : >"$errors"
   upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" repo-space
-  outlive=""
-  [ "$(upgrade_hc_outlive_flag "$c" "$u")" = 1 ] && outlive="--outlive-parent"
-  upgrade_write_live_gets "$c" "$u" "$live"
   repo_claimed="$work/repo-space-claimed"
-  : >"$repo_claimed"
-  while IFS=$'\t' read -r main space; do
-    [ -n "$main" ] || continue
-    upgrade_hc_core_running "$c" "$u" || continue
-    if ! upgrade_upgrade_hold_check; then break; fi
-    if _upgrade_repo_space_prelaunch "$c" "$u" "$live" "$repo_claimed" "$main" "$space"; then
-      continue
-    fi
-    if ! upgrade_upgrade_hold_check; then break; fi
-    run_rc=0
-    # shellcheck disable=SC2086
-    run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config -w "$main" "$c" \
-      hc run --bg $outlive --label "herdr.space=$space" --cwd "$main" -- bash 2>&1)" || run_rc=$?
-    if [ "$run_rc" -ne 0 ]; then
-      echo "repo space $main: hc run failed: $(UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
-        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" run-error-text)" >&2
-    fi
-  done < <(UPGRADE_LIVE_GETS_FILE="$live" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-spaces <"$snap")
+  upgrade_revive_repo_spaces "$c" "$u" "$snap" "$live" "$repo_claimed"
   upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" rest
   upgrade_revive_attach_agents "$c" "$u" "$snap" "$errors"
   [ "${DEVSERVER_ACK_UNREVIVABLE:-}" = "$c" ] && acked_print=1
@@ -102,7 +82,7 @@ IDS="$(_upgrade_sudo tail -n +2 "$CSV" 2>/dev/null | cut -d, -f1 | tr '\n' ' ')"
 }
 
 if ! _upgrade_docker exec "$C" pgrep -f 'kepler-server/server/index.js' >/dev/null 2>&1; then
-  if upgrade_upgrade_hold_check; then
+  if upgrade_upgrade_hold_renew; then
     # Read the root-only session env inside the container, build the clean
     # session environment, and exec the server as the dev user (ADR-0021).
     _upgrade_docker exec -d -w /config "$C" bash -c '
@@ -129,7 +109,7 @@ fi
 
 _out="${TMPDIR:-/tmp}/revive-$C.json"
 for id in $IDS; do
-  if ! upgrade_upgrade_hold_check; then break; fi
+  if ! upgrade_upgrade_hold_renew; then break; fi
   _upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
 code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \

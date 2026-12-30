@@ -868,8 +868,13 @@ final check.
 
 The hold carries the id of the upgrade run. An unexpired hold of another run
 stops the upgrade with exit 10 (`busy, nothing changed`) and changes nothing.
-After the recreate a run renews only its own unexpired hold, by progress
-(before each hc launch and each Kepler reconnect), never by a heartbeat; a
+Only that conflict and a failed read of an existing regular hold refuse the
+upgrade before the container is removed; a failed first hold write is not a
+refusal: `deploy.sh` writes the hold again before removal, and after the
+recreate the first renewal reads that hold and renews it as the run's own
+instead of taking it again. After the recreate a run renews only its own
+unexpired hold, by progress (before each hc launch and each Kepler reconnect),
+never by a heartbeat; a
 hung or killed script loses the hold after at most 30 minutes and the watcher
 takes over. A failed renewal while the hold is still valid and its own is
 logged once with its reason and does not change the run or its exit code. A
