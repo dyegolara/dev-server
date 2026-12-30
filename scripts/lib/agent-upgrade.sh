@@ -1441,6 +1441,31 @@ _upgrade_refresh_live_strict() {
   return "$refresh_rc"
 }
 
+# _upgrade_refresh_live_gets_strict <container> <user> <live-file> <caller> <error-var> [wanted-name]
+# Incremental strict live-list refresh: one hc ls --json and hc get only for an
+# address new since the last read or holding the wanted name. On failure
+# returns 1 with hc's failure in <error-var>, after logging it on stderr as
+# <caller>'s; returns 2 without logging when the core is down (liveness
+# unknown). Leaves <live-file> unchanged on failure.
+_upgrade_refresh_live_gets_strict() {
+  local c="$1" u="$2" live="$3" caller="$4"
+  local -n _refresh_live_error="$5"
+  local wanted="${6:-}"
+  local err_file refresh_rc=0
+  _refresh_live_error=""
+  err_file="$(mktemp)"
+  if ! upgrade_refresh_live_gets "$c" "$u" "$live" strict-skip-ended "$wanted" 2>"$err_file"; then
+    _refresh_live_error="$(tr '\n' ' ' <"$err_file" | sed 's/[[:space:]]*$//')"
+    refresh_rc=2
+    if upgrade_hc_core_running "$c" "$u"; then
+      refresh_rc=1
+      upgrade_log "$c" "$caller live-list refresh failed: $_refresh_live_error" >&2
+    fi
+  fi
+  rm -f "$err_file"
+  return "$refresh_rc"
+}
+
 # _upgrade_settle_batch <container> <user> <launched-file> <live-file> <subcmd> <errors-file>
 # An empty batch or a down core returns without waiting and prints nothing.
 # A non-empty batch while the core is up waits one settle window, checks the
@@ -1622,16 +1647,20 @@ print(json.dumps(out))
 PY
 }
 
-# _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback>
+# _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback> [already-refreshed]
 # Refreshes the live list before a launch and adopts a free live terminal that
-# is the same session; labels are restored. Returns 0 when adopted.
+# is the same session; labels are restored. With already-refreshed set, the
+# caller refreshed <live> for this row already. Returns 0 when adopted.
 _upgrade_revive_prelaunch_adopt() {
   local c="$1" u="$2" row="$3" live="$4" claimed="$5" reserved="$6" launched="$7" fallback="$8"
+  local already_refreshed="${9:-0}"
   local want_name match_out match_rc=0 addr
-  want_name="$(printf '%s' "$row" | python3 -c 'import json,sys
+  if [ "$already_refreshed" != 1 ]; then
+    want_name="$(printf '%s' "$row" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("name") or "")
 except Exception: print("")' 2>/dev/null)" || want_name=""
-  upgrade_refresh_live_gets "$c" "$u" "$live" lenient "$want_name" || true
+    upgrade_refresh_live_gets "$c" "$u" "$live" lenient "$want_name" || true
+  fi
   match_out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
     UPGRADE_CLAIMED_FILE="$claimed" UPGRADE_RESERVED_FILE="$reserved" \
     UPGRADE_LAUNCHED_FILE="$launched" UPGRADE_FALLBACK_LAUNCHED_FILE="$fallback" \
@@ -1796,8 +1825,10 @@ upgrade_revive_hc_agents() {
 # each attach row's target address is rewritten from that plan to the target's
 # live address, and a row whose target was not revived is not launched and
 # records a missing_target revive error naming the target. After a launch the
-# live list is refreshed strictly and the plan synced before the next row. When
-# that refresh fails the plan is not synced and the next row retries: a row
+# live list is refreshed incrementally and strictly (one hc ls --json, hc get
+# only for a new address or the next row's wanted name) and the plan synced
+# before the next row; that row's adoption check reuses the refreshed list.
+# When that refresh fails the plan is not synced and the next row retries: a row
 # whose target already has a live address still launches, and a row whose target
 # launched since the last good list records a live_refresh revive error instead.
 # When the initial list fails, no row launches and each row that could have
@@ -1811,7 +1842,7 @@ upgrade_revive_hc_agents() {
 upgrade_revive_attach_agents() {
   local c="$1" u="$2" snap_file="$3" errors="$4"
   local row outlive live launched fallback_launched attach_plan resolved live_dirty=0 live_ok=0
-  local reserved claimed refresh_err
+  local reserved claimed refresh_err row_name live_refreshed=0
   local -a rewrite_args=()
   if upgrade_upgrade_hold_lost; then return 0; fi
   if [ "$(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" has-attach <"$snap_file")" != yes ]; then
@@ -1842,11 +1873,16 @@ upgrade_revive_attach_agents() {
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     if ! upgrade_upgrade_hold_check; then break; fi
+    live_refreshed=0
     if [ "$live_dirty" = 1 ]; then
-      if _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
+      row_name="$(printf '%s' "$row" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("name") or "")
+except Exception: print("")' 2>/dev/null)" || row_name=""
+      if _upgrade_refresh_live_gets_strict "$c" "$u" "$live" attach refresh_err "$row_name"; then
         python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"
         live_dirty=0
         live_ok=1
+        live_refreshed=1
       else
         live_ok=0
       fi
@@ -1860,7 +1896,7 @@ upgrade_revive_attach_agents() {
     fi
     row="$resolved"
     if [ "$live_ok" = 1 ] && _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
-      "$claimed" "$reserved" "$launched" "$fallback_launched"; then
+      "$claimed" "$reserved" "$launched" "$fallback_launched" "$live_refreshed"; then
       live_dirty=1
       continue
     fi
