@@ -225,6 +225,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$CURRENT_ENV_FILE" \
     --session-env-state "$CURRENT_STATE_FILE" \
     --hc-refresh-lock-file "$CURRENT_LOCK_FILE" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "$MODELS_URL" \
     --cli-timeout-ms 200 \

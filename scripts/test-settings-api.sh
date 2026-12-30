@@ -27,7 +27,7 @@ export DEVSERVER_HOME="$FIX/volume-default"
 export HOME="$FIX/home"
 export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/settings-api-status.json"
-unset DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+unset DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT \
   GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
   ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY \
@@ -93,6 +93,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$root/session-env" \
     --session-env-state "$root/dev-env-state.json" \
     --hc-refresh-lock-file "$root/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --test-harness --hc-binary "$FIX/hc-stub"
 }
 
@@ -371,7 +372,8 @@ run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
       --volume-root "$root" \
       --version-file "$FIX/version" \
       --session-env-file "$envfile" \
-      --status-file "$statusfile" >"$log" 2>&1
+      --status-file "$statusfile" \
+      --read-token-mirror-file "$FIX/api-read-token" >"$log" 2>&1
 }
 
 # First boot imports deploy env into the DB once; this section covers the
@@ -381,7 +383,8 @@ env -i PATH="$PATH" HOME="$HOME" DEVSERVER_API_TOKEN="$DEPLOY_TOKEN" \
   node "$DIR/docker/settings-api/publish-env.mjs" \
   --entrypoint "$DIR/entrypoint.sh" \
   --volume-root "$ROOT2" --version-file "$FIX/version" \
-  --session-env-file "$ENVF2" --status-file "$STATUS2" >"$LOG3" 2>&1 \
+  --session-env-file "$ENVF2" --status-file "$STATUS2" \
+  --read-token-mirror-file "$FIX/api-read-token" >"$LOG3" 2>&1 \
   || bad "initializing an imported DB failed"
 
 run_publish_env "$ROOT2" "$ENVF2" "$STATUS2" "$LOG3"
@@ -580,6 +583,7 @@ server.main(process.env, [
   '--entrypoint', '$DIR/entrypoint.sh',
   '--session-env-file', '$ROOT4/session-env',
   '--status-file', '$ROOT4/status.json',
+  '--read-token-mirror-file', '$FIX/api-read-token',
 ]);
 EOF
 bash "$DIR/docker/settings-api-supervisor.sh" \

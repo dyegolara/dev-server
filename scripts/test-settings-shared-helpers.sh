@@ -32,7 +32,7 @@ unset SESSION_ENV_MAX_LINE \
   DEV_ENV_* OPENROUTER_API_KEY OPENCODE_API_KEY OPENAI_API_KEY XAI_API_KEY \
   ANTHROPIC_API_KEY COPILOT_GITHUB_TOKEN OPENCODE_GO_API_KEY \
   GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
-  DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+  DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT 2>/dev/null || true
 mkdir -p "$HOME" "$DEVSERVER_HOME" "$FIX/run" "$FIX/unit"
 NODE_BIN="$(command -v node)"
@@ -155,7 +155,18 @@ await check('database module is split by responsibility with no legacy facade', 
       ],
     ],
     ['status-file.mjs', ['statusFilePath', 'buildStatus', 'writeStatusFile']],
-    ['api-token.mjs', ['tokenFilePath', 'resolveApiToken', 'tokenDigest']],
+    [
+      'api-token.mjs',
+      [
+        'tokenFilePath',
+        'readTokenFilePath',
+        'resolveApiToken',
+        'resolveReadToken',
+        'resolveApiTokens',
+        'mirrorReadToken',
+        'tokenDigest',
+      ],
+    ],
     ['version.mjs', ['readVersion']],
     ['atomic-write.mjs', ['atomicWriteFile']],
     ['sanitize.mjs', ['sanitizeReason']],
@@ -697,7 +708,7 @@ wait "$cleanup_child" 2>/dev/null || true
 for test_script in test-settings-api.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-keys.sh test-settings-modes.sh \
   test-settings-patch.sh test-settings-refresh.sh test-settings-shared-helpers.sh \
-  test-settings-api-deploy-env.sh test-settings-chains.sh \
+  test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh; do
   if grep -qF 'settings_test_cleanup_on_exit "$FIX"' "$DIR/scripts/$test_script" && \
@@ -734,7 +745,7 @@ for test_script in \
   test-settings-api.sh test-settings-keys.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-modes.sh test-settings-patch.sh \
   test-settings-refresh.sh test-settings-shared-helpers.sh test-provider-key-pin.sh \
-  test-settings-api-deploy-env.sh test-settings-chains.sh \
+  test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh \
   test-session-env.sh test-session-env-doctor.sh; do

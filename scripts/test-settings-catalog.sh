@@ -30,7 +30,7 @@ export DEVSERVER_HOME="$FIX/volume-shell"
 export HOME="$FIX/home"
 export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/status.json"
-unset DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+unset DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT SETTINGS_API_MODELS_DEV_URL \
   SETTINGS_API_CACHE_TTL_MS SETTINGS_API_CLI_TIMEOUT_MS \
   SETTINGS_API_MODELS_DEV_TIMEOUT_MS 2>/dev/null || true
@@ -944,6 +944,7 @@ start_api() { # <root> <log> <path-env> <models-url> [env assignment...]
     --session-env-file "$FIX/run/env" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "$models_url" \
     --cli-timeout-ms 300 \

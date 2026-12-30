@@ -399,8 +399,8 @@ section_session_env() {
   session_env_doctor_checks
 }
 
-# Root-owned 0700 dirs and 0600 files under /run/dev-server are not open to
-# the login user; read them the same way we read PID 1 environ.
+# Root-owned 0600 files under /run/dev-server are not open to the login user;
+# read them the same way we read PID 1 environ.
 session_env_sudo_cat() {
   local path="$1"
   if [ -r "$path" ]; then

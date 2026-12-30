@@ -29,10 +29,11 @@ Postgres procedure.
   updater, lands in the same place, and is gone on the next recreation.
 - **Volume** (`/config`, your home): repos, worktrees, agent sessions, CLI
   auth, your config, the root-only settings database
-  `/config/.dev-server/api/settings.db` and generated API token
-  `/config/.dev-server/api/token`, and the volume-root `AGENTS.md` - the
-  always-loaded contract (an image link, or your own file). This is the truth
-  - `docker rm -f` plus recreate loses nothing that lives here.
+  `/config/.dev-server/api/settings.db`, the generated API tokens
+  `/config/.dev-server/api/token` and `/config/.dev-server/api/read-token`,
+  and the volume-root `AGENTS.md` - the always-loaded contract (an image link,
+  or your own file). This is the truth - `docker rm -f` plus recreate loses
+  nothing that lives here.
 
 ## Updates must lose nothing
 
@@ -108,17 +109,29 @@ inside the container; `DEVSERVER_API_PORT` publishes it from `deploy.sh` only
 when set, and `DEVSERVER_API_BIND` (and `docker-compose.yml`) defaults to
 `127.0.0.1`.
 
-Every request needs `Authorization: Bearer <token>`. The token is
-`DEVSERVER_API_TOKEN` when set in the deploy env, otherwise the first boot
-generates it at `/config/.dev-server/api/token` (root-only; read it over SSH
-with `sudo cat /config/.dev-server/api/token`). Never print the token or a
-provider key. Traffic is plain HTTP: use a proxy with HTTPS outside a trusted
-network and do not expose the port to the internet. Endpoints:
+Every request needs `Authorization: Bearer <token>`. There are two token
+levels. The admin token is `DEVSERVER_API_TOKEN` when set in the deploy env,
+otherwise the first boot generates it at `/config/.dev-server/api/token`
+(root-only; read it over SSH with `sudo cat /config/.dev-server/api/token`),
+and has full access. The read token is `DEVSERVER_API_READ_TOKEN` when set in
+the deploy env, otherwise the first boot generates it at
+`/config/.dev-server/api/read-token` (root-only); every start mirrors the
+active value to `/run/dev-server/api-read-token`, readable by the dev user
+(`cat /run/dev-server/api-read-token`). The read token is accepted on the
+REST GET routes (`GET /v1/status`, `GET /v1/settings`, `GET /v1/options`,
+`GET /v1/chains`); with it the changing routes (`PATCH /v1/settings`,
+`PUT /v1/keys/{provider}`, `DELETE /v1/keys/{provider}`) answer `403` and
+change nothing. A missing or wrong token gets `401` with no detail. Equal
+resolved read and admin tokens refuse to start. The read token prevents
+accidents only: it is not a security boundary, because the dev user has
+`sudo` and an agent that sets out to read the admin token can. Never print a
+token or a provider key. Traffic is plain HTTP: use a proxy with HTTPS outside
+a trusted network and do not expose the port to the internet. Endpoints:
 `GET /v1/options`, `GET /v1/settings`, `PATCH /v1/settings`,
-`PUT /v1/keys/{provider}`, `DELETE /v1/keys/{provider}`, `GET /v1/status`.
-The API speaks in stages and slots, refuses known-bad values with `422` and a
-field, saves unverifiable values with a warning, and rejects a stale
-`revision` with `409`.
+`PUT /v1/keys/{provider}`, `DELETE /v1/keys/{provider}`, `GET /v1/status`,
+`GET /v1/chains`. The API speaks in stages and slots, refuses known-bad
+values with `422` and a field, saves unverifiable values with a warning, and
+rejects a stale `revision` with `409`.
 
 Provider keys are write-only and stored unencrypted in the root-only database;
 a volume backup now contains them. Settings and keys survive a recreate with
@@ -194,7 +207,7 @@ session env file; change them through the settings API, not by editing
   keys (`GH_TOKEN`, `GITHUB_TOKEN`, `GEMINI_API_KEY`,
   `CLAUDE_CODE_OAUTH_TOKEN`, `COPILOT_PROVIDER_*`, `COPILOT_MODEL`, Pi
   identity) stay deploy-time values and are never written to the volume. Never
-  copy keys or the API token into files in the home.
+  copy keys or either API token into files in the home.
 
 ## Check the environment with doctor
 

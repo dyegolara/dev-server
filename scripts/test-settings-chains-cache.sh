@@ -274,6 +274,7 @@ if ! settings_api_start ACTIVE_PID PORT "$LOG" "$NODE_BIN" "$DIR/docker/settings
   --session-env-file "$FIX/volume/run/env" \
   --session-env-state "$FIX/volume/run/dev-env-state.json" \
   --hc-refresh-lock-file "$FIX/volume/run/hc-refresh-v2.lock" \
+  --read-token-mirror-file "$FIX/api-read-token" \
   --models-dev-url "http://127.0.0.1:9/api.json" \
   --cli-timeout-ms 200 \
   --models-dev-timeout-ms 200 \
@@ -729,6 +730,7 @@ if settings_api_start DEF_PID DEF_PORT "$DEF_LOG" "$NODE_BIN" "$DIR/docker/setti
   --session-env-file "$FIX/default-volume/run/env" \
   --session-env-state "$FIX/default-volume/run/dev-env-state.json" \
   --hc-refresh-lock-file "$FIX/default-volume/run/hc-refresh-v2.lock" \
+  --read-token-mirror-file "$FIX/api-read-token" \
   --models-dev-url "http://127.0.0.1:9/api.json" \
   --cli-timeout-ms 200 \
   --models-dev-timeout-ms 200 \

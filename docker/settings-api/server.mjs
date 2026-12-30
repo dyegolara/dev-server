@@ -24,15 +24,18 @@ import {
 
 export const MAX_BODY_BYTES = 65536;
 
-function authorized(req, expectedToken) {
-  if (!expectedToken) return false;
+function presentedToken(req) {
   const header = req.headers.authorization;
-  if (typeof header !== 'string') return false;
+  if (typeof header !== 'string') return null;
   const match = /^Bearer[ \t]+(.+)$/i.exec(header);
-  if (!match) return false;
-  const provided = tokenDigest(match[1]);
-  const expected = tokenDigest(expectedToken);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
+  return match ? match[1] : null;
+}
+
+function tokenMatches(provided, expected) {
+  if (!provided || !expected) return false;
+  const actual = tokenDigest(provided);
+  const wanted = tokenDigest(expected);
+  return actual.length === wanted.length && timingSafeEqual(actual, wanted);
 }
 
 function readBody(req, limit) {
@@ -83,6 +86,7 @@ function sendJson(res, status, payload, after) {
 
 export function createRequestHandler({
   token,
+  readToken,
   opened,
   env = process.env,
   options,
@@ -142,6 +146,7 @@ export function createRequestHandler({
     {
       method: 'GET',
       pathname: '/v1/status',
+      access: 'read',
       requiresDb: false,
       handle: async (req, { res }) => {
         if (!opened.ok) {
@@ -154,12 +159,14 @@ export function createRequestHandler({
     {
       method: 'GET',
       pathname: '/v1/settings',
+      access: 'read',
       requiresDb: true,
       handle: async (req, { res }) => sendJson(res, 200, getSettings(opened.db)),
     },
     {
       method: 'GET',
       pathname: '/v1/options',
+      access: 'read',
       requiresDb: true,
       handle: async (req, { res, url }) => {
         const refresh = url.searchParams.get('refresh') === 'true';
@@ -178,6 +185,7 @@ export function createRequestHandler({
     {
       method: 'GET',
       pathname: '/v1/chains',
+      access: 'read',
       requiresDb: true,
       handle: async (req, { res, url }) => {
         const all = url.searchParams.get('all') === 'true';
@@ -225,11 +233,26 @@ export function createRequestHandler({
   ];
   const pathMatches = (route, pathname) =>
     route.prefix ? pathname.startsWith(route.pathname) : pathname === route.pathname;
+  const accessFor = (req) => {
+    const presented = presentedToken(req);
+    if (!presented) return null;
+    if (tokenMatches(presented, token)) return 'admin';
+    if (tokenMatches(presented, readToken)) return 'read';
+    return null;
+  };
   return async (req, res) => {
     try {
-      if (!authorized(req, token)) {
+      const access = accessFor(req);
+      if (!access) {
         res.writeHead(401);
         res.end();
+        return;
+      }
+      const url = new URL(req.url || '/', 'http://localhost');
+      const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
+      const methodRoute = pathRoutes.find((candidate) => candidate.method === req.method);
+      if (methodRoute && methodRoute.access !== 'read' && access !== 'admin') {
+        sendJson(res, 403, { error: 'forbidden' });
         return;
       }
       let raw;
@@ -253,9 +276,7 @@ export function createRequestHandler({
         }
       }
 
-      const url = new URL(req.url || '/', 'http://localhost');
-      const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
-      const route = pathRoutes.find((candidate) => candidate.method === req.method);
+      const route = methodRoute;
       if (!route) {
         if (pathRoutes.length > 0) sendJson(res, 405, { error: 'method not allowed' });
         else sendJson(res, 404, { error: 'not found' });
@@ -294,7 +315,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
     process.exitCode = 1;
     return;
   }
-  const { options, token, opened } = boot;
+  const { options, token, readToken, opened } = boot;
   const { host, port } = options;
   const deployEnv = filterDeployEnv(env);
   const version = readVersion(deployEnv, options);
@@ -318,6 +339,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
   const server = http.createServer(
     createRequestHandler({
       token,
+      readToken,
       opened,
       env: deployEnv,
       version,
