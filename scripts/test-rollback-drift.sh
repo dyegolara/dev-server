@@ -71,9 +71,9 @@ load_fragment deploy_sshd "sshd wait loop from scripts/lib/agent-upgrade.sh" \
 
 # The documented snippet owns the operator-facing copies of the same mechanics.
 load_fragment doc_dns "DNS block from docs/updating.md" "$FIX/doc-block.sh" \
-  '^dns_args=\(\)$' '^for d in .*--dns.*done$'
+  '^dns_args=[(][)]$' '^for d in .*--dns.*done$'
 load_fragment doc_api "API block from docs/updating.md" "$FIX/doc-block.sh" \
-  '^api_args=\(\)$' '^fi$'
+  '^api_args=[(][)]$' '^fi$'
 load_fragment doc_run "docker run block from docs/updating.md" "$FIX/doc-block.sh" \
   '^docker run -d --name' '^  --env-file .*$'
 load_fragment doc_sshd "sshd wait loop from docs/updating.md" "$FIX/doc-block.sh" \
