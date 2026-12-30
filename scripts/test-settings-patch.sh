@@ -1072,6 +1072,11 @@ try {
 
 const fixture = JSON.parse(fs.readFileSync(path.join(fix, 'modelsdev.json'), 'utf8'));
 const now = new Date('2026-12-24T12:00:00.000Z');
+
+await check('PATCH transaction boundary stays internal', () => {
+  assert.equal(Object.hasOwn(patchMod, 'commitPatch'), false);
+  assert.equal(typeof patchMod.patchSettings, 'function');
+});
 const cleanBin = path.join(fix, 'cleanbin-477');
 fs.mkdirSync(cleanBin, { recursive: true });
 

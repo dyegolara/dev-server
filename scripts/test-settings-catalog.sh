@@ -289,6 +289,10 @@ await check('catalog split modules exist and dead test-only exports are removed'
   assert.equal(Object.hasOwn(catalog, 'findCatalogModel'), false);
   assert.equal(Object.hasOwn(catalog, 'effortSupportFromCatalog'), false);
   assert.equal(Object.hasOwn(catalog, 'detectInstalled'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_MODELS_DEV_URL'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_CACHE_TTL_MS'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_CLI_TIMEOUT_MS'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_MODELS_DEV_TIMEOUT_MS'), false);
   assert.equal(typeof catalogLists.loadCatalog, 'function');
   assert.equal(typeof catalogValidation.validateEffort, 'function');
   assert.equal(typeof catalogValidation.validateMode, 'function');

@@ -301,8 +301,11 @@ import { pathToFileURL } from 'node:url';
 
 const [dir] = process.argv.slice(2);
 const server = await import(pathToFileURL(path.join(dir, 'docker/settings-api/server.mjs')).href);
-assert.equal(server.DEFAULT_HOST, '0.0.0.0');
-assert.equal(server.DEFAULT_PORT, 7322);
+const runtime = await import(pathToFileURL(path.join(dir, 'docker/settings-api/runtime.mjs')).href);
+assert.equal(runtime.DEFAULTS.host, '0.0.0.0');
+assert.equal(runtime.DEFAULTS.port, 7322);
+assert.equal(Object.hasOwn(server, 'DEFAULT_HOST'), false);
+assert.equal(Object.hasOwn(server, 'DEFAULT_PORT'), false);
 assert.deepEqual(server.parseListenOptions([]), { host: '0.0.0.0', port: 7322 });
 assert.deepEqual(server.parseListenOptions(['--host', '127.0.0.1', '--port', '0']), { host: '127.0.0.1', port: 0 });
 assert.deepEqual(server.parseListenOptions(['--port', '17400']), { host: '0.0.0.0', port: 17400 });

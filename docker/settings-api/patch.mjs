@@ -251,7 +251,7 @@ function evaluateSlots(catalog, planned, { allowRefresh }) {
 
 // Transaction boundary for one PATCH: every slot/warning write, deferred
 // catalog cache write and the revision bump commit together, or roll back.
-export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
+function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
   if (mutations.length === 0) return;
   withTransaction(db, () => {
     const currentRevision = readRevision(db);
