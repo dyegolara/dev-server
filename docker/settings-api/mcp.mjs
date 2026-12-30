@@ -66,9 +66,17 @@ function invalidParams(id, message) {
   return rpcError(id, -32602, message);
 }
 
+class ToolError extends Error {
+  constructor(body) {
+    super(typeof body.error === 'string' ? body.error : 'Tool execution failed');
+    this.body = body;
+  }
+}
+
 export function createMcpEndpoint({
   version = '',
   getStatus,
+  updateSettings,
   tools: extraTools = [],
 } = {}) {
   const serverInfo = { name: SERVER_NAME, version: String(version) };
@@ -80,6 +88,51 @@ export function createMcpEndpoint({
       annotations: { readOnlyHint: true },
       access: 'read',
       call: async () => getStatus(),
+    },
+    {
+      name: 'update_settings',
+      description: 'Update Settings API slots with the same validation, revision and publishing as PATCH /v1/settings.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          revision: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Optional current settings revision for optimistic concurrency.',
+          },
+          stages: {
+            type: 'object',
+            description: 'Partial slot updates keyed by stage and slot position; null clears a slot.',
+            additionalProperties: {
+              type: 'object',
+              additionalProperties: {
+                anyOf: [
+                  { type: 'null' },
+                  {
+                    type: 'object',
+                    properties: {
+                      agent: { type: 'string' },
+                      provider: { type: 'string' },
+                      model: { type: ['string', 'null'] },
+                      effort: { type: ['string', 'null'] },
+                      modes: { type: 'array', items: { type: 'string' } },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        additionalProperties: false,
+      },
+      annotations: { destructiveHint: true },
+      access: 'admin',
+      call: async (args) => {
+        const result = await updateSettings(args);
+        if (result && result.status === 200) return result.body;
+        const body = isPlainObject(result?.body) ? result.body : { error: 'settings update failed' };
+        throw new ToolError(body);
+      },
     },
     ...extraTools,
   ];
@@ -170,7 +223,15 @@ export function createMcpEndpoint({
     let data;
     try {
       data = await found.call(params.arguments ?? {});
-    } catch {
+    } catch (err) {
+      if (err instanceof ToolError) {
+        const result = {
+          content: [{ type: 'text', text: JSON.stringify(err.body) }],
+          structuredContent: err.body,
+          isError: true,
+        };
+        return resultResponse(id, result, modern);
+      }
       const result = {
         content: [{ type: 'text', text: 'Tool execution failed' }],
         isError: true,
