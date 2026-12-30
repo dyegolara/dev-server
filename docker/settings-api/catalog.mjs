@@ -243,6 +243,14 @@ export function getAgentDefinition(agentId) {
   return AGENTS_BY_ID.get(agentId) ?? null;
 }
 
+// The Agent Effort cap: an Agent with no declared Effort cap supports no
+// Effort.
+export function agentEffortCap(agentDef) {
+  return agentDef && Array.isArray(agentDef.efforts) && agentDef.efforts.length > 0
+    ? agentDef.efforts
+    : null;
+}
+
 // Canonical catalog Effort key: trimmed, lowercased, with the documented
 // synonym off mapped to none.
 export function canonicalEffortKey(value) {
