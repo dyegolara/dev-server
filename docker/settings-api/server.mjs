@@ -101,7 +101,26 @@ export function createRequestHandler({
   const currentVersion = version ?? readVersion(env, opts);
   const chainsService = chains ?? createChainsService({ env, options: opts, log });
   const getStatus = () => readStatus({ opened, version: currentVersion, env, options: opts });
-  const mcp = createMcpEndpoint({ version: currentVersion, getStatus });
+  // Handler-bound post-commit hook: no module-global mutable state, so
+  // handlers and tests sharing a process cannot leak publishes between them.
+  const requestPostCommitHook = typeof postCommitHook === 'function'
+    ? postCommitHook
+    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
+  const callPatchSettings = (body) => patchSettings({
+    db: opened.db,
+    env,
+    options: opts,
+    body,
+    postCommitHook: requestPostCommitHook,
+  });
+  const updateSettings = async (body) => {
+    if (!opened.ok) {
+      const problem = opened.problem || 'settings database unavailable';
+      return { status: 503, body: { error: problem, problem } };
+    }
+    return callPatchSettings(body);
+  };
+  const mcp = createMcpEndpoint({ version: currentVersion, getStatus, updateSettings });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -124,11 +143,6 @@ export function createRequestHandler({
       result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
     );
   };
-  // Handler-bound post-commit hook: no module-global mutable state, so
-  // handlers and tests sharing a process cannot leak publishes between them.
-  const requestPostCommitHook = typeof postCommitHook === 'function'
-    ? postCommitHook
-    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
   const sendDatabaseUnavailable = (res) => {
     sendJson(res, 503, { error: opened.problem, problem: opened.problem });
   };
@@ -203,13 +217,7 @@ export function createRequestHandler({
       requiresDb: true,
       handle: async (req, { res, parsedBody }) => {
         const beforeRevision = readRevision(opened.db);
-        const result = await patchSettings({
-          db: opened.db,
-          env,
-          options: opts,
-          body: parsedBody,
-          postCommitHook: requestPostCommitHook,
-        });
+        const result = await callPatchSettings(parsedBody);
         sendCommitResult(res, beforeRevision, result);
       },
     },
@@ -282,12 +290,25 @@ export function createRequestHandler({
           sendJson(res, 400, parseError());
           return;
         }
+        const beforeRevision = opened.ok ? readRevision(opened.db) : undefined;
         const response = await mcp.handle({ message, headers: req.headers, access });
+        const params = message && typeof message === 'object'
+          && message.params && typeof message.params === 'object'
+          ? message.params
+          : null;
+        const updateSucceeded = message && typeof message === 'object'
+          && message.method === 'tools/call'
+          && params && params.name === 'update_settings'
+          && response.body && response.body.result
+          && response.body.result.isError !== true;
+        const after = beforeRevision !== undefined && updateSucceeded
+          ? refreshSchedulerIfRevisionChanged(beforeRevision)
+          : undefined;
         if (response.body === undefined) {
           res.writeHead(response.status);
           res.end();
         } else {
-          sendJson(res, response.status, response.body);
+          sendJson(res, response.status, response.body, after);
         }
         return;
       }

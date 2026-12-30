@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-settings-mcp.sh - Settings API MCP endpoint: protocol generations,
-# JSON-RPC frame handling, auth, Origin refusal, get_status parity and log
-# redaction.
+# JSON-RPC frame handling, auth, Origin refusal, get_status and update_settings
+# parity, admin access and log redaction.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 if ! command -v node >/dev/null 2>&1; then
@@ -56,8 +56,11 @@ WRONG_MARKER='wrong-marker-fixture-96'
 ARG_MARKER='argument-marker-fixture-96'
 BODY_MARKER='body-marker-fixture-96'
 UNKNOWN_MARKER='unknown-tool-marker-fixture-96'
+UPDATE_ARG_MARKER='update-arg-marker-fixture-98'
+KEY_MARKER='sk-key-marker-fixture-98'
 SENSITIVE+=("$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
-  "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER")
+  "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" \
+  "$UPDATE_ARG_MARKER" "$KEY_MARKER")
 
 # ---- HTTP helpers -----------------------------------------------------------
 ACTIVE_PID=""
@@ -67,6 +70,7 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 start_server() { # <root> <log> [env assignment...]
   local root="$1" log="$2"
   shift 2
+  local session_env_file="${TEST_SESSION_ENV_FILE:-$FIX/run/env}"
   settings_api_start ACTIVE_PID PORT "$log" "$NODE_BIN" "$DIR/docker/settings-api/server.mjs" \
     HOME="$FIX/home" \
     PATH="$FIX/cleanbin:/usr/bin:/bin" \
@@ -77,7 +81,7 @@ start_server() { # <root> <log> [env assignment...]
     --version-file "$FIX/version" \
     --entrypoint "$DIR/entrypoint.sh" \
     --status-file "$FIX/run/settings-api-status.json" \
-    --session-env-file "$FIX/run/env" \
+    --session-env-file "$session_env_file" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
     --read-token-mirror-file "$FIX/run/api-read-token" \
@@ -160,6 +164,95 @@ check_tool_shape() { # <label> <tools-response-file>
   ' "$2" >/dev/null 2>&1 \
     && ok "$1" \
     || bad "$1: $(head -c 300 "$2" 2>/dev/null)"
+}
+
+check_update_tool_shape() { # <label> <tools-response-file>
+  jq -e '
+    ([.result.tools[] | select(.name == "update_settings")] | length) == 1
+    and ([.result.tools[] | select(.name == "update_settings")][0]
+      | .description | type == "string" and length > 0 and length <= 200)
+    and ([.result.tools[] | select(.name == "update_settings")][0]
+      | .inputSchema.type == "object"
+        and (.inputSchema.properties | type) == "object"
+        and (.inputSchema.properties | has("revision"))
+        and (.inputSchema.properties | has("stages"))
+        and (((.inputSchema.required // []) | index("revision")) == null))
+    and ([.result.tools[] | select(.name == "update_settings")][0]
+      | .annotations.destructiveHint == true)
+  ' "$2" >/dev/null 2>&1 \
+    && ok "$1" \
+    || bad "$1: $(head -c 400 "$2" 2>/dev/null)"
+}
+
+check_no_provider_key_surface() { # <label> <tools-response-file>
+  jq -e '
+    ([.result.tools[] | select(.name | test("key"; "i"))] | length) == 0
+    and ([.result.tools[] | select((.inputSchema.properties // {})
+      | (has("key") or has("keys") or has("providerKeys") or has("provider_keys")))] | length) == 0
+  ' "$2" >/dev/null 2>&1 \
+    && ok "$1" \
+    || bad "$1: $(head -c 400 "$2" 2>/dev/null)"
+}
+
+state_digest() { # <db-path>
+  "$NODE_BIN" -e '
+    const { DatabaseSync } = require("node:sqlite");
+    const crypto = require("node:crypto");
+    const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    const state = {
+      slots: db.prepare("SELECT stage,position,agent,provider,model,effort,modes FROM slots ORDER BY stage,position").all(),
+      warnings: db.prepare("SELECT stage,position,field,value,message FROM warnings ORDER BY stage,position,field").all(),
+      provider_keys: db.prepare("SELECT provider,key_value FROM provider_keys ORDER BY provider").all(),
+      meta: db.prepare("SELECT key,value FROM meta ORDER BY key").all()
+        .filter((row) => row.key === "revision" || row.key === "published_revision"),
+    };
+    db.close();
+    process.stdout.write(crypto.createHash("sha256").update(JSON.stringify(state)).digest("hex"));
+  ' "$1"
+}
+file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+make_tool_request() { # <out-file> <id> <name> <arguments-json> [legacy]
+  local out="$1" id="$2" name="$3" args="$4" legacy="${5:-}"
+  if [ "$legacy" = "legacy" ]; then
+    jq -n --argjson id "$id" --arg name "$name" --argjson args "$args" '{
+      jsonrpc: "2.0", id: $id, method: "tools/call",
+      params: { name: $name, arguments: $args }
+    }' > "$out"
+  else
+    jq -n --argjson id "$id" --arg name "$name" --argjson args "$args" '{
+      jsonrpc: "2.0", id: $id, method: "tools/call",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        },
+        name: $name,
+        arguments: $args
+      }
+    }' > "$out"
+  fi
+}
+call_tool_modern() { # <id> <name> <args-json> <auth> <out-file>
+  local id="$1" name="$2" args="$3" auth="$4" out="$5"
+  local req="$FIX/req/call-$id.json"
+  make_tool_request "$req" "$id" "$name" "$args"
+  http_request POST /mcp "$auth" "$req" \
+    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/call' "Mcp-Name: $name"
+  cp "$HTTP_BODY" "$out"
+}
+expect_update_error() { # <id> <args-json> <expected-field> <label>
+  local id="$1" args="$2" field="$3" label="$4"
+  call_tool_modern "$id" update_settings "$args" "$ADMIN_MARKER" "$FIX/update-error.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e --arg f "$field" '
+      .result.resultType == "complete"
+      and .result.isError == true
+      and (.result.content[0].text | contains($f))
+      and .result.structuredContent.field == $f
+    ' "$FIX/update-error.json" >/dev/null 2>&1 \
+    && ok "$label" \
+    || bad "$label: code=$HTTP_CODE body=$(redact "$(head -c 400 "$FIX/update-error.json" 2>/dev/null)")"
 }
 
 # ---- request fixtures -------------------------------------------------------
@@ -267,6 +360,8 @@ jq -n --arg arg "$ARG_MARKER" '{
 }' > "$FIX/req/name-mismatch.json"
 "$NODE_BIN" -e 'process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:20,method:"tools/list",pad:"x".repeat(65536)}))' \
   > "$FIX/req/oversized.json"
+make_tool_request "$FIX/req/update-legacy.json" 31 update_settings \
+  '{"stages":{"GRILL":{"primary":{"agent":"opencode"}}}}' legacy
 
 # ---- 0. source shape: built-ins only ---------------------------------------
 echo "== MCP module uses Node built-ins only =="
@@ -383,6 +478,30 @@ if start_server "$ROOT1" "$LOG1" \
     json_content_type "$version tools/list"
     no_session_header "$version tools/list"
     check_tool_shape "$version tools/list get_status shape" "$FIX/tools-legacy-$version.json"
+    jq -e '([.result.tools[] | select(.name == "update_settings")] | length) == 0' \
+      "$FIX/tools-legacy-$version.json" >/dev/null 2>&1 \
+      && ok "$version read-token tools/list omits update_settings" \
+      || bad "$version read-token tools/list included update_settings"
+
+    http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/tools-list-legacy.json" \
+      "MCP-Protocol-Version: $version" 'Mcp-Session-Id: ignored-session-fixture'
+    [ "$HTTP_CODE" = 200 ] \
+      && cp "$HTTP_BODY" "$FIX/tools-legacy-admin-$version.json" \
+      && ok "$version admin tools/list answers 200" \
+      || bad "$version admin tools/list: code=$HTTP_CODE body=$(head -c 220 "$HTTP_BODY" 2>/dev/null)"
+    check_update_tool_shape "$version admin tools/list update_settings shape" \
+      "$FIX/tools-legacy-admin-$version.json"
+
+    http_request POST /mcp "$READ_MARKER" "$FIX/req/update-legacy.json" \
+      "MCP-Protocol-Version: $version"
+    [ "$HTTP_CODE" = 200 ] \
+      && jq -e '
+        .error.code == -32602
+        and (.error.message | contains("Tool not available"))
+        and (.error.message | contains("update_settings"))
+      ' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ok "$version read-token direct update_settings call is refused" \
+      || bad "$version read-token update_settings call: code=$HTTP_CODE body=$(head -c 220 "$HTTP_BODY" 2>/dev/null)"
 
     http_request POST /mcp "$READ_MARKER" "$FIX/req/unknown-tool-legacy.json" \
       "MCP-Protocol-Version: $version"
@@ -419,12 +538,21 @@ if start_server "$ROOT1" "$LOG1" \
   json_content_type "2026-07-28 tools/list"
   no_session_header "2026-07-28 tools/list"
   check_tool_shape "2026-07-28 tools/list get_status shape" "$FIX/tools-modern.json"
+  jq -e '([.result.tools[] | select(.name == "update_settings")] | length) == 0' \
+    "$FIX/tools-modern.json" >/dev/null 2>&1 \
+    && ok "2026-07-28 read-token tools/list omits update_settings" \
+    || bad "2026-07-28 read-token tools/list included update_settings"
 
   http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/tools-list-modern.json" \
     'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
-  [ "$HTTP_CODE" = 200 ] && jq -e '.result.tools | length >= 1' "$HTTP_BODY" >/dev/null 2>&1 \
+  [ "$HTTP_CODE" = 200 ] && jq -e '.result.tools | length >= 2' "$HTTP_BODY" >/dev/null 2>&1 \
+    && cp "$HTTP_BODY" "$FIX/tools-admin-modern.json" \
     && ok "admin token accepts modern tools/list" \
-    || bad "admin tools/list: code=$HTTP_CODE"
+    || bad "admin tools/list: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+  check_update_tool_shape "2026-07-28 admin tools/list update_settings shape" \
+    "$FIX/tools-admin-modern.json"
+  check_no_provider_key_surface "tools/list exposes no provider key tool or argument" \
+    "$FIX/tools-admin-modern.json"
 
   http_request POST /mcp "$READ_MARKER" "$FIX/req/modern-notification.json" \
     'MCP-Protocol-Version: 2026-07-28'
@@ -589,15 +717,219 @@ if start_server "$ROOT1" "$LOG1" \
     && ok "admin token accepts get_status" \
     || bad "admin get_status: code=$HTTP_CODE"
 
+  # ---- 6b. update_settings ------------------------------------------------
+  echo "== update_settings: four-token matrix, parity, publish and refusals =="
+  REQ_UPDATE="$FIX/req/update-modern.json"
+  make_tool_request "$REQ_UPDATE" 40 update_settings \
+    '{"revision":1,"stages":{"GRILL":{"primary":{"agent":"pi"}}}}'
+
+  http_request POST /mcp - "$REQ_UPDATE" \
+    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/call' 'Mcp-Name: update_settings'
+  [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+    && ok "update_settings without token -> 401 with empty body" \
+    || bad "update_settings without token: code=$HTTP_CODE size=$(body_size)"
+
+  http_request POST /mcp "$WRONG_MARKER" "$REQ_UPDATE" \
+    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/call' 'Mcp-Name: update_settings'
+  [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+    && ok "update_settings with wrong token -> 401 with empty body" \
+    || bad "update_settings wrong token: code=$HTTP_CODE size=$(body_size)"
+
+  state_before_read="$(state_digest "$ROOT1/.dev-server/api/settings.db")"
+  env_before_read="$(file_digest "$FIX/run/env")"
+  http_request POST /mcp "$READ_MARKER" "$REQ_UPDATE" \
+    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/call' 'Mcp-Name: update_settings'
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .error.code == -32602
+      and (.error.message | contains("Tool not available"))
+      and (.error.message | contains("update_settings"))
+    ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "read-token direct update_settings call is refused" \
+    || bad "read-token update_settings call: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+  [ "$(state_digest "$ROOT1/.dev-server/api/settings.db")" = "$state_before_read" ] \
+    && ok "read-token refused update_settings left the database untouched" \
+    || bad "read-token update_settings changed database state"
+  [ "$(file_digest "$FIX/run/env")" = "$env_before_read" ] \
+    && ok "read-token refused update_settings left the session env untouched" \
+    || bad "read-token update_settings changed the session env"
+
+  http_request POST /mcp "$ADMIN_MARKER" "$REQ_UPDATE" \
+    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/call' 'Mcp-Name: update_settings'
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .id == 40 and .result.resultType == "complete" and .result.isError == false
+      and ((.result.content[0].text | fromjson) == .result.structuredContent)
+      and .result.structuredContent.revision == 2
+      and .result.structuredContent.stages.GRILL.primary.agent == "pi"
+      and .result.structuredContent.stages.GRILL.primary.provider == "openrouter"
+    ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && cp "$HTTP_BODY" "$FIX/mcp-update-modern.json" \
+    && ok "admin update_settings changes settings and returns a tool result" \
+    || bad "admin update_settings: code=$HTTP_CODE body=$(head -c 420 "$HTTP_BODY" 2>/dev/null)"
+  json_content_type "2026-07-28 update_settings"
+  no_session_header "2026-07-28 update_settings"
+
+  http_request GET /v1/settings "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] \
+    && cp "$HTTP_BODY" "$FIX/rest-settings-after-mcp-update.json" \
+    && ok "GET /v1/settings answers 200 after update_settings" \
+    || bad "GET /v1/settings after update_settings: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+  compare_rest_mcp "update_settings structuredContent matches GET /v1/settings" \
+    "$FIX/rest-settings-after-mcp-update.json" "$FIX/mcp-update-modern.json"
+
+  http_request PATCH /v1/settings "$ADMIN_MARKER" '{"revision":2}'
+  [ "$HTTP_CODE" = 200 ] \
+    && cp "$HTTP_BODY" "$FIX/rest-patch-noop-parity.json" \
+    && ok "REST PATCH no-op answers 200 for parity comparison" \
+    || bad "REST PATCH parity fixture: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+  compare_rest_mcp "update_settings structuredContent matches REST PATCH response for the same state" \
+    "$FIX/rest-patch-noop-parity.json" "$FIX/mcp-update-modern.json"
+
+  grep -qxF -- 'DEV_ENV_AGENT_GRILL=pi' "$FIX/run/env" 2>/dev/null \
+    && grep -qxF -- 'DEV_ENV_PROVIDER_GRILL=openrouter' "$FIX/run/env" 2>/dev/null \
+    && ok "update_settings published the session env before answering" \
+    || bad "update_settings did not publish the session env"
+  http_request GET /v1/status "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '.ok == true and .savedRevision == 2 and .publishedRevision == 2' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "update_settings committed and published the new revision" \
+    || bad "update_settings status: code=$HTTP_CODE body=$(head -c 260 "$HTTP_BODY" 2>/dev/null)"
+
+  state_after_success="$(state_digest "$ROOT1/.dev-server/api/settings.db")"
+  env_after_success="$(file_digest "$FIX/run/env")"
+  expect_update_error 41 '{"stages":{"NO_SUCH_STAGE":{"primary":{"agent":"opencode"}}}}' \
+    'stages.NO_SUCH_STAGE' "update_settings unknown stage -> isError naming the field"
+  expect_update_error 42 '{"stages":{"GRILL":{"middle":{"agent":"opencode"}}}}' \
+    'stages.GRILL.middle' "update_settings unknown slot position -> isError naming the field"
+  expect_update_error 43 \
+    "{\"stages\":{\"GRILL\":{\"primary\":{\"nope\":\"$UPDATE_ARG_MARKER\"}}}}" \
+    'stages.GRILL.primary.nope' "update_settings unknown slot field -> isError naming the field"
+  expect_update_error 44 '{"bogus":true}' \
+    'bogus' "update_settings unknown top-level field -> isError naming the field"
+  expect_update_error 45 '{"stages":{"GRILL":{"primary":{"agent":42}}}}' \
+    'stages.GRILL.primary.agent' "update_settings invalid value -> isError naming the field"
+  expect_update_error 46 '{"revision":"two"}' \
+    'revision' "update_settings non-integer revision -> isError naming revision"
+
+  call_tool_modern 47 update_settings \
+    '{"revision":1,"stages":{"GRILL":{"primary":{"agent":"opencode"}}}}' \
+    "$ADMIN_MARKER" "$FIX/update-stale.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .result.resultType == "complete"
+      and .result.isError == true
+      and (.result.content[0].text | contains("revision"))
+      and .result.structuredContent.field == "revision"
+      and .result.structuredContent.revision == 2
+      and (.result.structuredContent | has("stages") | not)
+    ' "$FIX/update-stale.json" >/dev/null 2>&1 \
+    && ok "update_settings stale revision -> isError naming revision with current revision" \
+    || bad "update_settings stale revision: code=$HTTP_CODE body=$(redact "$(head -c 400 "$FIX/update-stale.json" 2>/dev/null)")"
+
+  [ "$(state_digest "$ROOT1/.dev-server/api/settings.db")" = "$state_after_success" ] \
+    && ok "refused update_settings calls left the database untouched" \
+    || bad "refused update_settings calls changed database state"
+  [ "$(file_digest "$FIX/run/env")" = "$env_after_success" ] \
+    && ok "refused update_settings calls left the session env untouched" \
+    || bad "refused update_settings calls changed the session env"
+
+  # Provider keys stay outside MCP: responses carry booleans only and an
+  # attempted key argument is refused as an unknown field.
+  http_request PUT /v1/keys/openai "$ADMIN_MARKER" "{\"key\":\"$KEY_MARKER\"}"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.keys.openai == true' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "REST PUT stores a provider key fixture for the MCP surface check" \
+    || bad "PUT key fixture: code=$HTTP_CODE"
+  call_tool_modern 48 update_settings '{}' "$ADMIN_MARKER" "$FIX/update-after-key.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .result.isError == false
+      and .result.structuredContent.keys.openai == true
+    ' "$FIX/update-after-key.json" >/dev/null 2>&1 \
+    && ! grep -qF -- "$KEY_MARKER" "$FIX/update-after-key.json" \
+    && ok "update_settings returns key existence booleans, never the key value" \
+    || bad "update_settings key fixture: $(redact "$(head -c 300 "$FIX/update-after-key.json" 2>/dev/null)")"
+  expect_update_error 49 "{\"keys\":{\"openai\":\"$KEY_MARKER\"}}" \
+    'keys' "update_settings refuses a provider key argument naming the field"
+  ! grep -qF -- "$KEY_MARKER" "$FIX/update-error.json" \
+    && ok "refused provider key argument value is not echoed back" \
+    || bad "refused provider key argument echoed its value"
+
+  http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/update-legacy.json" \
+    'MCP-Protocol-Version: 2025-11-25'
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .id == 31 and .result.resultType == null and .result.isError == false
+      and .result.structuredContent.stages.GRILL.primary.agent == "opencode"
+      and ((.result.content[0].text | fromjson) == .result.structuredContent)
+    ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && cp "$HTTP_BODY" "$FIX/mcp-update-legacy.json" \
+    && ok "2025-11-25 update_settings returns a compatible tool result" \
+    || bad "2025-11-25 update_settings: code=$HTTP_CODE body=$(redact "$(head -c 400 "$HTTP_BODY" 2>/dev/null)")"
+  http_request GET /v1/settings "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] \
+    && cp "$HTTP_BODY" "$FIX/rest-settings-after-legacy-update.json" \
+    && ok "GET /v1/settings answers 200 after legacy update_settings" \
+    || bad "GET /v1/settings after legacy update_settings: code=$HTTP_CODE"
+  compare_rest_mcp "2025-11-25 update_settings structuredContent matches GET /v1/settings" \
+    "$FIX/rest-settings-after-legacy-update.json" "$FIX/mcp-update-legacy.json"
+
   # ---- 7. log redaction ---------------------------------------------------
   echo "== logs carry no token, body or tool argument =="
   no_secret_in "main API log carries no token, request body or tool argument" \
     "$LOG1" "$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
-    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER"
+    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" \
+    "$UPDATE_ARG_MARKER" "$KEY_MARKER"
   stop_api
 fi
 
-# ---- 8. degraded database parity ------------------------------------------
+# ---- 8. update_settings publish failure ------------------------------------
+echo "== update_settings publish failure returns a tool error =="
+ROOT_PF="$FIX/vol-publish-fail"
+PF_PARENT="$FIX/publish-fail-parent"
+printf 'block session env writes\n' > "$PF_PARENT"
+LOG_PF="$FIX/api-publish-fail.log"
+if TEST_SESSION_ENV_FILE="$PF_PARENT/env" start_server "$ROOT_PF" "$LOG_PF" \
+  DEVSERVER_API_TOKEN="$ADMIN_MARKER" \
+  DEVSERVER_API_READ_TOKEN="$READ_MARKER"; then
+  call_tool_modern 60 update_settings \
+    '{"stages":{"GRILL":{"primary":{"agent":"pi"}}}}' \
+    "$ADMIN_MARKER" "$FIX/update-publish-fail.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .result.resultType == "complete"
+      and .result.isError == true
+      and (.result.content[0].text | contains("session env write failed"))
+      and ((.result.structuredContent.problem // .result.structuredContent.error // "")
+        | contains("session env write failed"))
+    ' "$FIX/update-publish-fail.json" >/dev/null 2>&1 \
+    && ok "update_settings publish failure is a tool result with isError naming the problem" \
+    || bad "update_settings publish failure: code=$HTTP_CODE body=$(redact "$(head -c 420 "$FIX/update-publish-fail.json" 2>/dev/null)")"
+
+  http_request GET /v1/settings "$ADMIN_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '.revision == 1 and .stages.GRILL.primary.agent == "pi"' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "update_settings publish failure still committed the saved revision like REST PATCH" \
+    || bad "update_settings publish failure commit: code=$HTTP_CODE body=$(redact "$(head -c 260 "$HTTP_BODY" 2>/dev/null)")"
+
+  http_request GET /v1/status "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .ok == false
+      and .problemKind == "publish"
+      and (.problem | contains("session env write failed"))
+      and .savedRevision == 1 and .publishedRevision == 0
+    ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "update_settings publish failure recorded the publish problem like REST PATCH" \
+    || bad "update_settings publish failure status: code=$HTTP_CODE body=$(redact "$(head -c 260 "$HTTP_BODY" 2>/dev/null)")"
+
+  no_secret_in "publish failure API log carries no token, body or tool argument" \
+    "$LOG_PF" "$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
+    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" "$UPDATE_ARG_MARKER" "$KEY_MARKER"
+  stop_api
+fi
+
+# ---- 9. degraded database parity ------------------------------------------
 echo "== get_status matches GET /v1/status on a corrupt database =="
 ROOTD="$FIX/vol-corrupt"
 mkdir -p "$ROOTD/.dev-server/api"
@@ -624,6 +956,17 @@ if start_server "$ROOTD" "$LOGD" \
     || bad "corrupt DB get_status: code=$HTTP_CODE body=$(redact "$(head -c 260 "$HTTP_BODY" 2>/dev/null)")"
   compare_rest_mcp "corrupt DB get_status structuredContent matches GET /v1/status" \
     "$FIX/rest-status-corrupt.json" "$FIX/mcp-status-corrupt.json"
+
+  call_tool_modern 61 update_settings '{}' "$ADMIN_MARKER" "$FIX/update-corrupt.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '
+      .result.isError == true
+      and (.result.content[0].text | contains("settings database"))
+      and ((.result.structuredContent.problem // "") | contains("settings database"))
+    ' "$FIX/update-corrupt.json" >/dev/null 2>&1 \
+    && ok "corrupt DB update_settings returns isError naming the database problem" \
+    || bad "corrupt DB update_settings: code=$HTTP_CODE body=$(redact "$(head -c 300 "$FIX/update-corrupt.json" 2>/dev/null)")"
+
   no_secret_in "corrupt DB API log carries no token, body or tool argument" \
     "$LOGD" "$ADMIN_MARKER" "$READ_MARKER" "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER"
   stop_api

@@ -258,7 +258,7 @@ function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
   withTransaction(db, () => {
     const currentRevision = readRevision(db);
     if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
-      throw new PatchError(409, { error: 'revision conflict', revision: currentRevision });
+      throw new PatchError(409, { error: 'revision conflict', field: 'revision', revision: currentRevision });
     }
     const deleteSlot = db.prepare('DELETE FROM slots WHERE stage = ? AND position = ?');
     const deleteWarnings = db.prepare('DELETE FROM warnings WHERE stage = ? AND position = ?');
@@ -320,7 +320,7 @@ async function runPatchSettings({
         throw invalid('revision', 'revision must be a non-negative integer');
       }
       if (body.revision !== currentRevision) {
-        throw new PatchError(409, { error: 'revision conflict', revision: currentRevision });
+        throw new PatchError(409, { error: 'revision conflict', field: 'revision', revision: currentRevision });
       }
     }
 
