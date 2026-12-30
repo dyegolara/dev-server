@@ -514,7 +514,9 @@ upgrade_write_herdr_layout() {
 # upgrade_write_label_errors <bk> <snapshot-file> <live-gets-file> <acked-print> [approved-plan] [final-plan]
 # Writes one revive error line per snapshot label a restored live terminal
 # lacks (or holds with another value) to <bk>/label-errors.txt. A missing
-# session stays N/N's exit 40, not a label failure.
+# session stays N/N's exit 40, not a label failure. Fails closed: exit 1 with
+# lines is a label failure; any other failure writes one error line with the
+# cause, so the run ends in exit 41 too.
 upgrade_write_label_errors() {
   local bk="$1" snap="$2" live="$3" acked="$4"
   local approved="${5:-}" final="${6:-}"
@@ -522,9 +524,28 @@ upgrade_write_label_errors() {
   if [ -n "$approved" ] && [ -n "$final" ]; then
     envs+=("UPGRADE_APPROVED_PLAN_FILE=$approved" "UPGRADE_FINAL_PLAN_FILE=$final")
   fi
-  rm -f "$bk/label-errors.txt"
+  local err_file="$bk/label-errors.err" rc=0 cause
+  rm -f "$bk/label-errors.txt" "$err_file"
   env "${envs[@]}" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" label-check <"$snap" \
-    >"$bk/label-errors.txt" 2>/dev/null || true
+    >"$bk/label-errors.txt" 2>"$err_file" || rc=$?
+  if [ "$rc" -eq 0 ] && [ ! -s "$bk/label-errors.txt" ]; then
+    rm -f "$err_file"
+    return 0
+  fi
+  if [ "$rc" -eq 1 ] && [ -s "$bk/label-errors.txt" ]; then
+    rm -f "$err_file"
+    return 0
+  fi
+  cause="$(tr '\n' ' ' <"$err_file" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  if [ -z "$cause" ]; then
+    if [ "$rc" -eq 0 ]; then
+      cause="label check exited 0 with errors"
+    else
+      cause="label check failed (exit $rc)"
+    fi
+  fi
+  printf 'revive error: label check failed: %s\n' "$cause" >"$bk/label-errors.txt"
+  rm -f "$err_file"
   return 0
 }
 

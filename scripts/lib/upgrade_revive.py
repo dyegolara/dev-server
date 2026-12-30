@@ -797,6 +797,10 @@ def label_mismatch_lines(
         if not isinstance(row_labels, dict):
             continue
         for key, value in row_labels.items():
+            # herdr.seen is app read state the app changes or removes itself;
+            # launch still restores it, but it is not required at the end.
+            if key == "herdr.seen":
+                continue
             want = str(value)
             if have.get(key) == want:
                 continue

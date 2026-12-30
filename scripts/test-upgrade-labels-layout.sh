@@ -41,10 +41,27 @@ reset_fixtures() {
   rm -rf "$HC_FIX" "$FIX/bk" "$FIX/inst" "$FIX/vol" "$FIX/sleep.log" \
     "$FIX/docker.log" "$FIX/top.txt" "$FIX/manual-bk"
   mkdir -p "$HC_FIX/get" "$FIX/bk" "$FIX/inst" "$FIX/vol"
+  rm -f "$BIN/python3"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
   printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/top.txt"
   : >"$FIX/sleep.log"
   : >"$FIX/docker.log"
+}
+
+# write_break_label_check: a python3 wrapper that fails only label-check with a
+# distinct cause; every other python3 call runs the real interpreter.
+write_break_label_check() {
+  local real_python
+  real_python="$(command -v python3)"
+  cat >"$BIN/python3" <<EOS
+#!/usr/bin/env bash
+if [ "\${2:-}" = label-check ]; then
+  echo "broken label check input" >&2
+  exit 2
+fi
+exec "$real_python" "\$@"
+EOS
+  chmod +x "$BIN/python3"
 }
 
 # term_json <address> <name|-> <cwd> <argv-json> <labels-json>
@@ -160,6 +177,41 @@ doc_term="$(jq -r '.value.spaces[0].tabs[0].root.children[0].content.terminal' "
   && ok "launched row carries where, title, herdr.space and herdr.tab; layout follows it" \
   || bad "launched labels rc=$rc addr=$addr labels=$labels doc=$doc_term out=$out"
 
+echo "== herdr.seen is restored on launch but not checked at the end =="
+reset_fixtures
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' \
+  '{"herdr.space":"spA","herdr.tab":"tbA","where":"worktree","herdr.seen":"v1"}'
+seed_layout t1
+write_clear_deploy
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ]; then
+  out="\$("$BIN/hc.impl" "\$@")"; rc=\$?
+  if [ "\$rc" -eq 0 ]; then
+    for f in "$HC_FIX/get/"*.json; do
+      [ -f "\$f" ] || continue
+      jq 'del(.labels["herdr.seen"])' "\$f" >"\$f.tmp" && mv "\$f.tmp" "\$f"
+    done
+  fi
+  printf '%s\n' "\$out"
+  exit "\$rc"
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+rc=0
+out="$(run_upgrade "$FIX/deploy-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+addr="$(jq -r '.terminals[0].address' "$HC_FIX/ls.json" 2>/dev/null)"
+seen_run="$(grep -c -- '^run .*--label herdr.seen=' "$HC_FIX/calls.log" || true)"
+seen_live="$(jq -r '.labels["herdr.seen"] // empty' "$HC_FIX/get/$addr.json" 2>/dev/null)"
+other="$(jq -r '.labels.where // empty' "$HC_FIX/get/$addr.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ -n "$addr" ] && [ "$seen_run" -ge 1 ] && [ -z "$seen_live" ] \
+  && [ "$other" = "worktree" ] \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "herdr.seen is passed on hc run and its removal does not fail the label check" \
+  || bad "herdr.seen rc=$rc addr=$addr run=$seen_run live=$seen_live where=$other out=$out"
+
 echo "== adopted row keeps every snapshot label and layout points at its live terminal =="
 reset_fixtures
 add_live_term t1 work /config/wt '["claude","--resume","s1"]' "$all_labels"
@@ -176,6 +228,25 @@ doc_ids="$(jq -r '[.value.spaces[0].id, .value.spaces[0].tabs[0].id, .value.spac
   && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
   && ok "adopted row carries every label and the layout pane moves to t9" \
   || bad "adopted labels rc=$rc runs=$runs labels=$labels doc=$doc_ids out=$out"
+
+echo "== adopted row replaces a different herdr.tab and another label value, exit 0 =="
+reset_fixtures
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' \
+  '{"herdr.space":"spA","herdr.tab":"tbA","title":"Review PR"}'
+seed_layout t1
+write_adopt_deploy "$FIX/deploy-adopt.sh" \
+  '{"herdr.space":"spA","herdr.tab":"tbB","title":"Old title"}'
+rc=0
+out="$(run_upgrade "$FIX/deploy-adopt.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$HC_FIX/calls.log" || true)"
+tab="$(jq -r '.labels["herdr.tab"] // empty' "$HC_FIX/get/t9.json" 2>/dev/null)"
+title="$(jq -r '.labels.title // empty' "$HC_FIX/get/t9.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$runs" -eq 0 ] && [ "$tab" = "tbA" ] && [ "$title" = "Review PR" ] \
+  && grep -qx 'label t9 herdr.tab=tbA' "$HC_FIX/calls.log" \
+  && grep -qx 'label t9 title=Review PR' "$HC_FIX/calls.log" \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "adopted row replaces existing tab and title with the snapshot values, exit 0" \
+  || bad "replace adopted labels rc=$rc runs=$runs tab=$tab title=$title out=$out"
 
 echo "== layout map follows the shared identity rule, not labels alone =="
 map_snap='{"agents":[{"address":"t1","name":"work","cwd":"/wt","argv":["claude","--resume","s1"],"resume_id":"s1","mode":"tui","source":"hc","labels":{"herdr.space":"spA","herdr.tab":"tbA","where":"worktree"}}]}'
@@ -261,6 +332,51 @@ doc_term="$(jq -r '.value.spaces[0].tabs[0].root.children[0].content.terminal' "
   && [ "$doc_term" = "$addr" ] \
   && ok "launched row missing title prints terminal and label and exits 41" \
   || bad "launched label failure rc=$rc addr=$addr errline=$errline missing=$missing doc=$doc_term out=$out"
+
+echo "== label check fails closed on broken input =="
+mkdir -p "$FIX/broken-bk"
+printf '{not json' >"$FIX/broken-snap.json"
+printf '{}' >"$FIX/broken-live.json"
+env UPGRADE_NO_SUDO=1 PATH="$BIN:/bin:/usr/bin" bash -c '
+  . "$1"
+  upgrade_write_label_errors "$2" "$3" "$4" 0
+' _ "$DIR/scripts/lib/agent-upgrade.sh" "$FIX/broken-bk" "$FIX/broken-snap.json" "$FIX/broken-live.json"
+broken_lines="$(wc -l <"$FIX/broken-bk/label-errors.txt" 2>/dev/null | tr -d ' ')"
+broken_err="$(cat "$FIX/broken-bk/label-errors.txt" 2>/dev/null)"
+[ "$broken_lines" = "1" ] \
+  && printf '%s\n' "$broken_err" | grep -qE '^revive error: label check failed: .*JSONDecodeError' \
+  && ok "broken snapshot input writes one label check failure line" \
+  || bad "broken input lines=$broken_lines err=$broken_err"
+
+echo "== a label check that cannot run ends in 41 and says so =="
+reset_fixtures
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' "$all_labels"
+seed_layout t1
+write_clear_deploy
+write_break_label_check
+rc=0
+out="$(run_upgrade "$FIX/deploy-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+errline="$(printf '%s\n' "$out" | grep -E '^revive error: label check failed: broken label check input' || true)"
+missing="$(printf '%s\n' "$out" | grep '^MISSING:' || true)"
+[ "$rc" -eq 41 ] && [ -n "$errline" ] && [ -z "$missing" ] \
+  && ok "failed label check names the cause and exits 41, not 0" \
+  || bad "broken label check rc=$rc errline=$errline missing=$missing out=$out"
+
+echo "== a missing session still exits 40 when the label check fails =="
+reset_fixtures
+add_live_term t1 work /config/wt '["claude","--resume","s1"]' "$all_labels"
+seed_layout t1
+write_clear_deploy
+touch "$HC_FIX/block_run"
+write_break_label_check
+rc=0
+out="$(run_upgrade "$FIX/deploy-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+errline="$(printf '%s\n' "$out" | grep -E '^revive error: label check failed: broken label check input' || true)"
+missing="$(printf '%s\n' "$out" | grep '^MISSING:' || true)"
+[ "$rc" -eq 40 ] && [ -n "$errline" ] && [ -n "$missing" ] \
+  && ok "missing session still exits 40 over a failed label check" \
+  || bad "40 precedence rc=$rc errline=$errline missing=$missing out=$out"
+rm -f "$BIN/python3" "$HC_FIX/block_run"
 
 echo "== manual revive prints an unrestored label and exits 41 =="
 reset_fixtures
