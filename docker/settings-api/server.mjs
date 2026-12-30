@@ -291,6 +291,10 @@ export function createRequestHandler({
   return async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/mcp' && req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return;
+      }
       const access = accessFor(req);
       if (!access) {
         res.writeHead(401);
@@ -302,10 +306,6 @@ export function createRequestHandler({
         return;
       }
       if (url.pathname === '/mcp') {
-        if (req.method !== 'POST') {
-          sendJson(res, 405, { error: 'method not allowed' });
-          return;
-        }
         const parsed = await readJsonBody(req, res, {
           malformed: {
             jsonrpc: '2.0',

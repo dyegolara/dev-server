@@ -454,25 +454,26 @@ if start_server "$ROOT1" "$LOG1" \
     esac
   done
 
-  http_request GET /mcp - ""
-  [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
-    && ok "GET /mcp without token -> 401 with empty body" \
-    || bad "GET /mcp without token: code=$HTTP_CODE size=$(body_size)"
-
-  http_request GET /mcp "$READ_MARKER" ""
-  [ "$HTTP_CODE" = 405 ] \
-    && ok "GET /mcp with token -> 405" \
-    || bad "GET /mcp: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
-
-  http_request DELETE /mcp "$ADMIN_MARKER" ""
-  [ "$HTTP_CODE" = 405 ] \
-    && ok "DELETE /mcp with token -> 405" \
-    || bad "DELETE /mcp: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
-
-  http_request GET /mcp "$ADMIN_MARKER" "" 'Origin: http://example.test'
-  [ "$HTTP_CODE" = 403 ] \
-    && ok "GET /mcp with Origin -> 403" \
-    || bad "GET /mcp with Origin: code=$HTTP_CODE"
+  for method in GET DELETE; do
+    for token_kind in none wrong read admin; do
+      case "$token_kind" in
+        none) token_arg="-" ;;
+        wrong) token_arg="$WRONG_MARKER" ;;
+        read) token_arg="$READ_MARKER" ;;
+        admin) token_arg="$ADMIN_MARKER" ;;
+      esac
+      for origin_kind in without-origin with-Origin; do
+        if [ "$origin_kind" = "with-Origin" ]; then
+          http_request "$method" /mcp "$token_arg" "" 'Origin: http://example.test'
+        else
+          http_request "$method" /mcp "$token_arg" ""
+        fi
+        [ "$HTTP_CODE" = 405 ] \
+          && ok "$method /mcp with $token_kind token $origin_kind -> 405" \
+          || bad "$method /mcp with $token_kind token $origin_kind: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
+      done
+    done
+  done
 
   # ---- 2. legacy initialize handshakes ------------------------------------
   echo "== legacy initialize handshakes =="
