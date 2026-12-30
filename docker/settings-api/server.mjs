@@ -16,15 +16,12 @@ import { handleKeyRequest } from './keys.mjs';
 import { publishSessionEnv, runBootSequence } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
 import {
-  DEFAULTS,
   applyRuntimeOptions,
   filterDeployEnv,
   parseRuntimeOptions,
   resolveRuntimeOptions,
 } from './runtime.mjs';
 
-export const DEFAULT_HOST = DEFAULTS.host;
-export const DEFAULT_PORT = DEFAULTS.port;
 export const MAX_BODY_BYTES = 65536;
 
 function authorized(req, expectedToken) {

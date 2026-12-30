@@ -6,7 +6,9 @@ import {
   canonicalEffortForAgent,
   getAgentDefinition,
 } from './catalog.mjs';
-import { applyCatalogCacheOps, cliProviderKey, loadCatalog } from './catalog-lists.mjs';
+import { applyCatalogCacheOps } from './catalog-cache.mjs';
+import { createCatalogSession } from './catalog-lists.mjs';
+import { cliProviderKey } from './catalog-provider.mjs';
 import { bumpRevision, readRevision } from './meta.mjs';
 import { withTransaction } from './schema.mjs';
 import {
@@ -53,7 +55,7 @@ function readExistingSlot(db, stage, position) {
   return row ? rowToSlot(row) : null;
 }
 
-function validateSlotEncoding(slot, { stage, position, path, maxLine }) {
+function assertSlotEncoding(slot, { stage, position, path, maxLine }) {
   const failures = validateSlotEnvEncoding(slot, {
     stage,
     position,
@@ -220,7 +222,7 @@ function planChanges(db, body, maxLine) {
     }
 
     const slot = { agent, provider, model, effort, modes };
-    validateSlotEncoding(slot, { stage, position, path, maxLine });
+    assertSlotEncoding(slot, { stage, position, path, maxLine });
     planned.push({ stage, position, path, old, slot });
   }
   return planned;
@@ -251,7 +253,7 @@ function evaluateSlots(catalog, planned, { allowRefresh }) {
 
 // Transaction boundary for one PATCH: every slot/warning write, deferred
 // catalog cache write and the revision bump commit together, or roll back.
-export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
+function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
   if (mutations.length === 0) return;
   withTransaction(db, () => {
     const currentRevision = readRevision(db);
@@ -327,40 +329,28 @@ async function runPatchSettings({
       return { status: 200, body: getSettings(db) };
     }
 
-    // Validate against a deferred catalog cache: nothing persists unless the
-    // whole request commits. The shared CLI attempts map keeps each agent
-    // command to at most one invocation per PATCH, even on failure/empty.
-    const cacheOps = [];
-    const cliAttempts = {};
-    const cliResolvedProviders = new Set();
-    let catalog = await loadCatalog({
-      db,
+    // One catalog session per PATCH owns the deferred cache and shared CLI
+    // state: nothing persists unless the whole request commits, and each
+    // agent command runs at most once per request, even on failure/empty.
+    const catalogSession = createCatalogSession(db);
+    let catalog = await catalogSession.loadCatalog({
       env,
       options: opts,
       now,
       fetchFn,
-      deferCache: true,
-      cacheOps,
-      cliAttempts,
-      cliResolvedProviders,
     });
     let evaluation = evaluateSlots(catalog, planned, { allowRefresh: true });
     if (evaluation.refresh) {
       const allTargetsAttempted = evaluation.refreshTargets.every((target) =>
-        cliResolvedProviders.has(cliProviderKey(target.agent, target.provider))
+        catalogSession.cliResolvedProviders.has(cliProviderKey(target.agent, target.provider))
       );
       if (!allTargetsAttempted) {
-        catalog = await loadCatalog({
-          db,
+        catalog = await catalogSession.loadCatalog({
           env,
           options: opts,
           refresh: true,
           now,
           fetchFn,
-          deferCache: true,
-          cacheOps,
-          cliAttempts,
-          cliResolvedProviders,
         });
       }
       evaluation = evaluateSlots(catalog, planned, { allowRefresh: false });
@@ -371,7 +361,7 @@ async function runPatchSettings({
     }));
     commitPatch(db, mutations, {
       expectedRevision: revisionSent ? currentRevision : undefined,
-      cacheOps,
+      cacheOps: catalogSession.cacheOps,
     });
     if (typeof postCommitHook === 'function') {
       const publish = await postCommitHook({ db, revision: readRevision(db), action: 'patch' });

@@ -9,10 +9,8 @@ import {
 import { DEFAULTS, resolveRuntimeOptions } from './runtime.mjs';
 import { readVersion } from './version.mjs';
 
-export const DEFAULT_STATUS_FILE = DEFAULTS.statusFile;
-
 export function statusFilePath(options = {}) {
-  return options.statusFile || DEFAULT_STATUS_FILE;
+  return options.statusFile || DEFAULTS.statusFile;
 }
 
 export function buildStatus(db, { env = process.env, options } = {}) {

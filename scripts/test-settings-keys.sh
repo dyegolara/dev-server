@@ -900,7 +900,9 @@ echo "== module wiring =="
 for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-token.mjs \
   version.mjs atomic-write.mjs sanitize.mjs validation.mjs settings.mjs \
   deploy-import.mjs published-env.mjs catalog.mjs catalog-parsers.mjs \
-  catalog-validation.mjs catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
+  catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
+  catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
+  catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
   keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" \
