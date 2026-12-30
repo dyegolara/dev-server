@@ -294,9 +294,9 @@ echo "$out" | grep -q 'deploy: unrevivable:' && [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC
 echo "== same cwd and argv with different labels is not back =="
 snap="$FIX/bk/label-mismatch"
 mkdir -p "$snap"
-jq -nc --arg c test-c '{container:$c,agents:[{name:"grok",labels:{"herdr.space":"sp1"},cwd:"/wt",argv:["grok","--resume","s1"],mode:"tui",source:"hc"}]}' \
+jq -nc --arg c test-c '{container:$c,agents:[{name:null,labels:{"herdr.space":"sp1"},cwd:"/wt",argv:["bash"],mode:"shell",source:"hc_shell"}]}' \
   >"$snap/agents.json"
-jq -nc '{address:"t1",name:"grok",labels:{"herdr.space":"spOther"},foreground:{name:"grok",argv:["grok","--resume","s1"],cwd:"/wt"}}' \
+jq -nc '{address:"t1",name:null,labels:{"herdr.space":"spOther"},foreground:{name:"bash",argv:["bash"],cwd:"/wt"}}' \
   >"$FIX/fixtures/hc/get/t1.json"
 printf '%s\n' '{"terminals":[{"address":"t1"}]}' >"$FIX/fixtures/hc/ls.json"
 rc=0

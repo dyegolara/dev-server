@@ -20,6 +20,7 @@ readonly UPGRADE_LAUNCH_BUILDER_NO_ARGV=2
 readonly UPGRADE_LAUNCH_CORE_DOWN=3
 # Matches NO_FALLBACK_EXIT in upgrade_revive.py.
 readonly UPGRADE_LAUNCH_NO_FALLBACK=4
+readonly UPGRADE_LAUNCH_ADOPTED=5
 
 UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPGRADE_HOLD_LIB="${UPGRADE_HOLD_LIB:-$(cd "$UPGRADE_LIB_DIR/../.." && pwd)/docker/hc-upgrade-hold.sh}"
@@ -361,6 +362,60 @@ upgrade_write_live_gets() {
   # strict-skip-ended.
   python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" gets-map "$dir" ${strict:+"$mode"} >"$out" \
     || { rm -rf "$dir"; return 1; }
+  rm -rf "$dir"
+}
+
+# upgrade_refresh_live_gets <container> <user> <live-file> <mode> [wanted-name]
+# Updates <live-file> from one hc ls --json: hc get runs only for an address
+# new since the last read or holding the wanted name. Same modes as
+# upgrade_write_live_gets. Lenient failures keep the previous list.
+upgrade_refresh_live_gets() {
+  local c="$1" u="$2" live="$3" mode="${4-lenient}" wanted="${5:-}"
+  local strict="" dir idx addr
+  case "$mode" in
+    lenient) ;;
+    strict|strict-skip-ended) strict=strict ;;
+    *) echo "unknown live read mode: '$mode'" >&2; return 1 ;;
+  esac
+  dir="$(mktemp -d)"
+  if ! upgrade_hc_core_running "$c" "$u"; then
+    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    rm -rf "$dir"; return 0
+  fi
+  if ! _upgrade_hc_docker_exec "$u" "$c" hc ls --json </dev/null >"$dir/ls" 2>/dev/null; then
+    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    rm -rf "$dir"; return 0
+  fi
+  local plan_args=("$live" "$dir/ls" "$dir/need")
+  [ -n "$wanted" ] && plan_args+=("$wanted")
+  if ! python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" live-refresh-plan \
+      "${plan_args[@]}" 2>"$dir/plan.err"; then
+    if [ -n "$strict" ]; then cat "$dir/plan.err" >&2; rm -rf "$dir"; return 1; fi
+    rm -rf "$dir"; return 0
+  fi
+  while IFS=$'\t' read -r idx addr; do
+    [ -n "$addr" ] || continue
+    if ! upgrade_hc_core_running "$c" "$u"; then
+      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      : >"$dir/$idx"
+      continue
+    fi
+    if ! _upgrade_hc_docker_exec "$u" "$c" hc get "$addr" --json </dev/null >"$dir/$idx" 2>/dev/null; then
+      if [ -n "$strict" ] && [ "$mode" = strict-skip-ended ] \
+        && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then
+        rm -f "$dir/$idx"
+        continue
+      fi
+      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      : >"$dir/$idx"
+    fi
+  done <"$dir/need"
+  if ! python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" live-refresh-merge \
+      "$live" "$dir/ls" "$dir/need" "$dir" "$dir/out" "$mode" 2>"$dir/merge.err"; then
+    if [ -n "$strict" ]; then cat "$dir/merge.err" >&2; rm -rf "$dir"; return 1; fi
+    rm -rf "$dir"; return 0
+  fi
+  mv "$dir/out" "$live"
   rm -rf "$dir"
 }
 
@@ -1051,6 +1106,33 @@ _upgrade_launch_hc_row() {
   upgrade_hc_core_running "$c" "$u" || return "$UPGRADE_LAUNCH_CORE_DOWN"
   run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config "$c" "${run_argv[@]}" 2>&1)" || run_rc=$?
   if [ "$run_rc" -ne 0 ]; then
+    if [[ "$run_out" == *name_taken* ]] && [ -n "${UPGRADE_REVIVE_LIVE_FILE:-}" ] \
+      && upgrade_hc_core_running "$c" "$u"; then
+      local row_name holder_out holder_rc=0
+      row_name="$(printf '%s' "$row" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("name") or "")
+except Exception: print("")' 2>/dev/null)" || row_name=""
+      if [ -n "$row_name" ]; then
+        upgrade_refresh_live_gets "$c" "$u" "$UPGRADE_REVIVE_LIVE_FILE" lenient "$row_name" || true
+        holder_out="$(printf '%s' "$row" | \
+          UPGRADE_LIVE_GETS_FILE="$UPGRADE_REVIVE_LIVE_FILE" \
+          UPGRADE_CLAIMED_FILE="${UPGRADE_REVIVE_CLAIMED_FILE:-/dev/null}" \
+          UPGRADE_RESERVED_FILE="${UPGRADE_REVIVE_RESERVED_FILE:-/dev/null}" \
+          UPGRADE_LAUNCHED_FILE="${UPGRADE_REVIVE_LAUNCHED_FILE:-/dev/null}" \
+          UPGRADE_FALLBACK_LAUNCHED_FILE="${UPGRADE_REVIVE_FALLBACK_LAUNCHED_FILE:-/dev/null}" \
+          UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
+          UPGRADE_REVIVE_ERRORS="$errors" \
+          python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" name-taken 2>/dev/null)" || holder_rc=$?
+        if [ "$holder_rc" -eq 0 ] && [[ "$holder_out" == matched* ]]; then
+          _upgrade_restore_matched_labels "$c" "$u" "$holder_out"
+          _UPGRADE_ADOPTED_ADDR="$(printf '%s\n' "$holder_out" | sed -n 2p)"
+          return "$UPGRADE_LAUNCH_ADOPTED"
+        fi
+        if [ "$holder_rc" -eq 1 ]; then
+          return "$UPGRADE_LAUNCH_FAILED"
+        fi
+      fi
+    fi
     printf '%s' "$row" | UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
       UPGRADE_REVIVE_ERRORS="$errors" \
       python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" run-error
@@ -1063,21 +1145,85 @@ _upgrade_launch_hc_row() {
   return "$UPGRADE_LAUNCH_OK"
 }
 
+# _upgrade_apply_missing_labels <container> <user> <address> <kv...>
+_upgrade_apply_missing_labels() {
+  local c="$1" u="$2" addr="$3" kv
+  shift 3
+  [ -n "$addr" ] || return 0
+  if upgrade_hc_core_running "$c" "$u"; then
+    for kv in "$@"; do
+      [ -n "$kv" ] || continue
+      _upgrade_docker exec -u "$u" -e HOME=/config "$c" hc label "$addr" "$kv" 2>/dev/null || true
+    done
+  fi
+  return 0
+}
+
+# _upgrade_restore_matched_labels <container> <user> <matched-output>
+# Applies the missing snapshot labels printed by match-row/missing-labels/name-taken.
+_upgrade_restore_matched_labels() {
+  local c="$1" u="$2" out="$3"
+  local -a lines=()
+  mapfile -t lines <<<"$out"
+  [ "${lines[0]:-}" = matched ] || return 1
+  local addr="${lines[1]:-}"
+  [ -n "$addr" ] || return 1
+  _upgrade_apply_missing_labels "$c" "$u" "$addr" "${lines[@]:2}"
+  return 0
+}
+
 # _upgrade_revive_matched_labels <container> <user> <row> <live-file>
 # If the row assign-labels matched to a live terminal, adds the snapshot
 # labels it lacks and returns 0; returns 1 when the row still needs a launch.
 _upgrade_revive_matched_labels() {
-  local c="$1" u="$2" row="$3" live="$4" addr kv
+  local c="$1" u="$2" row="$3" live="$4"
   local -a labels_to_add
   mapfile -t labels_to_add < <(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" missing-labels)
   [ "${labels_to_add[0]:-}" = matched ] || return 1
-  addr="${labels_to_add[1]}"
-  if upgrade_hc_core_running "$c" "$u"; then
-    for kv in "${labels_to_add[@]:2}"; do
-      _upgrade_docker exec -u "$u" -e HOME=/config "$c" hc label "$addr" "$kv" 2>/dev/null || true
-    done
-  fi
+  _upgrade_apply_missing_labels "$c" "$u" "${labels_to_add[1]:-}" "${labels_to_add[@]:2}"
+  return 0
+}
+
+# _upgrade_revive_write_reserved <snapshot-file> <out-file>
+_upgrade_revive_write_reserved() {
+  python3 - "$1" >"$2" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        snap = json.load(f)
+except Exception:
+    snap = {}
+out = {}
+for a in snap.get("agents", []) if isinstance(snap, dict) else []:
+    if not isinstance(a, dict):
+        continue
+    la = a.get("live_address")
+    if a.get("address") and la:
+        out[str(a["address"])] = str(la)
+print(json.dumps(out))
+PY
+}
+
+# _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback>
+# Refreshes the live list before a launch and adopts a free live terminal that
+# is the same session; labels are restored. Returns 0 when adopted.
+_upgrade_revive_prelaunch_adopt() {
+  local c="$1" u="$2" row="$3" live="$4" claimed="$5" reserved="$6" launched="$7" fallback="$8"
+  local want_name match_out match_rc=0 addr
+  want_name="$(printf '%s' "$row" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("name") or "")
+except Exception: print("")' 2>/dev/null)" || want_name=""
+  upgrade_refresh_live_gets "$c" "$u" "$live" lenient "$want_name" || true
+  match_out="$(printf '%s' "$row" | UPGRADE_LIVE_GETS_FILE="$live" \
+    UPGRADE_CLAIMED_FILE="$claimed" UPGRADE_RESERVED_FILE="$reserved" \
+    UPGRADE_LAUNCHED_FILE="$launched" UPGRADE_FALLBACK_LAUNCHED_FILE="$fallback" \
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" match-row 2>/dev/null)" || match_rc=$?
+  [ "$match_rc" -eq 0 ] || return 1
+  case "$match_out" in matched*) ;; *) return 1 ;; esac
+  _upgrade_restore_matched_labels "$c" "$u" "$match_out" || return 1
+  addr="$(printf '%s\n' "$match_out" | sed -n 2p)"
+  [ -n "$addr" ] && printf '%s\n' "$addr" >>"$claimed"
   return 0
 }
 
@@ -1163,18 +1309,36 @@ _upgrade_revive_launch_phase_row() {
 # builder_error revive error, launching no row. Wait once per batch.
 upgrade_revive_hc_agents() {
   local c="$1" u="$2" snap_file="$3" errors="$4" phase="$5"
-  local row outlive live launched fallback_launched
+  local row outlive live launched fallback_launched reserved claimed
   _upgrade_revive_phase_setup "$c" "$u" outlive live launched fallback_launched
+  reserved="$(mktemp)"
+  claimed="$(mktemp)"
+  _upgrade_revive_write_reserved "$snap_file" "$reserved"
+  local -x UPGRADE_REVIVE_LIVE_FILE="$live" \
+    UPGRADE_REVIVE_CLAIMED_FILE="$claimed" \
+    UPGRADE_REVIVE_RESERVED_FILE="$reserved" \
+    UPGRADE_REVIVE_LAUNCHED_FILE="$launched" \
+    UPGRADE_REVIVE_FALLBACK_LAUNCHED_FILE="$fallback_launched"
   upgrade_write_live_gets "$c" "$u" "$live"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     upgrade_upgrade_hold_renew
-    _upgrade_revive_row_ready "$c" "$u" "$row" "$live" || continue
-    _upgrade_revive_launch_phase_row "$c" "$u" "$snap_file" "$outlive" \
-      "$row" "$launched" "$errors" || true
+    if _upgrade_revive_row_ready "$c" "$u" "$row" "$live"; then
+      if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
+        "$claimed" "$reserved" "$launched" "$fallback_launched"; then
+        continue
+      fi
+      _UPGRADE_ADOPTED_ADDR=""
+      _upgrade_revive_launch_phase_row "$c" "$u" "$snap_file" "$outlive" \
+        "$row" "$launched" "$errors" || true
+      if [ -n "${_UPGRADE_ADOPTED_ADDR:-}" ]; then
+        printf '%s\n' "$_UPGRADE_ADOPTED_ADDR" >>"$claimed"
+        _UPGRADE_ADOPTED_ADDR=""
+      fi
+    fi
   done < <(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows "$phase" <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
-    "$live" "$launched" "$fallback_launched"
+    "$live" "$launched" "$fallback_launched" "$reserved" "$claimed"
 }
 
 # upgrade_revive_attach_agents <container> <user> <snapshot-file> <errors-file>
@@ -1200,7 +1364,11 @@ upgrade_revive_attach_agents() {
   local row outlive live launched fallback_launched attach_plan resolved live_dirty=0
   local refresh_err
   local -a rewrite_args=()
+  if [ "$(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" has-attach <"$snap_file")" != yes ]; then
+    return 0
+  fi
   _upgrade_revive_phase_setup "$c" "$u" outlive live launched fallback_launched
+  local -x UPGRADE_REVIVE_LIVE_FILE="$live"
   _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err || rewrite_args=(--no-live-list)
   # One matching and attach graph for the whole attach phase.
   attach_plan="$(mktemp)"
