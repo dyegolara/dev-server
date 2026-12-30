@@ -119,14 +119,18 @@ postgres_exec_as DEV_ENV_HC_REFRESH_IDENTITY "${env_prefix[@]}" sh -c "$launch"
 fi
 
 _out="${TMPDIR:-/tmp}/revive-$C.json"
-_upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
+for id in $IDS; do
+  upgrade_upgrade_hold_renew
+  _upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
-for id in '"$IDS"'; do
-  code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \
-    -H content-type:application/json -d "{\"sessionId\":\"$id\"}" http://127.0.0.1:$P/agent/reconnect)
-  echo "reconnect $id -> $code" >&2
+code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \
+  -H content-type:application/json -d "{\"sessionId\":\"$1\"}" http://127.0.0.1:$P/agent/reconnect)
+echo "reconnect $1 -> $code" >&2
+' _ "$id" >/dev/null 2>&1 || true
 done
+_upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 sleep 30
+P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
 curl -s -H "Authorization: Bearer $T" http://127.0.0.1:$P/agent/sessions' > "$_out" 2>/dev/null || true
 
 # Both databases are read on the host: the image ships no sqlite3.
