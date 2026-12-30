@@ -7,10 +7,7 @@ import {
   getAgentDefinition,
 } from './catalog.mjs';
 import { applyCatalogCacheOps, cliProviderKey, loadCatalog } from './catalog-lists.mjs';
-import {
-  readRevision,
-  writeMeta,
-} from './meta.mjs';
+import { bumpRevision, readRevision } from './meta.mjs';
 import { withTransaction } from './schema.mjs';
 import {
   insertWarnings,
@@ -274,7 +271,7 @@ export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } =
       insertWarnings(db, stage, position, warnings);
     }
     applyCatalogCacheOps(db, cacheOps);
-    writeMeta(db, 'revision', String(currentRevision + 1));
+    bumpRevision(db);
   });
 }
 
