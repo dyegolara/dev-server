@@ -332,6 +332,37 @@ await check('first-boot import accepts per-stage vars, provider-only, agent-only
   }
 });
 
+await check('first-boot import advances an existing saved revision once instead of resetting it', () => {
+  const { db: changing } = freshDb('import-existing-revision');
+  try {
+    meta.writeMeta(changing, 'revision', '4');
+    const result = deployImport.importDeployEnv(changing, {
+      DEV_ENV_AGENT_GRILL: 'opencode',
+      OPENAI_API_KEY: KEY_A,
+    }, { log: () => {} });
+    assert.equal(result.imported, true);
+    assert.equal(result.revision, 5);
+    assert.equal(meta.readRevision(changing), 5);
+    assert.equal(settings.getSettings(changing).revision, 5);
+    assert.equal(meta.readMeta(changing, 'imported'), '1');
+  } finally {
+    changing.close();
+  }
+
+  const { db: empty } = freshDb('import-existing-revision-empty');
+  try {
+    meta.writeMeta(empty, 'revision', '4');
+    const result = deployImport.importDeployEnv(empty, {}, { log: () => {} });
+    assert.equal(result.imported, true);
+    assert.equal(result.written, 0);
+    assert.equal(result.revision, 4);
+    assert.equal(meta.readRevision(empty), 4);
+    assert.equal(meta.readMeta(empty, 'imported'), '1');
+  } finally {
+    empty.close();
+  }
+});
+
 await check('failed import transaction leaves no marker and the next call retries', () => {
   const { db } = freshDb('import-retry');
   try {

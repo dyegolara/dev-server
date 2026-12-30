@@ -1,5 +1,5 @@
 // Provider keys: write-only storage, validation and commit seam.
-import { readRevision, writeMeta } from './meta.mjs';
+import { bumpRevision } from './meta.mjs';
 import { publishFailureResponse } from './publish-env.mjs';
 import { withTransaction } from './schema.mjs';
 import { PROVIDER_KEY_VARS, getSettings } from './settings.mjs';
@@ -22,10 +22,6 @@ export function parseKeyPath(pathname) {
   } catch {
     return { ok: false, status: 400 };
   }
-}
-
-function bumpRevision(db) {
-  writeMeta(db, 'revision', String(readRevision(db) + 1));
 }
 
 function setKey(db, provider, key) {

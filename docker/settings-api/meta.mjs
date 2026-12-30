@@ -24,6 +24,12 @@ export function readRevision(db) {
   return parseRevision(readMeta(db, 'revision', '0'));
 }
 
+export function bumpRevision(db) {
+  const next = readRevision(db) + 1;
+  writeMeta(db, 'revision', String(next));
+  return next;
+}
+
 export function readPublishedRevision(db) {
   return parseRevision(readMeta(db, 'published_revision', '0'));
 }
