@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.4
+
+Among a Chain's ended Stages, the chains snapshot served at `GET /v1/chains`
+now reports the current Stage as the latest started, not the latest finished.
+A `failed` Stage is therefore reported with its failure marker and place in
+the newest-first list instead of being hidden behind an older Stage whose
+terminal closed later.
+
 ## 2.4.1
 
 dev-server is a Dockerized, replicable SSH development server for one user. It
