@@ -8,6 +8,7 @@ import {
   canonicalEffortForAgent,
 } from './catalog.mjs';
 import {
+  bumpRevision,
   readRevision,
   writeMeta,
 } from './meta.mjs';
@@ -233,8 +234,8 @@ export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) 
         written += 1;
       }
       writeMeta(db, 'imported', '1');
-      writeMeta(db, 'revision', written > 0 ? '1' : '0');
-      return { imported: true, written, revision: written > 0 ? 1 : 0 };
+      if (written > 0) bumpRevision(db);
+      return { imported: true, written, revision: readRevision(db) };
     });
   } catch (err) {
     const problem = sanitizeReason(err);
