@@ -7,6 +7,7 @@ import {
   AGENT_DEFS,
   PROVIDERS,
   SLOT_POSITIONS,
+  agentEffortCap,
   canonicalEffortForAgent,
   deliverSlotModes,
   getAgentDefinition,
@@ -174,7 +175,7 @@ function slotMatchesPins(slot, pins) {
     if (!modelMatches(pins.model, slot, deliveredModel)) return false;
   }
   const def = getAgentDefinition(pins.agent);
-  const supportsEffort = Boolean(def && Array.isArray(def.efforts) && def.efforts.length > 0);
+  const supportsEffort = agentEffortCap(def) !== null;
   if (pins.effort !== null) {
     if (slot.effort === null) return false;
     if (
