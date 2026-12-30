@@ -306,11 +306,11 @@ _upgrade_hold_run_script() {
     return 1
   fi
   if [ "$channel" = exec ]; then
-    out="$(_upgrade_docker exec -i -u 0 "$c" bash -s -- "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" <"$script" 2>/dev/null)" || rc=$?
+    out="$(_upgrade_docker exec -i -u 0 "$c" bash -s -- "$action" "$file" "$own" "${UPGRADE_HOLD_TTL:-1800}" <"$script" 2>/dev/null)" || rc=$?
   elif [ "$channel" = sudo ]; then
-    out="$(_upgrade_sudo bash "$script" "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
+    out="$(_upgrade_sudo bash "$script" "$action" "$file" "$own" "${UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
   else
-    out="$(bash "$script" "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
+    out="$(bash "$script" "$action" "$file" "$own" "${UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
   fi
   rm -f "$script"
   _upgrade_hold_action_out="${out%%$'\n'*}"
@@ -397,6 +397,9 @@ upgrade_upgrade_hold_mark_lost() {
   UPGRADE_HOLD_LOST=1
   if [ "$first" = 1 ]; then
     upgrade_log "${UPGRADE_HOLD_CONTAINER:-upgrade}" "upgrade hold lost: $reason"
+    # Reads may have failed while the hold was still our own; release only our
+    # own hold so the watcher can work once reads succeed.
+    upgrade_upgrade_hold_release_file "${UPGRADE_HOLD_FILE:-}" || true
   fi
 }
 
@@ -569,6 +572,7 @@ upgrade_rekey_hc_resume_record() {
     [ -s "$err" ] || echo "cannot rekey resume record" >&2
     return 1
   fi
+  upgrade_upgrade_hold_check || return 0
   _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
 }
 
@@ -598,6 +602,7 @@ upgrade_rewrite_hc_resume_record() {
     [ -s "$err" ] || echo "cannot rewrite resume record" >&2
     return 1
   fi
+  upgrade_upgrade_hold_check || return 0
   _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
 }
 
@@ -819,9 +824,10 @@ upgrade_save_herdr_layout() {
 # to <bk>/layout-errors.txt, for print-missing.
 upgrade_write_herdr_layout() {
   local c="$1" u="$2" bk="$3" snap="$4" live="$5" acked="$6"
-  upgrade_upgrade_hold_lost && return 0
+  if upgrade_upgrade_hold_lost; then return 0; fi
   rm -f "$bk/layout-errors.txt"
   [ -f "$bk/herdr-layout.json" ] || return 0
+  upgrade_upgrade_hold_check || return 0
   UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked" UPGRADE_LAYOUT_ERRORS="$bk/layout-errors.txt" \
     _upgrade_with_hc_connect "$c" "$u" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" write-layout "$bk/herdr-layout.json" <"$snap"
@@ -1484,6 +1490,7 @@ _upgrade_launch_hc_row() {
   shift 8
   local -a run_argv=()
   local run_rc=0 run_out argv_file builder_rc=0 builder_err_file builder_err builder_reason
+  _UPGRADE_ADOPTED_ADDR=""
   argv_file="$(mktemp)"
   builder_err_file="$(mktemp)"
   printf '%s' "$row" | UPGRADE_SNAPSHOT_FILE="$snap_file" \
@@ -1531,6 +1538,10 @@ except Exception: print("")' 2>/dev/null)" || row_name=""
         if [ "$holder_rc" -eq 0 ] && [[ "$holder_out" == matched* ]]; then
           _upgrade_restore_matched_labels "$c" "$u" "$holder_out"
           _UPGRADE_ADOPTED_ADDR="$(printf '%s\n' "$holder_out" | sed -n 2p)"
+          if [ -n "$_UPGRADE_ADOPTED_ADDR" ] && [ -n "${UPGRADE_REVIVE_CLAIMED_FILE:-}" ] \
+            && [ "$UPGRADE_REVIVE_CLAIMED_FILE" != /dev/null ]; then
+            printf '%s\n' "$_UPGRADE_ADOPTED_ADDR" >>"$UPGRADE_REVIVE_CLAIMED_FILE"
+          fi
           return "$UPGRADE_LAUNCH_ADOPTED"
         fi
         if [ "$holder_rc" -eq 1 ]; then
@@ -1555,10 +1566,10 @@ _upgrade_apply_missing_labels() {
   local c="$1" u="$2" addr="$3" kv
   shift 3
   [ -n "$addr" ] || return 0
-  upgrade_upgrade_hold_check || return 0
   if upgrade_hc_core_running "$c" "$u"; then
     for kv in "$@"; do
       [ -n "$kv" ] || continue
+      upgrade_upgrade_hold_check || break
       _upgrade_docker exec -u "$u" -e HOME=/config "$c" hc label "$addr" "$kv" 2>/dev/null || true
     done
   fi
@@ -1639,6 +1650,8 @@ except Exception: print("")' 2>/dev/null)" || want_name=""
 _upgrade_revive_settle_launched() {
   local c="$1" u="$2" snap_file="$3" outlive="$4" errors="$5"
   local live="$6" launched="$7" fallback_launched="$8"
+  local claimed="${UPGRADE_REVIVE_CLAIMED_FILE:-/dev/null}"
+  local reserved="${UPGRADE_REVIVE_RESERVED_FILE:-/dev/null}"
   local dead row launch_rc
   dead="$(mktemp)"
   _upgrade_settle_batch "$c" "$u" "$launched" "$live" settle-dead-rows "$errors" >"$dead"
@@ -1646,10 +1659,16 @@ _upgrade_revive_settle_launched() {
     while IFS= read -r row; do
       [ -n "$row" ] || continue
       upgrade_upgrade_hold_check || break
+      if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
+        "$claimed" "$reserved" "$launched" "$fallback_launched"; then
+        continue
+      fi
       launch_rc="$UPGRADE_LAUNCH_OK"
       _upgrade_launch_hc_row "$c" "$u" "$snap_file" "$outlive" "$row" \
         fallback-cmd "$fallback_launched" "$errors" || launch_rc=$?
-      if [ "$launch_rc" -eq "$UPGRADE_LAUNCH_NO_FALLBACK" ]; then
+      if [ -n "${_UPGRADE_ADOPTED_ADDR:-}" ]; then
+        _UPGRADE_ADOPTED_ADDR=""
+      elif [ "$launch_rc" -eq "$UPGRADE_LAUNCH_NO_FALLBACK" ]; then
         printf '%s' "$row" | UPGRADE_REVIVE_ERRORS="$errors" \
           python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" not-live-error
       fi
@@ -1739,10 +1758,7 @@ upgrade_revive_hc_agents() {
       _UPGRADE_ADOPTED_ADDR=""
       _upgrade_revive_launch_phase_row "$c" "$u" "$snap_file" "$outlive" \
         "$row" "$launched" "$errors" || true
-      if [ -n "${_UPGRADE_ADOPTED_ADDR:-}" ]; then
-        printf '%s\n' "$_UPGRADE_ADOPTED_ADDR" >>"$claimed"
-        _UPGRADE_ADOPTED_ADDR=""
-      fi
+      _UPGRADE_ADOPTED_ADDR=""
     fi
   done < <(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows "$phase" <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
@@ -1769,31 +1785,46 @@ upgrade_revive_hc_agents() {
 # not_live revive error.
 upgrade_revive_attach_agents() {
   local c="$1" u="$2" snap_file="$3" errors="$4"
-  local row outlive live launched fallback_launched attach_plan resolved live_dirty=0
-  local refresh_err
+  local row outlive live launched fallback_launched attach_plan resolved live_dirty=0 live_ok=0
+  local reserved claimed refresh_err
   local -a rewrite_args=()
   if upgrade_upgrade_hold_lost; then return 0; fi
   if [ "$(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" has-attach <"$snap_file")" != yes ]; then
     return 0
   fi
   _upgrade_revive_phase_setup "$c" "$u" outlive live launched fallback_launched
-  local -x UPGRADE_REVIVE_LIVE_FILE="$live"
-  _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err || rewrite_args=(--no-live-list)
+  reserved="$(mktemp)"
+  claimed="$(mktemp)"
+  _upgrade_revive_write_reserved "$snap_file" "$reserved"
+  local -x UPGRADE_REVIVE_LIVE_FILE="$live" \
+    UPGRADE_REVIVE_CLAIMED_FILE="$claimed" \
+    UPGRADE_REVIVE_RESERVED_FILE="$reserved" \
+    UPGRADE_REVIVE_LAUNCHED_FILE="$launched" \
+    UPGRADE_REVIVE_FALLBACK_LAUNCHED_FILE="$fallback_launched"
+  if _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
+    live_ok=1
+  else
+    rewrite_args=(--no-live-list)
+  fi
   # One matching and attach graph for the whole attach phase.
   attach_plan="$(mktemp)"
   if ! UPGRADE_LIVE_GETS_FILE="$live" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-plan \
     <"$snap_file" >"$attach_plan" || [ ! -s "$attach_plan" ]; then
     upgrade_log "$c" "attach phase stopped: attach plan failed"
-    rm -f "$live" "$launched" "$fallback_launched" "$attach_plan"
+    rm -f "$live" "$launched" "$fallback_launched" "$reserved" "$claimed" "$attach_plan"
     return 1
   fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     if ! upgrade_upgrade_hold_check; then break; fi
-    if [ "$live_dirty" = 1 ] \
-      && _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
-      python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"
-      live_dirty=0
+    if [ "$live_dirty" = 1 ]; then
+      if _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
+        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"
+        live_dirty=0
+        live_ok=1
+      else
+        live_ok=0
+      fi
     fi
     _upgrade_revive_row_ready "$c" "$u" "$row" "$live" || continue
     if ! resolved="$(printf '%s' "$row" | UPGRADE_ATTACH_PLAN="$attach_plan" \
@@ -1803,14 +1834,23 @@ upgrade_revive_attach_agents() {
       continue
     fi
     row="$resolved"
+    if [ "$live_ok" = 1 ] && _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
+      "$claimed" "$reserved" "$launched" "$fallback_launched"; then
+      live_dirty=1
+      continue
+    fi
+    _UPGRADE_ADOPTED_ADDR=""
     if _upgrade_revive_launch_phase_row "$c" "$u" "$snap_file" "$outlive" \
       "$row" "$launched" "$errors"; then
       live_dirty=1
+    elif [ -n "${_UPGRADE_ADOPTED_ADDR:-}" ]; then
+      live_dirty=1
+      _UPGRADE_ADOPTED_ADDR=""
     fi
   done < <(UPGRADE_ATTACH_PLAN="$attach_plan" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows attach <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
-    "$live" "$launched" "$fallback_launched" "$attach_plan"
+    "$live" "$launched" "$fallback_launched" "$reserved" "$claimed" "$attach_plan"
 }
 
 # upgrade_instance_user <container>: DEVSERVER_USER from the container's env, empty if unknown.

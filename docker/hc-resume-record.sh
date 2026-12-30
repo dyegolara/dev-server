@@ -19,10 +19,11 @@ fi
 unset _hc_resume_dir
 
 # True while the upgrade hold tells the watcher to stand aside. An invalid hold
-# counts as no hold and is logged once per watcher state change.
+# counts as no hold and is logged once per watcher state change. The production
+# watcher reads the fixed volume path; tests and callers may pass a path.
 hc_resume_upgrade_hold_blocked() {
-  local state
-  state="$(hc_upgrade_hold_parse)"
+  local file="${1:-/config/.dev-server/hc-upgrade-hold}" state
+  state="$(hc_upgrade_hold_parse "$file")"
   case "$state" in
     active)
       HC_RESUME_HOLD_WARNED=""
@@ -263,9 +264,10 @@ hc_resume_terminal_closed() {
 }
 
 hc_resume_sync_from_hc() {
+  local hold_file="${1:-/config/.dev-server/hc-upgrade-hold}"
   local ls_json addr rows='[]' term_json parsed agent session cwd argv_json kept_row
   local existing new_row shell_row
-  if hc_resume_upgrade_hold_blocked; then
+  if hc_resume_upgrade_hold_blocked "$hold_file"; then
     return 0
   fi
   if hc_refresh_lock_active; then
@@ -373,13 +375,14 @@ hc_resume_run_row() {
 # The tick never runs hc label on a terminal it did not launch.
 hc_resume_watcher_tick() {
   local -n _pending="$1"
-  if hc_resume_upgrade_hold_blocked; then
+  local hold_file="${2:-/config/.dev-server/hc-upgrade-hold}"
+  if hc_resume_upgrade_hold_blocked "$hold_file"; then
     return 0
   fi
   if hc_refresh_lock_active; then
     return 0
   fi
-  hc_resume_sync_from_hc || true
+  hc_resume_sync_from_hc "$hold_file" || true
   if ! hc_resume_core_running; then
     return 0
   fi

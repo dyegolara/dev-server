@@ -52,7 +52,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 export HC_RESUME_RECORD_FILE="$FIX/record.json"
-export HC_UPGRADE_HOLD_FILE="$FIX/hc-upgrade-hold"
+HOLD_FILE="$FIX/hc-upgrade-hold"
 export HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh"
 export HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh"
 export HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock"
@@ -81,14 +81,14 @@ write_get() {
 
 sync_and_rows() {
   : >"$FIX/fixtures/send.log"
-  hc_resume_sync_from_hc
+  hc_resume_sync_from_hc "$HOLD_FILE"
   hc_resume_read_rows
 }
 
 declare -gA HC_RESUME_PENDING=()
 
 tick() {
-  hc_resume_watcher_tick HC_RESUME_PENDING
+  hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
 }
 
 lock_holder_ready="$FIX/lock-holder.ready"
@@ -363,8 +363,8 @@ release_lock_holder
 wait "$lock_holder" 2>/dev/null || true
 
 echo "== watcher tick does nothing under a valid upgrade hold =="
-rm -f "$HC_UPGRADE_HOLD_FILE"
-printf '%s %s\n' "$(( $(date +%s) + 600 ))" owner-watcher >"$HC_UPGRADE_HOLD_FILE"
+rm -f "$HOLD_FILE"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" owner-watcher >"$HOLD_FILE"
 write_ls '{"terminals":[]}'
 jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",
   argv:["grok","--resume","s-hold"],labels:{"herdr.space":"spHold","herdr.tab":"tbHold"}}]}' \
@@ -389,7 +389,7 @@ hold_rc=$?
   || bad "hold tick rc=$hold_rc calls=$(tr '\n' '|' <"$FIX/fixtures/calls.log") record_changed=$([ "$(cat "$HC_RESUME_RECORD_FILE")" = "$record_before" ] && echo no || echo yes) err=$(cat "$hold_err" 2>/dev/null)"
 
 echo "== watcher sees no hold and runs again after it is removed =="
-rm -f "$HC_UPGRADE_HOLD_FILE"
+rm -f "$HOLD_FILE"
 : >"$FIX/fixtures/calls.log"
 declare -gA HC_RESUME_PENDING=()
 tick
@@ -398,11 +398,11 @@ grep -q '^run ' "$FIX/fixtures/calls.log" \
   || bad "no run after hold removed: $(tr '\n' '|' <"$FIX/fixtures/calls.log")"
 
 for hold_state in expired empty unreadable; do
-  rm -f "$HC_UPGRADE_HOLD_FILE"
+  rm -f "$HOLD_FILE"
   case "$hold_state" in
-    expired) printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$HC_UPGRADE_HOLD_FILE" ;;
-    empty) : >"$HC_UPGRADE_HOLD_FILE" ;;
-    unreadable) printf '%s %s\n' "$(( $(date +%s) + 600 ))" 'bad/owner' >"$HC_UPGRADE_HOLD_FILE" ;;
+    expired) printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$HOLD_FILE" ;;
+    empty) : >"$HOLD_FILE" ;;
+    unreadable) printf '%s %s\n' "$(( $(date +%s) + 600 ))" 'bad/owner' >"$HOLD_FILE" ;;
   esac
   write_ls '{"terminals":[]}'
   jq -nc '{rows:[{address:"t-dead",agent:"grok",session_id:"s-hold",cwd:"/wt",
@@ -423,7 +423,7 @@ for hold_state in expired empty unreadable; do
     && ok "watcher ignores a $hold_state hold, logs it once and works again" \
     || bad "$hold_state hold runs=$runs logs=$logs err=$(cat "$err_file" 2>/dev/null) calls=$(tr '\n' '|' <"$FIX/fixtures/calls.log")"
 done
-rm -f "$HC_UPGRADE_HOLD_FILE"
+rm -f "$HOLD_FILE"
 rm -rf "$FIX/fixtures/docs" "$FIX/fixtures/connect.log"
 
 echo "== refresh lock releases after wrapped command's core stays alive =="
@@ -1188,8 +1188,8 @@ export HC_FIXTURE_SEND_RC=1
 write_get t5 "$(jq -nc '
   {address:"t5",foreground:{name:"bash",argv:["/bin/bash"],cwd:"/config"}}')"
 declare -gA HC_RESUME_PENDING=()
-hc_resume_watcher_tick HC_RESUME_PENDING
-hc_resume_watcher_tick HC_RESUME_PENDING
+hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
+hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
 send_lines=$(grep -c $'^t5\t' "$FIX/fixtures/send.log" || true)
 unset HC_FIXTURE_SEND_RC
 [ "$send_lines" -eq 1 ] \
@@ -1204,13 +1204,13 @@ sync_and_rows >/dev/null
 write_get t5 "$(jq -nc '
   {address:"t5",foreground:{name:"bash",argv:["/bin/bash"],cwd:"/config"}}')"
 declare -gA HC_RESUME_PENDING=()
-hc_resume_watcher_tick HC_RESUME_PENDING
+hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
 write_get t5 "$(jq -nc '
   {address:"t5",foreground:{name:"grok",argv:["grok","--resume","sess-5"],cwd:"/config"}}')"
-hc_resume_watcher_tick HC_RESUME_PENDING
+hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
 write_get t5 "$(jq -nc '
   {address:"t5",foreground:{name:"bash",argv:["/bin/bash"],cwd:"/config"}}')"
-hc_resume_watcher_tick HC_RESUME_PENDING
+hc_resume_watcher_tick HC_RESUME_PENDING "$HOLD_FILE"
 send_lines=$(grep -c $'^t5\t' "$FIX/fixtures/send.log" || true)
 [ "$send_lines" -eq 2 ] \
   && ok "emit again after agent was foreground" \

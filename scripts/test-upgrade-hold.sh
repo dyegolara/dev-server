@@ -93,13 +93,11 @@ record_hold_state() {
 run_watcher_tick() {
   printf 'tick\n' >>"\$FIX/ticks.log"
   HC_RESUME_RECORD_FILE="\$VOL/.dev-server/hc-resume-record.json" \\
-  HC_UPGRADE_HOLD_FILE="\$VOL/.dev-server/hc-upgrade-hold" \\
-  HC_UPGRADE_HOLD_TTL="\${HC_UPGRADE_HOLD_TTL:-1800}" \\
   HC_RESUME_HC="\$BIN/hc" HC_RESUME_HOME="\$FIX" HC_RESUME_CORE_RUNNING=1 \\
   HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="\$FIX/hc-refresh-v2.lock" \\
   HC_RESUME_REFRESH_LOCK_LIB="\$DIR/docker/hc-refresh-lock.sh" \\
   HC_RESUME_WATCHER_LIB="\$DIR/docker/hc-resume-record.sh" \\
-    bash "\$DIR/docker/hc-resume-watcher.sh" --once >>"\$FIX/watcher-tick.log" 2>&1 || true
+    bash "\$DIR/docker/hc-resume-watcher.sh" --once --hold-file "\$VOL/.dev-server/hc-upgrade-hold" >>"\$FIX/watcher-tick.log" 2>&1 || true
 }
 save_after_watcher() {
   [ -f "\$FIX/after-watcher-save" ] || return 0
@@ -366,13 +364,11 @@ PY
 run_watcher_once() {
   PATH="$BIN:$PATH" \
   HC_RESUME_RECORD_FILE="$VOL/.dev-server/hc-resume-record.json" \
-  HC_UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold" \
-  HC_UPGRADE_HOLD_TTL="${HC_UPGRADE_HOLD_TTL:-1800}" \
   HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
   HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
   HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
-    bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1 || true
+    bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$VOL/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1 || true
 }
 
 write_hold() {
@@ -436,7 +432,7 @@ run_upgrade() {
     UPGRADE_HC_RESUME_RECORD_LIB="$DIR/docker/hc-resume-record.sh" \
     HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
     HC_RESUME_CORE_RUNNING=1 UPGRADE_STAMP=teststamp REPO="$DIR" \
-    HC_UPGRADE_HOLD_TTL="${TTL:-1800}" \
+    UPGRADE_HOLD_TTL="${TTL:-1800}" \
     UPGRADE_DEPLOY_CMD="$deploy" PATH="$SLEEP_BIN:$BIN:/bin:/usr/bin" \
     bash "$DIR/scripts/upgrade-instance.sh" "$@"
 }
@@ -452,7 +448,6 @@ run_manual_revive() {
     UPGRADE_HC_RESUME_RECORD_LIB="$DIR/docker/hc-resume-record.sh" \
     HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
     HC_RESUME_CORE_RUNNING=1 UPGRADE_HOST_PROC="$FIX/proc" \
-    HC_UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold" \
     DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 PATH="$SLEEP_BIN:$BIN:/bin:/usr/bin" \
     bash "$DIR/scripts/revive-sessions.sh" dev-box dev "$bk/live-sessions.csv" "$bk"
 }
@@ -741,13 +736,11 @@ printf '%s\n' "\$(( \$(cat "$CLOCK") + 300 ))" >"$CLOCK"
 printf 'tick\n' >>"$FIX/ticks.log"
 PATH="$SLEEP_BIN:$BIN:/bin:/usr/bin" \
 HC_RESUME_RECORD_FILE="$VOL/.dev-server/hc-resume-record.json" \
-HC_UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold" \
-HC_UPGRADE_HOLD_TTL="\${HC_UPGRADE_HOLD_TTL:-1800}" \
 HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
 HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
 HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
-  bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1 || true
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$VOL/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1 || true
 exit 0
 EOS
 chmod +x "$FIX/on-fallback-builder.sh"
@@ -782,6 +775,159 @@ dup_argv="$(
   && [ -z "$dup_argv" ] && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
   && ok "hold expires before the fallback relaunch: watcher relaunches once, script launches no fallback" \
   || bad "fallback race rc=$rc loss=$loss_n wrap_runs=$wrap_runs runs=$runs live=$live_n ticks=$ticks dup=[$dup_argv] hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log") out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
+python_clock_hook() {
+  local subcmd="$1" delta="$2"
+  cat >"$BIN/python3" <<EOS
+#!/usr/bin/env bash
+if [ -f "$FIX/hook-once" ]; then
+  case " \$* " in
+    *"upgrade_revive.py $subcmd"*)
+      rm -f "$FIX/hook-once"
+      printf '%s\n' "\$(( \$(cat '$CLOCK') + $delta ))" >'$CLOCK' ;;
+  esac
+fi
+exec '$REAL_PYTHON3' "\$@"
+EOS
+  chmod +x "$BIN/python3"
+  : >"$FIX/hook-once"
+}
+
+write_keep_deploy() {
+  cat >"$1" <<EOS
+#!/usr/bin/env bash
+exit 0
+EOS
+  chmod +x "$1"
+}
+
+seed_layout_t1() {
+  fake_hc_doc_seed "$HC_FIX" herdr-app "$(jq -nc '{
+    spaces: [{id:"spA", name:"work", folder:"/config/wt", color:"teal",
+      tabs: [{id:"tbA", name:"main",
+        root:{id:"tbA", type:"row", children:[
+          {id:"pA", type:"block", content:{terminal:"t1"}}]}}]}]
+  }')" 152
+}
+
+echo "== hold expires during record rekey: no rekey write, loss logged once =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$labels"
+seed_record "$(record_row t1 s1 /config/wt "$labels")" \
+  "$(record_row t-old sess-stale /config/wt '{"herdr.space":"spA","herdr.tab":"tbB"}')"
+record_before="$(cat "$VOL/.dev-server/hc-resume-record.json")"
+write_keep_deploy "$FIX/deploy-keep.sh"
+python_clock_hook rekey-record 300
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-keep.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$BIN/python3" "$FIX/hook-once"
+record_after="$(cat "$VOL/.dev-server/hc-resume-record.json")"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+[ "$loss_n" -eq 1 ] && [ "$record_after" = "$record_before" ] \
+  && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "hold expiry during rekey stops the record write and logs loss once" \
+  || bad "rekey expiry rc=$rc loss=$loss_n same=$([ "$record_after" = "$record_before" ] && echo yes || echo no) hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== hold expires during record rewrite: no rewrite write, loss logged once =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$labels"
+seed_record "$(record_row t1 s1 /config/wt "$labels")" \
+  "$(record_row t-old sess-stale /config/wt '{"herdr.space":"spA","herdr.tab":"tbB"}')"
+write_keep_deploy "$FIX/deploy-keep.sh"
+python_clock_hook rewrite-record 300
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-keep.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$BIN/python3" "$FIX/hook-once"
+stale_rows="$(jq '[.rows[] | select(.address | startswith("preupgrade-"))] | length' "$VOL/.dev-server/hc-resume-record.json" 2>/dev/null || echo 0)"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+[ "$loss_n" -eq 1 ] && [ "$stale_rows" -eq 2 ] \
+  && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "hold expiry during rewrite stops the record write and logs loss once" \
+  || bad "rewrite expiry rc=$rc loss=$loss_n rekeyed_rows=$stale_rows hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== hold expires during final N/N: no record/label/layout write, loss logged once =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA","title":"keep"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$labels"
+seed_record "$(record_row t1 s1 /config/wt '{"herdr.space":"spA","herdr.tab":"tbA"}')" \
+  "$(record_row t-old sess-stale /config/wt '{"herdr.space":"spA","herdr.tab":"tbB"}')"
+seed_layout_t1
+doc_before="$(cat "$HC_FIX/docs/herdr-app.json")"
+write_keep_deploy "$FIX/deploy-keep.sh"
+python_clock_hook verify-nn 300
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-keep.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$BIN/python3" "$FIX/hook-once"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+rekeyed_rows="$(jq '[.rows[] | select(.address | startswith("preupgrade-"))] | length' "$VOL/.dev-server/hc-resume-record.json" 2>/dev/null || echo 0)"
+doc_after="$(cat "$HC_FIX/docs/herdr-app.json")"
+[ "$loss_n" -eq 1 ] && [ "$rekeyed_rows" -eq 2 ] \
+  && [ "$doc_after" = "$doc_before" ] \
+  && ok "hold expiry during final N/N skips record rewrite, labels and layout, logs loss once" \
+  || bad "nn expiry rc=$rc loss=$loss_n rows=$rekeyed_rows doc_same=$([ "$doc_after" = "$doc_before" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== hold expires between labels: no later hc label, loss logged once =="
+reset_fixtures
+full_labels='{"herdr.space":"spA","herdr.tab":"tbA","title":"keep","where":"worktree"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$full_labels"
+write_clear_deploy "$FIX/deploy-clear.sh"
+cat >"$FIX/deploy-labels-t9.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[{address:"t9"}]}' >"$HC_FIX/ls.json"
+jq -nc '{address:"t9",cwd:"/config/wt",name:null,
+  labels:{"herdr.space":"spA","herdr.tab":"tbA"},
+  foreground:{name:"claude",cwd:"/config/wt",argv:["claude","--resume","s1"]}}' \
+  >"$HC_FIX/get/t9.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-labels-t9.sh"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = label ] && [ -f "$FIX/advance-on-label" ]; then
+  rm -f "$FIX/advance-on-label"
+  printf '%s\n' "\$(( \$(cat '$CLOCK') + 300 ))" >'$CLOCK'
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+: >"$FIX/advance-on-label"
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-labels-t9.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$FIX/advance-on-label"
+label_calls="$(grep -c '^label ' "$HC_FIX/calls.log" 2>/dev/null || true)"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+[ "$loss_n" -eq 1 ] && [ "$label_calls" -eq 1 ] && [ "$rc" -eq 41 ] \
+  && ok "hold expiry between labels stops the next hc label, logs loss once, exits 41" \
+  || bad "label expiry rc=$rc loss=$loss_n labels=$label_calls labels_json=$(jq -c '.labels' "$HC_FIX/get/t9.json" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
+echo "== hold expires before the layout write: no layout document write, loss logged once =="
+reset_fixtures
+labels='{"herdr.space":"spA","herdr.tab":"tbA"}'
+add_live_term t1 - /config/wt '["claude","--resume","s1"]' "$labels"
+seed_layout_t1
+doc_before="$(cat "$HC_FIX/docs/herdr-app.json")"
+cat >"$FIX/deploy-layout-t9.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[{address:"t9"}]}' >"$HC_FIX/ls.json"
+jq -nc '{address:"t9",cwd:"/config/wt",name:null,
+  labels:{"herdr.space":"spA","herdr.tab":"tbA"},
+  foreground:{name:"claude",cwd:"/config/wt",argv:["claude","--resume","s1"]}}' \
+  >"$HC_FIX/get/t9.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-layout-t9.sh"
+python_clock_hook label-check 300
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-layout-t9.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rm -f "$BIN/python3" "$FIX/hook-once"
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost' || true)"
+doc_after="$(cat "$HC_FIX/docs/herdr-app.json")"
+[ "$loss_n" -eq 1 ] && [ "$doc_after" = "$doc_before" ] \
+  && ok "hold expiry before layout write skips the document write and logs loss once" \
+  || bad "layout expiry rc=$rc loss=$loss_n doc_same=$([ "$doc_after" = "$doc_before" ] && echo yes || echo no) doc_term=$(jq -r '.value.spaces[0].tabs[0].root.children[0].content.terminal' "$HC_FIX/docs/herdr-app.json" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
 
 echo "== hold expires during one Kepler reconnect: no later reconnect, revived N/M last, exit 40 =="
 reset_fixtures
@@ -889,6 +1035,70 @@ out="$(TTL=250 run_upgrade "$FIX/deploy-race-start.sh" .env.fake dev-box dev 2>&
   && ok "unexpired hold of another run at the start stops with 10, nothing changed, hold byte-for-byte same" \
   || bad "other hold start rc=$rc seen=$(cat "$FIX/deploy.seen" 2>/dev/null) same=$(cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold" && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
 
+echo "== read failure on an existing regular hold refuses before deploy, hold byte-identical =="
+reset_fixtures
+write_hold "$(( $(clock_now) + 600 ))" other-run-read
+cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable"
+chmod 000 "$VOL/.dev-server/hc-upgrade-hold"
+cat >"$FIX/deploy-read-fail.sh" <<EOS
+#!/usr/bin/env bash
+echo ran >"$FIX/deploy.seen"
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-read-fail.sh"
+rc=0
+out="$(TTL=250 run_upgrade "$FIX/deploy-read-fail.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+chmod 644 "$VOL/.dev-server/hc-upgrade-hold"
+[ "$rc" -ne 0 ] && [ ! -s "$FIX/deploy.seen" ] \
+  && cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable" \
+  && printf '%s\n' "$out" | grep -q 'cannot read hold' \
+  && ! grep -q 'rm -f dev-box' "$FIX/docker.log" 2>/dev/null \
+  && ok "read failure on another run's hold refuses before deploy and leaves the file byte-identical" \
+  || bad "read fail hold rc=$rc seen=$(cat "$FIX/deploy.seen" 2>/dev/null) same=$(cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable" && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== deploy guard read failure on a regular hold refuses with 10 and leaves it byte-identical =="
+reset_fixtures
+write_hold "$(( $(clock_now) + 600 ))" other-run-guard
+cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-guard"
+chmod 000 "$VOL/.dev-server/hc-upgrade-hold"
+rc=0
+out="$(
+  export UPGRADE_NO_SUDO=1 UPGRADE_HOLD_OWNER=own-run UPGRADE_HOLD_TTL=250 \
+    UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold"
+  # shellcheck disable=SC1091
+  . "$DIR/scripts/lib/agent-upgrade.sh"
+  # shellcheck disable=SC1091
+  . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
+  deploy_snapshot_renew_upgrade_hold dev-box "$DIR"
+)" 2>&1 || rc=$?
+chmod 644 "$VOL/.dev-server/hc-upgrade-hold"
+[ "$rc" -eq 10 ] && printf '%s\n' "$out" | grep -q 'cannot read hold' \
+  && printf '%s\n' "$out" | grep -q 'busy, nothing changed' \
+  && cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-guard" \
+  && ok "deploy guard read failure refuses with 10, logs the reason and keeps the hold byte-identical" \
+  || bad "guard read fail rc=$rc same=$(cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-guard" && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
+
+echo "== readable empty or bad-content hold is replaced by a fresh own hold before deploy =="
+for content in empty bad; do
+  reset_fixtures
+  if [ "$content" = empty ]; then : >"$VOL/.dev-server/hc-upgrade-hold"; else printf 'bad content\n' >"$VOL/.dev-server/hc-upgrade-hold"; fi
+  cat >"$FIX/deploy-see-hold.sh" <<EOS
+#!/usr/bin/env bash
+cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/hold-seen" 2>/dev/null || true
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+  chmod +x "$FIX/deploy-see-hold.sh"
+  rc=0
+  out="$(TTL=250 run_upgrade "$FIX/deploy-see-hold.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+  read -r seen_exp seen_owner <"$FIX/hold-seen" 2>/dev/null || seen_owner=""
+  [ "$rc" -eq 0 ] && [[ "$seen_owner" =~ ^[A-Za-z0-9._-]+$ ]] \
+    && [ -n "$seen_exp" ] && [ "$seen_exp" -gt "$(clock_now)" ] \
+    && ok "readable $content hold is overwritten with a fresh own hold before deploy" \
+    || bad "bad hold $content rc=$rc seen=[$seen_exp $seen_owner] out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
+done
+
 echo "== an unexpired hold of another run that appears during the build stops with 10 =="
 reset_fixtures
 add_live_term t1 one /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}'
@@ -978,7 +1188,7 @@ hold_lib_call() {
   local file="$1" c="$2" lost="$3" warn="$4" fn="$5"; shift 5
   ( export UPGRADE_NO_SUDO=1 UPGRADE_HOLD_CONTAINER="$c" UPGRADE_HOLD_FILE="$file" \
       UPGRADE_HOLD_OWNER=run-direct UPGRADE_HOLD_LOST_FILE="$lost" \
-      UPGRADE_HOLD_WARN_FILE="$warn" HC_UPGRADE_HOLD_TTL=100 PATH="$BIN:$PATH"
+      UPGRADE_HOLD_WARN_FILE="$warn" UPGRADE_HOLD_TTL=100 PATH="$BIN:$PATH"
     . "$DIR/scripts/lib/agent-upgrade.sh"
     "$fn" "$@" )
 }
@@ -1126,12 +1336,11 @@ if [ "\$1" = 5 ] && [ ! -f "$FIX/watcher-during-wait" ]; then
   fi
   PATH="$SLEEP_BIN:$BIN:/bin:/usr/bin" \\
   HC_RESUME_RECORD_FILE="$VOL/.dev-server/hc-resume-record.json" \\
-  HC_UPGRADE_HOLD_FILE="$VOL/.dev-server/hc-upgrade-hold" \\
   HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \\
   HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
   HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
-    bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1 || true
+    bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$VOL/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1 || true
 fi
 exit 0
 EOS
@@ -1147,6 +1356,29 @@ watch_warn="$(grep -c 'ignoring upgrade hold' "$FIX/watcher-tick.log" 2>/dev/nul
   && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
   && ok "hold lost on failed reads is released before the wait and a real watcher tick relaunches" \
   || bad "read fail release rc=$rc loss=$loss_n live=$live_n at_watcher=[$at_watcher] watch_warn=$watch_warn hold=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) sleep=$(tr '\n' '|' <"$FIX/sleep.log") watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log") out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
+echo "== container hold code ignores ambient test env; watcher takes its hold path as a flag =="
+cli_hold="$FIX/cli-hold"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" owner-flag >"$cli_hold"
+reset_fixtures
+seed_record "$(record_row t-dead sess-cli /config/wt '{"herdr.space":"spH","herdr.tab":"tbH"}')"
+: >"$HC_FIX/calls.log"
+: >"$FIX/watcher-tick.log"
+env HC_UPGRADE_HOLD_FILE="$FIX/no-such-ambient-hold" HC_UPGRADE_HOLD_TTL=7 \
+  PATH="$BIN:$PATH" HC_RESUME_RECORD_FILE="$VOL/.dev-server/hc-resume-record.json" \
+  HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
+  HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
+  HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
+  HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$cli_hold" \
+  >>"$FIX/watcher-tick.log" 2>&1 || true
+flag_calls="$(grep -c . "$HC_FIX/calls.log" || true)"
+ambient_hits="$(grep -nE 'HC_UPGRADE_HOLD_(FILE|TTL)' \
+  "$DIR/docker/hc-upgrade-hold.sh" "$DIR/docker/hc-resume-record.sh" \
+  "$DIR/docker/hc-resume-watcher.sh" "$DIR/scripts/lib/agent-upgrade.sh" 2>/dev/null || true)"
+[ "$flag_calls" -eq 0 ] && [ -z "$ambient_hits" ] \
+  && ok "container hold code ignores ambient HC_UPGRADE_* env and watcher takes --hold-file" \
+  || bad "hold env flag_calls=$flag_calls hits=$(printf '%s' "$ambient_hits" | tr '\n' '|') log=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null)"
 
 echo "== check-consistency fails when a hold consumer does not use the parser or formatter =="
 . "$DIR/scripts/lib/copy-repo.sh"

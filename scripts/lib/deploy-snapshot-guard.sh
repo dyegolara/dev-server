@@ -415,6 +415,12 @@ deploy_snapshot_renew_upgrade_hold() {
     return "$DEPLOY_SNAPSHOT_RC_BUSY"
   fi
   if [ "$rc" -ne 0 ]; then
+    case "${UPGRADE_HOLD_WRITE_ERROR:-}" in
+      cannot\ read\ hold:*)
+        echo "deploy: ${UPGRADE_HOLD_WRITE_ERROR}"
+        echo "deploy: busy, nothing changed"
+        return "$DEPLOY_SNAPSHOT_RC_BUSY" ;;
+    esac
     echo "deploy: cannot write upgrade hold: ${UPGRADE_HOLD_WRITE_ERROR:-unknown error}" >&2
     return 1
   fi
@@ -427,9 +433,10 @@ deploy_snapshot_post_verify() {
   local -x UPGRADE_NO_SUDO=1
   # shellcheck disable=SC1090
   . "$(_deploy_snapshot_agent_lib "$build")"
-  # The upgrade owns every relaunch until its own N/N: under its valid hold
-  # this guard's post-recreate wait and N/N add nothing.
-  if upgrade_upgrade_hold_active "$c"; then
+  # Only the upgrade path owns every relaunch until its own N/N: under its
+  # valid hold this guard's post-recreate wait and N/N add nothing. A plain
+  # deploy.sh with a residual hold keeps today's behavior.
+  if [ "${UPGRADE_SECOND_LOOK:-}" = 1 ] && upgrade_upgrade_hold_active "$c"; then
     return 0
   fi
   [ -f "$snap_dir/agents.json" ] || return 0

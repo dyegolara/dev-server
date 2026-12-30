@@ -178,10 +178,10 @@ pull; a dev-server is a complete product on its own.
    driver decides from the container state file
    `/run/dev-server/dev-env-state.json` (`hcRefreshRevision`,
    `hcRestartRevision`) instead of the database restart revision. On a new
-   container with a stored applied revision it verifies the running core
-   against the session env file and runs `hc server restart --fresh` once
-   under the refresh lock when there is no core or its environment does not
-   match. Until that verification passes, `/v1/status` reports `pending` or
+   container with a stored applied revision (revision 0 included) it verifies
+   the running core against the session env file and runs
+   `hc server restart --fresh` once under the refresh lock when there is no
+   core or its environment does not match. Until that verification passes, `/v1/status` reports `pending` or
    `problem`, never `applied`. The entrypoint clears both stored revisions
    once per container start before the boot writer and the API supervisor,
    keeping unrelated state fields, so a plain `docker restart` (which keeps

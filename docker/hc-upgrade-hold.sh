@@ -3,8 +3,8 @@
 # hc resume watcher. One line: <expiry-epoch> <owner>, valid until it passes.
 # shellcheck shell=bash
 
-HC_UPGRADE_HOLD_FILE="${HC_UPGRADE_HOLD_FILE:-/config/.dev-server/hc-upgrade-hold}"
-HC_UPGRADE_HOLD_TTL="${HC_UPGRADE_HOLD_TTL:-1800}"
+# The hold path is fixed inside the container; callers pass an explicit path
+# for host volumes and tests.
 
 # hc_upgrade_hold_format <expiry-epoch> <owner>: one hold line.
 hc_upgrade_hold_format() {
@@ -25,7 +25,7 @@ hc_upgrade_hold_format() {
 # HC_UPGRADE_HOLD_OWNER and HC_UPGRADE_HOLD_READ_ERROR, and prints the state.
 # A line without a valid owner is unreadable.
 hc_upgrade_hold_parse() {
-  local file="${1:-$HC_UPGRADE_HOLD_FILE}" content expiry owner now
+  local file="${1:-/config/.dev-server/hc-upgrade-hold}" content expiry owner now
   HC_UPGRADE_HOLD_STATE=none
   HC_UPGRADE_HOLD_EXPIRY=""
   HC_UPGRADE_HOLD_OWNER=""
@@ -83,13 +83,13 @@ hc_upgrade_hold_parse() {
 
 # True while the hold file carries an unexpired expiry.
 hc_upgrade_hold_active() {
-  hc_upgrade_hold_parse "${1:-$HC_UPGRADE_HOLD_FILE}" >/dev/null
+  hc_upgrade_hold_parse "${1:-/config/.dev-server/hc-upgrade-hold}" >/dev/null
   [ "$HC_UPGRADE_HOLD_STATE" = active ]
 }
 
 # hc_upgrade_hold_write <file> <line>: durable write of a formatter line.
 hc_upgrade_hold_write() {
-  local file="${1:-$HC_UPGRADE_HOLD_FILE}" line="${2:-}" dir tmp
+  local file="${1:-/config/.dev-server/hc-upgrade-hold}" line="${2:-}" dir tmp
   [ -n "$line" ] || return 1
   dir="$(dirname "$file")"
   mkdir -p "$dir" || return 1
@@ -101,6 +101,7 @@ hc_upgrade_hold_write() {
   chmod 644 "$tmp" 2>/dev/null || true
   if [ -d "$file" ]; then
     rm -f "$tmp"
+    printf 'target is a directory\n' >&2
     return 1
   fi
   mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
