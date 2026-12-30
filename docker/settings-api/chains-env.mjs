@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SLOT_POSITIONS, STAGES } from './catalog.mjs';
 import { hcDevIdentity } from './chains-hc.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
 import { slotFromPublishedEnv } from './published-env.mjs';
 import { SLOT_ENV_FIELDS, slotEnvName } from './settings.mjs';
 
@@ -118,7 +119,8 @@ export function readStageEnvs({
   procRoot = '/proc',
   pids = [],
   env = process.env,
-  testHarness = false,
+  options,
+  testHarness,
   spawnImpl = spawn,
   isRoot = typeof process.getuid === 'function' && process.getuid() === 0,
 } = {}) {
@@ -127,14 +129,15 @@ export function readStageEnvs({
   )];
   const empty = { envs: new Map(), refused: 0 };
   if (uniquePids.length === 0) return Promise.resolve(empty);
-  const identity = hcDevIdentity(env);
+  const opts = options ?? resolveRuntimeOptions(env);
+  const identity = hcDevIdentity(env, opts);
   const call = stageEnvInvocation({
     identity,
     nodeBinary: process.execPath,
     procRoot,
     pids: uniquePids,
     isRoot,
-    testHarness,
+    testHarness: testHarness ?? Boolean(opts.testHarness),
   });
   const childEnv = {
     HOME: identity.volumeRoot,
