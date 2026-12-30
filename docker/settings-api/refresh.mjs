@@ -7,24 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  readHcRefresh,
+  hcRefreshNeeded,
   readHcRefreshRevision,
   readHcRestartRevision,
-  readMeta,
   readPublishedRevision,
-  updateHcRefreshMeta,
 } from './meta.mjs';
+import { beginHcRefreshAttempt, recordHcRefreshOutcome } from './refresh-state.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import {
-  buildStatus,
-  writeStatusFile,
-} from './status-file.mjs';
-import { envPositiveInt } from './validation.mjs';
-import { DEFAULTS } from './runtime.mjs';
+import { DEFAULTS, buildRuntimeEnv, resolveRuntimeOptions } from './runtime.mjs';
 import { readStateRestartRevision } from './dev-env-state.mjs';
 
-export const DEFAULT_HC_TIMEOUT_MS = 15000;
-export const DEFAULT_HC_RETRY_MS = 2000;
+export const DEFAULT_HC_TIMEOUT_MS = DEFAULTS.refreshTimeoutMs;
+export const DEFAULT_HC_RETRY_MS = DEFAULTS.refreshRetryMs;
 export const MAX_HC_RETRY_MS = 30000;
 export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
 export const DEFAULT_SESSION_ENV_STATE = DEFAULTS.sessionEnvState;
@@ -163,6 +157,7 @@ export function retryDelayMs(failures, baseMs) {
 export function createHcRefresher({
   db,
   env = process.env,
+  options,
   log = () => {},
   driverPath = DRIVER_PATH,
 } = {}) {
@@ -173,11 +168,14 @@ export function createHcRefresher({
     } catch {}
   };
   const envObj = env && typeof env === 'object' ? env : process.env;
-  const sessionEnvFile = envObj.SESSION_ENV_FILE || DEFAULT_SESSION_ENV_FILE;
-  const stateFile = envObj.SESSION_ENV_STATE || DEFAULT_SESSION_ENV_STATE;
-  const lockFile = envObj.HC_REFRESH_LOCK_FILE || DEFAULT_HC_REFRESH_LOCK_FILE;
-  const timeoutMs = envPositiveInt(envObj, 'SETTINGS_API_HC_TIMEOUT_MS', DEFAULT_HC_TIMEOUT_MS);
-  const retryBaseMs = envPositiveInt(envObj, 'SETTINGS_API_HC_RETRY_MS', DEFAULT_HC_RETRY_MS);
+  // Refresh timeout knobs are parsed once by runtime.mjs with validation.mjs's envPositiveInt.
+  const opts = options ?? resolveRuntimeOptions(envObj);
+  const childBaseEnv = buildRuntimeEnv(envObj, opts);
+  const sessionEnvFile = opts.sessionEnvFile;
+  const stateFile = opts.sessionEnvState;
+  const lockFile = opts.hcRefreshLockFile;
+  const timeoutMs = opts.refreshTimeoutMs;
+  const retryBaseMs = opts.refreshRetryMs;
 
   let stopped = false;
   let running = false;
@@ -189,36 +187,33 @@ export function createHcRefresher({
   function needsRefresh() {
     if (stopped) return false;
     try {
-      // A publish failure keeps its problem state until a later publish clears it.
-      if (readMeta(db, 'publish_problem', '') !== '') return false;
-      return readPublishedRevision(db) !== readHcRefreshRevision(db);
+      return hcRefreshNeeded(db);
     } catch {
       return false;
     }
   }
 
-  function writeRefreshFields(fields = {}) {
+  function applyRefreshTransition(transition) {
+    let result = null;
     try {
-      const result = updateHcRefreshMeta(db, fields);
-      if (result.statusChanged) {
-        try {
-          writeStatusFile(buildStatus(db, { env: envObj }), { env: envObj });
-        } catch (err) {
-          safeLog(`cannot write status file: ${sanitizeReason(err)}`);
-        }
-      }
+      result = transition();
     } catch (err) {
       safeLog(`cannot persist hc refresh state: ${sanitizeReason(err)}`);
+      return null;
     }
+    if (result && result.persistError) {
+      safeLog(`cannot persist hc refresh state: ${sanitizeReason(result.persistError)}`);
+    }
+    if (result && result.statusError) {
+      safeLog(`cannot write status file: ${sanitizeReason(result.statusError)}`);
+    }
+    return result;
   }
 
   function ensurePendingForTarget() {
-    const { state, reason } = readHcRefresh(db);
-    if (state !== 'pending' && state !== 'problem') {
-      writeRefreshFields({ state: 'pending', reason: '' });
-    } else if (state === 'pending' && reason !== null) {
-      writeRefreshFields({ reason: '' });
-    }
+    applyRefreshTransition(() =>
+      beginHcRefreshAttempt(db, { env: envObj, options: opts })
+    );
   }
 
   function clearRetryTimer() {
@@ -248,9 +243,6 @@ export function createHcRefresher({
     // hcRefreshRevision from an earlier run.
     const verified = verifiedByRun;
     const restarted = Boolean(result && result.restarted);
-    const restartUpdate = stateRestart === target || restarted
-      ? { restartRevision: target }
-      : {};
 
     const latest = readPublishedRevision(db);
     // A change made while this attempt waited can land in the session env
@@ -265,44 +257,47 @@ export function createHcRefresher({
     ) {
       appliedRevision = latest;
     }
-    if (verified) {
+    const reason = verified
+      ? undefined
+      : failureReason({ outcome, result, timedOut, timeoutMs });
+    const outcomeRecord = applyRefreshTransition(() =>
+      recordHcRefreshOutcome(
+        db,
+        {
+          target,
+          latest,
+          verified,
+          appliedRevision,
+          restartDone: stateRestart === target || restarted,
+          reason,
+        },
+        { env: envObj, options: opts }
+      )
+    );
+    const kind = outcomeRecord && outcomeRecord.kind;
+
+    if (kind === 'applied') {
       failures = 0;
-      if (appliedRevision === latest) {
-        writeRefreshFields({
-          state: 'applied',
-          reason: '',
-          refreshRevision: latest,
-          restartRevision: latest,
-        });
-        safeLog(`hc refresh applied revision ${latest}`);
-      } else {
-        writeRefreshFields({
-          state: 'pending',
-          reason: '',
-          refreshRevision: target,
-          ...restartUpdate,
-        });
-        safeLog(`hc refresh verified revision ${target}; revision ${latest} is pending`);
-      }
+      safeLog(`hc refresh applied revision ${latest}`);
       if (needsRefresh()) startSoon();
       return;
     }
 
-    if (latest !== target) {
+    if (kind === 'pending') {
+      failures = 0;
+      safeLog(`hc refresh verified revision ${target}; revision ${latest} is pending`);
+      if (needsRefresh()) startSoon();
+      return;
+    }
+
+    if (kind === 'superseded') {
       // A newer save superseded this attempt; collapse to the latest revision
       // instead of surfacing the obsolete attempt as a problem.
-      writeRefreshFields(restartUpdate);
       if (needsRefresh()) startSoon();
       return;
     }
 
-    const reason = failureReason({ outcome, result, timedOut, timeoutMs });
     failures += 1;
-    writeRefreshFields({
-      state: 'problem',
-      reason,
-      ...restartUpdate,
-    });
     safeLog(`hc refresh problem for revision ${target}: ${reason}`);
     const delay = retryDelayMs(failures, retryBaseMs);
     clearRetryTimer();
@@ -328,7 +323,7 @@ export function createHcRefresher({
     const stateRestart = readStateRestartRevision(stateFile);
     const dbRestart = readHcRestartRevision(db);
     const restartDone = dbRestart === target || stateRestart === target;
-    const env = childEnvironment(envObj, { sessionEnvFile, stateFile, lockFile });
+    const env = childEnvironment(childBaseEnv, { sessionEnvFile, stateFile, lockFile });
     const startEnvHash = fileDigest(sessionEnvFile);
     running = true;
     safeLog(`hc refresh start for revision ${target}`);

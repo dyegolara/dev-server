@@ -603,6 +603,13 @@ fi
 if [ -n "$record_reason" ]; then
   log "resume record not rewritten: $record_reason"
 fi
+# Every restored row carries its snapshot labels; a label that is not back is
+# a layout failure (41), not a missing session.
+if [ "$APPROVED_PLAN_SET" = 1 ]; then
+  upgrade_write_label_errors "$BK" "$SNAP" "$LIVE" "$acked_print" "$APPROVED_PLAN_COPY" "$FINAL_PLAN_FILE"
+else
+  upgrade_write_label_errors "$BK" "$SNAP" "$LIVE" "$acked_print"
+fi
 # Every hc row is back: the app's layout document follows them to their live addresses.
 if [ "$approved_verified" = 1 ]; then
   while IFS= read -r line; do log "$line"; done \
@@ -617,10 +624,12 @@ else
   while IFS= read -r line; do log "$line"; done \
     < <(upgrade_write_herdr_layout "$C" "$U" "$BK" "$SNAP" "$LIVE" "$acked_print")
 fi
-# Missing rows, then the layout post-check errors; neither changes N/N.
-if [ "$nn_ok" -eq 0 ] || [ -s "$BK/layout-errors.txt" ] \
+# Missing rows, then the layout and label errors; missing sessions are 40 and
+# an unrestored label is 41.
+if [ "$nn_ok" -eq 0 ] || [ -s "$BK/layout-errors.txt" ] || [ -s "$BK/label-errors.txt" ] \
   || { [ "$APPROVED_PLAN_SET" = 1 ] && [ "$kepler_ok" -eq 0 ]; }; then
   printf '%s' "$nn_out" | UPGRADE_REVIVE_ERRORS="$BK/revive-errors.jsonl" UPGRADE_LAYOUT_ERRORS="$BK/layout-errors.txt" \
+    UPGRADE_LABEL_ERRORS="$BK/label-errors.txt" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" print-missing upgrade || true
 fi
 
@@ -632,6 +641,7 @@ fi
 [ "$kepler_ok" -eq 1 ] && [ "$nn_ok" -eq 1 ] || exit "$UPGRADE_RC_REVIVE_MISMATCH"
 
 upgrade_run_herdr_postcheck "$C" "$U" || exit "$?"
+[ ! -s "$BK/label-errors.txt" ] || exit "$UPGRADE_RC_HERDR_LAYOUT"
 # The upgrade succeeded end to end: ensure -prev names the held last-good image
 # and drop the hold tag. A hold that cannot be dropped fails with exit 20.
 image="$(deploy_image_from_env "$ENV" 2>/dev/null || true)"

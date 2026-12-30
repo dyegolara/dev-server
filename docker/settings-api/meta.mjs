@@ -24,6 +24,12 @@ export function readRevision(db) {
   return parseRevision(readMeta(db, 'revision', '0'));
 }
 
+export function bumpRevision(db) {
+  const next = readRevision(db) + 1;
+  writeMeta(db, 'revision', String(next));
+  return next;
+}
+
 export function readPublishedRevision(db) {
   return parseRevision(readMeta(db, 'published_revision', '0'));
 }
@@ -86,4 +92,21 @@ export function updateHcRefreshMeta(
     }
     return { changed, statusChanged };
   });
+}
+
+// Read path: a published revision that is not yet verified reads as pending
+// even while the persisted state still says applied.
+export function readHcRefreshStatus(db) {
+  const hcRefresh = readHcRefresh(db);
+  if (hcRefresh.state === 'applied' && readPublishedRevision(db) < readRevision(db)) {
+    return { state: 'pending', reason: null };
+  }
+  return hcRefresh;
+}
+
+// A published revision still needs its hc refresh; a publish failure keeps its
+// problem state until a later publish clears it.
+export function hcRefreshNeeded(db) {
+  if (readMeta(db, 'publish_problem', '') !== '') return false;
+  return readPublishedRevision(db) !== readHcRefreshRevision(db);
 }
