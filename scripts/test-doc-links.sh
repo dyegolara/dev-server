@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# test-doc-links.sh - every relative link (inline or reference-style) and
-# heading anchor in README.md, CONTRIBUTING.md and docs/**/*.md resolves, and
-# every scripts/*.sh file those documents name exists. Runs the real
+# test-doc-links.sh - every relative link (inline, reference-style or image)
+# and heading anchor in README.md, CONTRIBUTING.md and docs/**/*.md resolves,
+# and every scripts/*.sh file those documents name exists. Runs the real
 # documentation tree check and proves the check fails on a broken inline link,
-# a broken reference-style link, a broken anchor and a missing script in
-# synthetic fixtures.
+# a broken reference-style link, a broken anchor, a missing local image and a
+# missing script in synthetic fixtures.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 pass=0; fail=0
@@ -252,6 +252,7 @@ done <<'EOF'
 broken-inline|README.md|check fails on a broken inline link|broken link docs/missing-target.md|\n[broken link](docs/missing-target.md)\n
 broken-reference|CONTRIBUTING.md|check fails on a broken reference-style link|broken link docs/missing-ref.md|\n[broken reference][missing]\n\n[missing]: docs/missing-ref.md\n
 broken-anchor|CONTRIBUTING.md|check fails on a broken heading anchor|broken anchor docs/install.md#no-such-heading|\n[broken anchor](docs/install.md#no-such-heading)\n
+missing-image|README.md|check fails on a missing local image|broken link docs/assets/missing-banner.svg|\n![Missing banner](docs/assets/missing-banner.svg)\n
 missing-script|CONTRIBUTING.md|check fails on a missing scripts/*.sh file|missing script scripts/no-such-doc-check.sh|\nRun `./scripts/no-such-doc-check.sh` now.\n
 EOF
 
