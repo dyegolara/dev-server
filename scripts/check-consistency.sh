@@ -109,11 +109,11 @@ require_named "chromium smoke command" "$chromium_cmd" \
 require_named "agent-browser executable path" 'AGENT_BROWSER_EXECUTABLE_PATH' \
   docker/profile-dev-server.sh docker/skill-packs/dev-server-browsers/SKILL.md
 
-# ponytail's SKILL.md path is named by the login profile (producer) and doctor
-# (reader); a rename would leave the chain pointing at a path sessions never
-# export.
+# ponytail's SKILL.md path is named by the login profile and session env writer
+# (producers) and doctor (reader); a rename would leave the chain pointing at a
+# path sessions never export.
 require_named "ponytail skill path export" 'PONYTAIL_SKILL_PATH' \
-  docker/profile-dev-server.sh docker/doctor.sh GLOSSARY.md
+  docker/profile-dev-server.sh docker/settings-api/publish-env.mjs docker/doctor.sh GLOSSARY.md
 
 # the Maestro skill is named by the build (assertion), doctor (link check) and
 # the environment skill (the device-limit pointer); a rename on one side would

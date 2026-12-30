@@ -28,6 +28,33 @@ import {
 export const DEFAULT_ENTRYPOINT = DEFAULTS.entrypoint;
 export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
 
+const TOOLCHAIN_SKILL_VAR = 'PONYTAIL_SKILL_PATH';
+
+// Plain parse of the record's quoted KEY="value" lines; no shell per publish.
+function readToolchainValue(recordPath, name) {
+  let text;
+  try {
+    text = fs.readFileSync(recordPath, 'utf8');
+  } catch {
+    return '';
+  }
+  let value = '';
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith(`${name}=`)) continue;
+    const raw = line.slice(name.length + 1);
+    if (
+      raw.length >= 2
+      && ((raw.startsWith('"') && raw.endsWith('"'))
+        || (raw.startsWith("'") && raw.endsWith("'")))
+    ) {
+      value = raw.slice(1, -1);
+    } else {
+      value = raw;
+    }
+  }
+  return value;
+}
+
 export function extractAgentKeys(entrypointPath) {
   const marker = 'AGENT_ENV_VARS="';
   const lines = fs.readFileSync(entrypointPath, 'utf8').split(/\r?\n/);
@@ -104,6 +131,14 @@ export function deployValuesFrom(entrypoint, env, log = defaultLog) {
 function unmanagedEntries({ entrypoint, env, managed, maxLine, log }) {
   const entries = new Map();
   appendEntries(entries, deployValuesFrom(entrypoint, env, log), managed, true, maxLine, log);
+  // Image-owned: only the toolchain record sets the skill path; a deploy value
+  // with the same name is dropped even when the record is missing or empty.
+  entries.delete(TOOLCHAIN_SKILL_VAR);
+  const recordPath = env.DEV_SERVER_TOOLCHAIN || DEFAULTS.toolchainFile;
+  const skillPath = readToolchainValue(recordPath, TOOLCHAIN_SKILL_VAR);
+  if (skillPath !== '') {
+    appendEntries(entries, { [TOOLCHAIN_SKILL_VAR]: skillPath }, managed, false, maxLine, log);
+  }
   return entries;
 }
 
