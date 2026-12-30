@@ -3,10 +3,12 @@
 ## Status
 
 Accepted (2026-12-30). Amends the one-token part of ADR-0022 decision 2: the
-Settings API now has an admin token and a read token. Decisions 1 to 7 record
-the MCP endpoint and the read token; the agent guide is the baked
-`dev-server-api` skill, and README and `docs/api.md` updates stay with the
-documentation ticket that applies after #36.
+Settings API now has an admin token and a read token.
+It also amends the `/run/dev-server` mode rule in ADR-0016: the directory is
+root-owned `0711` (traverse-only) so the dev user reaches the mirrored read
+token. Decisions 1 to 7 record the MCP endpoint and the read token; the agent
+guide is the baked `dev-server-api` skill, and README and `docs/api.md` updates
+stay with the documentation ticket that applies after #36.
 
 ## Context
 
