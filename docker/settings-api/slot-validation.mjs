@@ -13,8 +13,8 @@ import { slotPublishedEntries } from './published-env.mjs';
 import { slotEnvName } from './settings.mjs';
 import { validateSessionEnvValue } from './validation.mjs';
 
-function refusal(field, message, importDetail, warnings = []) {
-  return { refusal: { field, message, importDetail }, warnings, refreshTarget: null };
+function refusal(field, message, warnings = []) {
+  return { refusal: { field, message }, warnings, refreshTarget: null };
 }
 
 // The session-env lines one slot publishes. PATCH and import validate these
@@ -58,7 +58,6 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
     return refusal(
       'provider',
       `provider ${slot.provider} is not supported by agent ${slot.agent}`,
-      'provider is not supported by agent',
       warnings
     );
   }
@@ -83,7 +82,6 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
         return refusal(
           'model',
           `model ${slot.model} is not listed by agent ${slot.agent} for provider ${slot.provider}`,
-          'model is not listed by agent for provider',
           warnings
         );
       }
@@ -103,7 +101,6 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
       return refusal(
         'effort',
         `effort ${slot.effort} is not supported`,
-        'effort is not supported',
         warnings
       );
     }
@@ -123,7 +120,6 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
       return refusal(
         'modes',
         'modes fast and ultrafast cannot be used in the same slot',
-        'modes fast and ultrafast cannot be used in the same slot',
         warnings
       );
     }
@@ -140,7 +136,6 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
           return refusal(
             'modes',
             `mode ${mode} is not supported`,
-            'a mode is not supported',
             warnings
           );
         }
