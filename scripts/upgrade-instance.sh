@@ -86,12 +86,32 @@ PLAN_WORK=""
 FINAL_PLAN_FILE=""
 APPROVED_PLAN_WORK=""
 APPROVED_PLAN_COPY=""
+UPGRADE_HOLD_FILE=""
+UPGRADE_HOLD_DEFERRED=""
+release_upgrade_hold() {
+  if [ -n "${UPGRADE_HOLD_FILE:-}" ]; then
+    upgrade_upgrade_hold_release_file "$UPGRADE_HOLD_FILE"
+    UPGRADE_HOLD_FILE=""
+  elif [ "${UPGRADE_HOLD_DEFERRED:-}" = 1 ] && [ -n "${C:-}" ]; then
+    local file
+    file="$(upgrade_upgrade_hold_file "$C" 2>/dev/null || true)"
+    [ -n "$file" ] && upgrade_upgrade_hold_release_file "$file"
+  fi
+}
 cleanup_work() {
+  release_upgrade_hold
   [ -n "${DRY_WORK:-}" ] && rm -rf "$DRY_WORK"
   [ -n "${PLAN_WORK:-}" ] && rm -rf "$PLAN_WORK"
   [ -n "${APPROVED_PLAN_WORK:-}" ] && rm -rf "$APPROVED_PLAN_WORK"
 }
+on_signal() {
+  cleanup_work
+  exit "$1"
+}
 trap cleanup_work EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 
 # The approved plan is validated from its original file once, before the wait;
 # later steps use the private copy.
@@ -340,6 +360,14 @@ fi
 
 deploy_approved=()
 [ "$APPROVED_PLAN_SET" = 1 ] && deploy_approved=(DEVSERVER_APPROVED_PLAN="$APPROVED_PLAN_COPY")
+# The hold exists before deploy can remove the old container, and is released
+# on every exit path from the traps above. Deploy writes it again right before
+# removal, so a volume path that fails here stops only if deploy reaches that
+# step without being able to write it.
+if ! upgrade_upgrade_hold_write "$C"; then
+  UPGRADE_HOLD_DEFERRED=1
+  log "upgrade hold: cannot write the hold yet; deploy writes it before removal"
+fi
 # shellcheck disable=SC2086
 _upgrade_sudo env DEVSERVER_KILL_SESSIONS="$C" DEVSERVER_DEPLOY_SNAPSHOT="$BK" \
   DEVSERVER_ACK_UNREVIVABLE="${DEVSERVER_ACK_UNREVIVABLE:-}" \
@@ -380,6 +408,15 @@ case "$rc" in
     _upgrade_docker inspect "$C" >/dev/null 2>&1 && upgrade_apply_runtime_limits "$C"
     exit "$UPGRADE_RC_DEPLOY" ;;
 esac
+if [ -z "${UPGRADE_HOLD_FILE:-}" ]; then
+  if ! upgrade_upgrade_hold_write "$C"; then
+    log "upgrade hold: cannot write the hold after the recreate"
+    exit "$UPGRADE_RC_DEPLOY"
+  fi
+  UPGRADE_HOLD_DEFERRED=""
+else
+  upgrade_upgrade_hold_renew
+fi
 
 final_count_error=""
 if [ "$APPROVED_PLAN_SET" = 1 ]; then
@@ -421,6 +458,7 @@ if [ "$boot_ok" -eq 0 ]; then
   log "hc revive skipped: hc core still down after boot wait (only the settings API background refresh may start the core; ADR-0022)"
 fi
 log "version $(_upgrade_docker exec "$C" cat /etc/dev-server-version 2>/dev/null || echo unknown)"
+upgrade_upgrade_hold_renew
 
 acked_print=0
 # DEVSERVER_ACK_UNREVIVABLE is unset above when an approved plan is in use.
@@ -444,6 +482,7 @@ outlive=""
 upgrade_write_live_gets "$C" "$U" "$LIVE"
 while IFS=$'\t' read -r main space; do
   [ -n "$main" ] || continue
+  upgrade_upgrade_hold_renew
   if ! upgrade_hc_core_running "$C" "$U"; then
     continue
   fi
@@ -464,6 +503,7 @@ upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" rest
 
 # Attach rows point at other terminals' addresses; they launch last, at their targets' live addresses.
 upgrade_revive_attach_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl"
+upgrade_upgrade_hold_renew
 
 kepler_ok=1
 kepler_revived_line=""
@@ -490,6 +530,7 @@ fi
 
 upgrade_apply_runtime_limits "$C"
 
+upgrade_upgrade_hold_renew
 upgrade_write_live_gets "$C" "$U" "$LIVE"
 approved_verified=0
 if [ "$APPROVED_PLAN_SET" = 1 ]; then

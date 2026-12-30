@@ -401,13 +401,28 @@ deploy_snapshot_pre_recreate() {
   return 0
 }
 
+# Write or renew the upgrade hold in the pre-recreate step, after the build and
+# last busy check. A plain deploy.sh never takes a hold, so this does not run.
+deploy_snapshot_renew_upgrade_hold() {
+  local c="$1" build="$2"
+  local -x UPGRADE_NO_SUDO=1
+  # shellcheck disable=SC1090
+  . "$(_deploy_snapshot_agent_lib "$build")"
+  upgrade_upgrade_hold_write "$c"
+}
+
 deploy_snapshot_post_verify() {
   local c="$1" u="$2" build="$3" snap_dir="$4"
   local live
   local -x UPGRADE_NO_SUDO=1
-  [ -f "$snap_dir/agents.json" ] || return 0
   # shellcheck disable=SC1090
   . "$(_deploy_snapshot_agent_lib "$build")"
+  # The upgrade owns every relaunch until its own N/N: under its valid hold
+  # this guard's post-recreate wait and N/N add nothing.
+  if upgrade_upgrade_hold_active "$c"; then
+    return 0
+  fi
+  [ -f "$snap_dir/agents.json" ] || return 0
   upgrade_wait_boot "$c" "$u" || true
   sleep "${DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC:-45}"
   live="$(mktemp)"

@@ -32,6 +32,13 @@ exec "$@"
 EOS
 chmod +x "$BIN/sudo"
 
+cat >"$BIN/sleep" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FIX/sleep.log"
+exit 0
+EOS
+chmod +x "$BIN/sleep"
+
 write_hc() {
   cat >"$BIN/hc" <<'EOF'
 #!/usr/bin/env bash
@@ -426,6 +433,32 @@ out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev deploy_snapshot_post_verify test-c d
 echo "$out" | grep -q 'deploy: missing:' && [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
   && ! echo "$out" | grep -q SyntaxError \
   && ok "post-recreate mismatch names each missing entry" || bad "rc=$rc out=$out"
+
+echo "== valid upgrade hold makes post-recreate wait and N/N no-ops =="
+mkdir -p "$FIX/.dev-server"
+printf '%s\n' "$(( $(date +%s) + 600 ))" >"$FIX/.dev-server/hc-upgrade-hold"
+: >"$FIX/sleep.log"
+: >"$FIX/hc-calls.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -s "$FIX/sleep.log" ] && [ ! -s "$FIX/hc-calls.log" ] \
+  && ok "valid hold: post-recreate wait and N/N add nothing" \
+  || bad "hold post verify rc=$rc out=$out sleeps=$(cat "$FIX/sleep.log" 2>/dev/null | tr '\n' '|') hc=$(cat "$FIX/hc-calls.log" 2>/dev/null | tr '\n' '|')"
+
+echo "== an expired upgrade hold does not skip post-recreate N/N =="
+printf '%s\n' "$(( $(date +%s) - 10 ))" >"$FIX/.dev-server/hc-upgrade-hold"
+: >"$FIX/sleep.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
+  && echo "$out" | grep -q 'deploy: missing:' \
+  && grep -qx 45 "$FIX/sleep.log" \
+  && ok "expired hold: post-recreate wait and N/N still run" \
+  || bad "expired hold rc=$rc out=$out sleeps=$(tr '\n' '|' <"$FIX/sleep.log" 2>/dev/null)"
+rm -f "$FIX/.dev-server/hc-upgrade-hold"
+rmdir "$FIX/.dev-server" 2>/dev/null || true
 
 echo "== where label does not fail N/N =="
 snap="$FIX/bk/where"
