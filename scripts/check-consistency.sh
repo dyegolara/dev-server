@@ -339,6 +339,13 @@ for hold_file in scripts/lib/agent-upgrade.sh docker/hc-resume-record.sh \
     status=1
   fi
 done
+for hold_file in docker/hc-upgrade-hold.sh docker/hc-resume-record.sh \
+  docker/hc-resume-watcher.sh scripts/lib/agent-upgrade.sh; do
+  if grep -nE 'HC_UPGRADE_HOLD_(FILE|TTL)' "$DIR/$hold_file" >/dev/null 2>&1; then
+    echo "check-consistency: $hold_file reads ambient HC_UPGRADE_HOLD_* test env (pass explicit path/TTL)" >&2
+    status=1
+  fi
+done
 require_named "hc-core-snapshot library path" '/usr/local/lib/dev-server/hc-core-snapshot.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh
 require_named "hc-resume-watcher helper" '/usr/local/lib/dev-server/hc_resume_watcher.py' \

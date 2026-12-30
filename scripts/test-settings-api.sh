@@ -192,8 +192,9 @@ if start_api "$ROOT1" "$LOG1"; then
     || bad "GET /v1/status code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
   cp "$HTTP_BODY" "$FIX/status-fresh.json"
   jq -e '.version == "2.0.0" and .ok == true and .savedRevision == 0
-         and .publishedRevision == 0 and .hcRefresh.state == "applied"
-         and .hcRefresh.reason == null' "$FIX/status-fresh.json" >/dev/null 2>&1 \
+         and .publishedRevision == 0 and .hcRefresh.state != "applied"
+         and (.hcRefresh.state == "pending" or ((.hcRefresh.reason // "") | length > 0))' \
+    "$FIX/status-fresh.json" >/dev/null 2>&1 \
     && ok "fresh status shape" \
     || bad "fresh status shape: $(cat "$FIX/status-fresh.json")"
 

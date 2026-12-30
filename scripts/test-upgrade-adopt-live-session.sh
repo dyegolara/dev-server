@@ -555,6 +555,142 @@ live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
   && ok "terminal created before the first launch is never launched twice" \
   || bad "first launch rc=$rc runs=$runs live=$live_n ls=$(cat "$FIX/late-ls-count" 2>/dev/null) errs=$(cat "$errs" 2>/dev/null) out=$out"
 
+echo "== end-to-end: a live same-session terminal replaces a dead fallback relaunch =="
+reset_fixtures
+add_live_term t1 - /config/wt '["claude"]' '{"herdr.space":"spA","herdr.tab":"tbA","title":"fallback keep"}'
+printf -- '--continue' >"$HC_FIX/run_exits_in"
+rm -f "$FIX/fallback-injected"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ ! -f "$FIX/fallback-injected" ]; then
+  case " \$* " in
+    *" -- claude --continue "*|*" -- claude --continue")
+      out="\$( "$BIN/hc.impl" "\$@" )"; rc=\$?
+      if [ \$rc -eq 0 ]; then
+        : >"$FIX/fallback-injected"
+        jq -nc '{address:"t9",cwd:"/config/wt",name:null,
+          labels:{"herdr.space":"spA","herdr.tab":"tbA"},
+          foreground:{name:"claude",cwd:"/config/wt",argv:["claude"]}}' >"$HC_FIX/get/t9.json"
+        jq --arg a t9 '.terminals += [{address:\$a}]' "$HC_FIX/ls.json" >"$HC_FIX/ls.json.tmp" \\
+          && mv "$HC_FIX/ls.json.tmp" "$HC_FIX/ls.json"
+      fi
+      printf '%s\n' "\$out"
+      exit \$rc ;;
+  esac
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+cat >"$FIX/deploy-fallback-clear.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-fallback-clear.sh"
+rc=0
+out="$(run_upgrade "$FIX/deploy-fallback-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$HC_FIX/calls.log" || true)"
+errs="$BK/revive-errors.jsonl"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+labels="$(jq -c '.labels' "$HC_FIX/get/t9.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$runs" -eq 1 ] && [ "$live_n" -eq 1 ] && [ ! -s "$errs" ] \
+  && [ "$labels" = '{"herdr.space":"spA","herdr.tab":"tbA","title":"fallback keep"}' ] \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "fallback relaunch adopts a live same-session terminal, restores labels, no duplicate" \
+  || bad "fallback adopt rc=$rc runs=$runs live=$live_n labels=$labels errs=$(cat "$errs" 2>/dev/null) out=$out"
+
+echo "== end-to-end: attach relaunch adopts a live same-session terminal, restores labels =="
+reset_fixtures
+add_live_term t26 claude /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tb26"}'
+add_live_term t27 - /config/wt '["hc","attach","t26"]' '{"herdr.space":"spA","herdr.tab":"tb27","title":"attach keep"}'
+rm -f "$FIX/attach-injected"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ ! -f "$FIX/attach-injected" ]; then
+  case " \$* " in
+    *" -- claude --resume s1 "*|*" -- claude --resume s1")
+      out="\$( "$BIN/hc.impl" "\$@" )"; rc=\$?
+      if [ \$rc -eq 0 ]; then
+        : >"$FIX/attach-injected"
+        addr="\$(printf '%s' "\$out" | jq -r '.address // empty' 2>/dev/null)"
+        jq -nc --arg a "\$addr" '{address:"t10",cwd:"/config/wt",name:null,
+          labels:{"herdr.space":"spA","herdr.tab":"tb27"},
+          foreground:{name:"hc",cwd:"/config/wt",argv:["hc","attach",\$a]}}' >"$HC_FIX/get/t10.json"
+        jq --arg a t10 '.terminals += [{address:\$a}]' "$HC_FIX/ls.json" >"$HC_FIX/ls.json.tmp" \\
+          && mv "$HC_FIX/ls.json.tmp" "$HC_FIX/ls.json"
+      fi
+      printf '%s\n' "\$out"
+      exit \$rc ;;
+  esac
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+cat >"$FIX/deploy-attach-clear.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-attach-clear.sh"
+rc=0
+out="$(run_upgrade "$FIX/deploy-attach-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$HC_FIX/calls.log" || true)"
+errs="$BK/revive-errors.jsonl"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+labels="$(jq -c '.labels' "$HC_FIX/get/t10.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$runs" -eq 1 ] && [ "$live_n" -eq 2 ] && [ ! -s "$errs" ] \
+  && [ "$labels" = '{"herdr.space":"spA","herdr.tab":"tb27","title":"attach keep"}' ] \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
+  && ok "attach relaunch adopts a live same-session terminal, restores labels, no duplicate" \
+  || bad "attach adopt rc=$rc runs=$runs live=$live_n labels=$labels errs=$(cat "$errs" 2>/dev/null) out=$out"
+
+echo "== end-to-end: attach name_taken with another program holder stays missing and exits 40 =="
+reset_fixtures
+add_live_term t26 claude /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tb26"}'
+add_live_term t27 attacher /config/wt '["hc","attach","t26"]' '{"herdr.space":"spA","herdr.tab":"tb27"}'
+rm -f "$FIX/attach-holder-injected"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ ! -f "$FIX/attach-holder-injected" ]; then
+  case " \$* " in
+    *" -- claude --resume s1 "*|*" -- claude --resume s1")
+      out="\$( "$BIN/hc.impl" "\$@" )"; rc=\$?
+      if [ \$rc -eq 0 ]; then
+        : >"$FIX/attach-holder-injected"
+        jq -nc '{address:"t10",cwd:"/config/wt",name:"attacher",
+          labels:{"herdr.space":"spA","herdr.tab":"tb27"},
+          foreground:{name:"bash",cwd:"/config/wt",argv:["bash"]}}' >"$HC_FIX/get/t10.json"
+        jq --arg a t10 '.terminals += [{address:\$a}]' "$HC_FIX/ls.json" >"$HC_FIX/ls.json.tmp" \\
+          && mv "$HC_FIX/ls.json.tmp" "$HC_FIX/ls.json"
+      fi
+      printf '%s\n' "\$out"
+      exit \$rc ;;
+  esac
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+cat >"$FIX/deploy-attach-holder.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-attach-holder.sh"
+rc=0
+out="$(run_upgrade "$FIX/deploy-attach-holder.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+missing="$(printf '%s\n' "$out" | grep '^MISSING: address=t27 ' || true)"
+errs="$BK/revive-errors.jsonl"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null)"
+[ "$rc" -eq 40 ] && [ -n "$missing" ] && [ "$live_n" -eq 2 ] \
+  && printf '%s\n' "$missing" | grep -q 't10' \
+  && printf '%s\n' "$missing" | grep -q 'bash' \
+  && jq -e 'select(.address=="t27") | .kind=="hc_run"' "$errs" >/dev/null \
+  && ok "attach name_taken with another program holder stays missing, reason names t10 bash, exit 40" \
+  || bad "attach holder rc=$rc live=$live_n missing=$missing errs=$(cat "$errs" 2>/dev/null) out=$out"
+
 echo "== manual revive uses the same identity rule =="
 run_revive_sessions() {
   local bk="$1"

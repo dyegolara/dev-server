@@ -107,11 +107,10 @@ export function readHcRefreshStatus(db) {
 
 // A stored applied revision belongs to the container that verified it: the
 // database lives in the volume while the state file lives in /run. Revision 0
-// has no refresh to verify.
+// is verified like any other revision before it counts as applied.
 export function hcRefreshApplied(db, revision, { stateFile } = {}) {
   if (readHcRefreshRevision(db) !== revision) return false;
-  if (revision === 0) return true;
-  if (!stateFile) return true;
+  if (!stateFile) return false;
   return readStateRefreshRevision(stateFile) === revision;
 }
 
@@ -122,7 +121,6 @@ export function hcRefreshNeeded(db, { stateFile } = {}) {
   if (readMeta(db, 'publish_problem', '') !== '') return false;
   const publishedRevision = readPublishedRevision(db);
   if (readHcRefreshRevision(db) !== publishedRevision) return true;
-  if (publishedRevision === 0) return false;
-  if (!stateFile) return false;
+  if (!stateFile) return true;
   return readStateRefreshRevision(stateFile) !== publishedRevision;
 }

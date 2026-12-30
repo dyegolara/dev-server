@@ -441,10 +441,23 @@ printf '%s %s\n' "$(( $(date +%s) + 600 ))" other-owner >"$FIX/.dev-server/hc-up
 : >"$FIX/hc-calls.log"
 rc=0
 out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
-  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+  UPGRADE_SECOND_LOOK=1 deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -s "$FIX/sleep.log" ] && [ ! -s "$FIX/hc-calls.log" ] \
-  && ok "valid hold: post-recreate wait and N/N add nothing" \
+  && ok "valid hold on the upgrade path: post-recreate wait and N/N add nothing" \
   || bad "hold post verify rc=$rc out=$out sleeps=$(cat "$FIX/sleep.log" 2>/dev/null | tr '\n' '|') hc=$(cat "$FIX/hc-calls.log" 2>/dev/null | tr '\n' '|')"
+
+echo "== residual valid hold on a plain deploy does not skip post-recreate wait and N/N =="
+: >"$FIX/sleep.log"
+: >"$FIX/hc-calls.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
+  && echo "$out" | grep -q 'deploy: missing:' \
+  && grep -qx 45 "$FIX/sleep.log" \
+  && [ -s "$FIX/hc-calls.log" ] \
+  && ok "plain deploy with residual valid hold still waits and runs N/N" \
+  || bad "plain hold post verify rc=$rc out=$out sleeps=$(tr '\n' '|' <"$FIX/sleep.log" 2>/dev/null) hc=$(tr '\n' '|' <"$FIX/hc-calls.log" 2>/dev/null)"
 
 echo "== an expired upgrade hold does not skip post-recreate N/N =="
 printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$FIX/.dev-server/hc-upgrade-hold"

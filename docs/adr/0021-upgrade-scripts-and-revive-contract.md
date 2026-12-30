@@ -144,7 +144,7 @@ The operator `upgrade-instance.sh` and `revive-sessions.sh` lived outside this r
 
 - Operators run the upgrade from the repo root on the host; backups default under `/opt/dev-servers/<container>-preupgrade-<stamp>/` (`UPGRADE_BACKUP_BASE` overridable).
 - Tests use fake `docker`, `hc`, and shadowed `sudo`; Docker integration tests use only `devserver-upgrade-test-*` containers: a `docker` shim first on the test's PATH lists only the throwaways in `docker ps` and refuses any `exec`, `inspect`, `cp`, `top`, `update`, or `rm` aimed at another container, so the post-check never reads a production instance. The Docker integration test never builds or tags production instances: its deploy step is `scripts/deploy-from-inspect.sh`, which recreates the container from its own `docker inspect` between the snapshot guard and post-recreate N/N check `deploy.sh` runs; its kept-image check commits throwaway `devserver-upgrade-test-*` images from its throwaway container and tags only those. It sets `UPGRADE_SKIP_RUNTIME_LIMITS=1` so the throwaway gets no `sudo docker update` or `systemctl set-property`.
-- No variable skips a check: the busy check, the snapshot, the unrevivable gate, the N/N, and the Herdr post-check (in `--dry-run` too) always run. `--approved-plan` adds the plan comparison and never skips a check. A dry run or `SNAPSHOT_ONLY=1` runs the busy check once without waiting and builds the plan; a dry run leaves no host working files and only `SNAPSHOT_ONLY=1` keeps its backup directory. The variables tests set change where the scripts look or what they call: `UPGRADE_BACKUP_BASE` (backup root), `UPGRADE_INSTANCES_BASE` (the compose and env files the instance list reads besides `docker ps`), `UPGRADE_HOST_PROC` (the host `/proc` root for container pid and cwd reads), `UPGRADE_NO_SUDO=1` (call `docker` without `sudo`; `deploy.sh`'s guard sets it too), `UPGRADE_DEPLOY_CMD` (the deploy step), `UPGRADE_REVIVE_SESSIONS_SCRIPT` (the Kepler reconnect), `UPGRADE_HC_OUTLIVE_FLAG` (whether `hc run` takes `--outlive-parent`, instead of asking `hc run --help`), `UPGRADE_HC_SETTLE_SEC` (seconds the revive waits before checking a launch batch's terminals are still live, default 3), `UPGRADE_STAMP` (the backup stamp), and `DEVSERVER_UPGRADE_SECOND_LOOK=1` (set only by `upgrade-instance.sh` so `deploy.sh` repeats the busy check right before `docker rm`; `deploy.sh` run on its own keeps its contract). `UPGRADE_SKIP_RUNTIME_LIMITS=1` skips the two runtime-limit calls and the run prints that it did. `WAIT_MAX` bounds the busy wait on a real upgrade before the snapshot (default 1800 s); dry runs ignore it.
+- No variable skips a check: the busy check, the snapshot, the unrevivable gate, the N/N, and the Herdr post-check (in `--dry-run` too) always run. `--approved-plan` adds the plan comparison and never skips a check. A dry run or `SNAPSHOT_ONLY=1` runs the busy check once without waiting and builds the plan; a dry run leaves no host working files and only `SNAPSHOT_ONLY=1` keeps its backup directory. The variables tests set change where the scripts look or what they call: `UPGRADE_BACKUP_BASE` (backup root), `UPGRADE_INSTANCES_BASE` (the compose and env files the instance list reads besides `docker ps`), `UPGRADE_HOST_PROC` (the host `/proc` root for container pid and cwd reads), `UPGRADE_NO_SUDO=1` (call `docker` without `sudo`; `deploy.sh`'s guard sets it too), `UPGRADE_DEPLOY_CMD` (the deploy step), `UPGRADE_REVIVE_SESSIONS_SCRIPT` (the Kepler reconnect), `UPGRADE_HC_OUTLIVE_FLAG` (whether `hc run` takes `--outlive-parent`, instead of asking `hc run --help`), `UPGRADE_HC_SETTLE_SEC` (seconds the revive waits before checking a launch batch's terminals are still live, default 3), `UPGRADE_STAMP` (the backup stamp), `UPGRADE_HOLD_TTL` (seconds a new hold stays valid, default 1800), and `DEVSERVER_UPGRADE_SECOND_LOOK=1` (set only by `upgrade-instance.sh` so `deploy.sh` repeats the busy check right before `docker rm` and runs the upgrade path; `deploy.sh` run on its own keeps its contract). `UPGRADE_SKIP_RUNTIME_LIMITS=1` skips the two runtime-limit calls and the run prints that it did. `WAIT_MAX` bounds the busy wait on a real upgrade before the snapshot (default 1800 s); dry runs ignore it.
 
 ## Addendum (2026-12-21): the revive keeps the Herdr layout document
 
@@ -188,19 +188,25 @@ above for 10 and 41.
    plain container restart and a core restart leave the watcher relaunching.
    The hold is separate from the refresh lock (ADR-0016, ADR-0022): it does
    not block the settings API refresh, and the refresh lock is not a hold.
-   With a valid hold the deploy guard's post-recreate wait and N/N are
-   skipped; the upgrade's own N/N stays the verdict.
+   On the upgrade path (when `deploy.sh` receives
+   `DEVSERVER_UPGRADE_SECOND_LOOK=1`) a valid hold makes the deploy guard's
+   post-recreate wait and N/N skip; the upgrade's own N/N stays the verdict.
+   A plain `deploy.sh` with a residual valid hold keeps its normal wait and
+   N/N.
 
    The owner is a random id per upgrade run. Before the old container is
-   removed, the run may write a fresh hold over an expired, empty, unreadable
-   or missing one, so a build longer than the TTL is covered; `deploy.sh`
-   writes or renews it again after the build and last busy check, immediately
-   before `docker rm`, and fails before removal if it cannot. An unexpired
-   hold of another run is never overwritten: the upgrade stops with exit 10
-   (`another upgrade holds it`, `busy, nothing changed`), nothing changes,
-   and the hold stays as it was. The owner reaches deploy through
-   `DEVSERVER_UPGRADE_HOLD_OWNER` and the remote deploy's positional
-   argument.
+   removed, the run may write a fresh hold over an expired, empty,
+   invalid-content or missing one, and over a non-regular path only when it
+   can be replaced safely, so a build longer than the TTL is covered; a failed
+   read of an existing regular file is retried and refused before any change
+   (exit 10, `busy, nothing changed`, with the reason logged), because it may
+   be another run's valid hold. `deploy.sh` writes or renews the hold again
+   after the build and last busy check, immediately before `docker rm`, and
+   fails before removal if it cannot. An unexpired hold of another run is
+   never overwritten: the upgrade stops with exit 10 (`another upgrade holds
+   it`, `busy, nothing changed`), nothing changes, and the hold stays as it
+   was. The owner reaches deploy through `DEVSERVER_UPGRADE_HOLD_OWNER` and
+   the remote deploy's positional argument.
 
    After the recreate a run renews only an unexpired hold of its own.
    Renewal is by progress: before each hc launch and each Kepler reconnect,
@@ -218,8 +224,10 @@ above for 10 and 41.
    hold, or reads still failing after the retries. The run never takes it
    back. It launches and writes nothing more to hc or Kepler (no `hc run`,
    `hc label`, record rewrite/rekey, layout write, Kepler start or
-   reconnect), attempts to release its own hold if a later read shows it is
-   still its own, waits with a bound (`UPGRADE_HOLD_LOST_WAIT_SEC`, default
+   reconnect); every rekey/rewrite/layout and every `hc label` revalidates
+   the hold immediately before writing, and the run attempts to release its
+   own hold if a later read shows it is still its own, waits with a bound
+   (`UPGRADE_HOLD_LOST_WAIT_SEC`, default
    600 s) for the watcher to bring the sessions back (early exit after two
    consecutive clean checks), and then reports the real result of its final
    check: 40, 41 or 0. It logs `upgrade hold lost: <reason>` once. On every
@@ -232,12 +240,13 @@ above for 10 and 41.
    only for addresses new since the last read or for the wanted name, so a
    200-row instance costs a constant number of docker calls per launch, not
    one exec per row. A live terminal that is already the same session is
-   adopted before launching: counted once, its missing labels restored, no
-   revive error and no second terminal. After `hc run` fails with
-   `name_taken`, the holder is read: if it is the same session it is adopted
-   the same way; otherwise the row stays missing with a reason naming the
-   holder and what it runs. The manual `revive-sessions.sh` uses the same
-   revive and rule.
+   adopted before launching on every launch path, including fallback
+   relaunches and attach launches: counted once, its missing labels
+   restored, no revive error and no second terminal. After `hc run` fails
+   with `name_taken`, the holder is read: if it is the same session it is
+   adopted the same way; otherwise the row stays missing with a reason naming
+   the holder and what it runs. The manual `revive-sessions.sh` uses the
+   same revive and rule.
 
    Same session means same folder and same program: the resume id when the
    row has one, else the snapshot argv or the argv the revive launches

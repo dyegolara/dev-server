@@ -1033,12 +1033,11 @@ chmod +x "$FIX/slow-watcher-deploy.sh"
 cat >"$FIX/fixtures/hc/run_hook" <<EOS
 #!/usr/bin/env bash
 HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \\
-HC_UPGRADE_HOLD_FILE="$FIX/vol/.dev-server/hc-upgrade-hold" \\
 HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \\
 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
 HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
 HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
-  bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
 EOS
 chmod +x "$FIX/fixtures/hc/run_hook"
 rm -f "$FIX/fixtures/hc/run_hook.done" "$FIX/watcher-tick.log"
@@ -1173,12 +1172,11 @@ chmod +x "$FIX/hold-renew-deploy.sh"
 cat >"$FIX/fixtures/hc/run_hook" <<EOS
 #!/usr/bin/env bash
 HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \\
-HC_UPGRADE_HOLD_FILE="$FIX/vol/.dev-server/hc-upgrade-hold" \\
 HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \\
 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
 HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
 HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
-  bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
 EOS
 chmod +x "$FIX/fixtures/hc/run_hook"
 rm -f "$FIX/fixtures/hc/run_hook.done" "$FIX/watcher-tick.log"
@@ -1268,12 +1266,11 @@ stale_record_row() {
 
 resume_record_tick() {
   HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \
-  HC_UPGRADE_HOLD_FILE="$FIX/vol/.dev-server/hc-upgrade-hold" \
   HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
   HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
   HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
-    bash "$DIR/docker/hc-resume-watcher.sh" --once >>"$FIX/watcher-tick.log" 2>&1
+    bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
 }
 
 echo "== resume record follows the revive: stale row gone before hold release, not brought back =="
@@ -1832,7 +1829,7 @@ HC_RESUME_RECORD_FILE="$FIX/watcher-record.json" HC_RESUME_HC="$BIN/hc" HC_RESUM
   HC_RESUME_CORE_RUNNING=1 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
   HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
-  bash "$DIR/docker/hc-resume-watcher.sh" --once >"$FIX/watcher-tick.log" 2>&1
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >"$FIX/watcher-tick.log" 2>&1
 EOS
   chmod +x "$FIX/watcher-tick-deploy.sh"
 }
