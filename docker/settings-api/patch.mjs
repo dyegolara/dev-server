@@ -18,7 +18,7 @@ import {
 import { getSettings, slotEnvName } from './settings.mjs';
 import { publishFailureResponse } from './publish-env.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
 
 const STAGE_SET = new Set(STAGES);
 const POSITION_SET = new Set(SLOT_POSITIONS);
@@ -52,11 +52,11 @@ function readExistingSlot(db, stage, position) {
   return row ? rowToSlot(row) : null;
 }
 
-function validateSlotEncoding(slot, { stage, position, path, env }) {
+function validateSlotEncoding(slot, { stage, position, path, maxLine }) {
   const failures = validateSlotEnvEncoding(slot, {
     stage,
     position,
-    maxLine: resolveMaxLine(env),
+    maxLine,
   });
   if (failures.length > 0) {
     const { field, reason } = failures[0];
@@ -101,7 +101,7 @@ function parseSlotPatch(slotValue, path) {
   return patch;
 }
 
-function planChanges(db, body, env) {
+function planChanges(db, body, maxLine) {
   if (!isPlainObject(body)) throw invalid('body', 'body must be a JSON object');
   for (const key of Object.keys(body)) {
     if (!TOP_LEVEL_FIELDS.has(key)) throw invalid(key, `unknown field: ${key}`);
@@ -196,7 +196,7 @@ function planChanges(db, body, env) {
         const rawReason = validateSessionEnvValue(
           slotEnvName('EFFORT', stage, position),
           rawEffort,
-          resolveMaxLine(env)
+          maxLine
         );
         if (rawReason) {
           throw invalid(
@@ -219,7 +219,7 @@ function planChanges(db, body, env) {
     }
 
     const slot = { agent, provider, model, effort, modes };
-    validateSlotEncoding(slot, { stage, position, path, env });
+    validateSlotEncoding(slot, { stage, position, path, maxLine });
     planned.push({ stage, position, path, old, slot });
   }
   return planned;
@@ -302,6 +302,12 @@ export function patchSettings(options = {}) {
 async function runPatchSettings({
   db,
   env = process.env,
+  maxLine = DEFAULT_MAX_LINE,
+  modelsDevUrl,
+  cacheTtlMs,
+  cliTimeoutMs,
+  modelsDevTimeoutMs,
+  volumeRoot,
   body,
   now,
   fetchFn,
@@ -319,7 +325,7 @@ async function runPatchSettings({
       }
     }
 
-    const planned = planChanges(db, body, env);
+    const planned = planChanges(db, body, maxLine);
     if (planned.length === 0) {
       return { status: 200, body: getSettings(db) };
     }
@@ -333,6 +339,11 @@ async function runPatchSettings({
     let catalog = await loadCatalog({
       db,
       env,
+      modelsDevUrl,
+      cacheTtlMs,
+      cliTimeoutMs,
+      modelsDevTimeoutMs,
+      volumeRoot,
       now,
       fetchFn,
       deferCache: true,
@@ -349,6 +360,11 @@ async function runPatchSettings({
         catalog = await loadCatalog({
           db,
           env,
+          modelsDevUrl,
+          cacheTtlMs,
+          cliTimeoutMs,
+          modelsDevTimeoutMs,
+          volumeRoot,
           refresh: true,
           now,
           fetchFn,

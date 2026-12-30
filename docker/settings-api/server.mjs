@@ -7,7 +7,7 @@ import { resolveApiToken, tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
 import { buildStatus, rewriteStatusFile } from './status-file.mjs';
-import { openSettingsDb, volumeRoot } from './storage.mjs';
+import { openSettingsDb } from './storage.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
@@ -17,7 +17,12 @@ import { getOptions } from './catalog-options.mjs';
 import { handleKeyRequest } from './keys.mjs';
 import { publishSessionEnv } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
-import { DEFAULTS, buildRuntimeEnv, parseRuntimeOptions } from './runtime.mjs';
+import {
+  DEFAULTS,
+  buildRuntimeEnv,
+  filterDeployEnv,
+  parseRuntimeOptions,
+} from './runtime.mjs';
 
 export const DEFAULT_HOST = DEFAULTS.host;
 export const DEFAULT_PORT = DEFAULTS.port;
@@ -84,12 +89,14 @@ export function createRequestHandler({
   token,
   opened,
   env = process.env,
-  version = readVersion(env),
+  options = {},
+  version,
   postCommitHook,
   onSettingsCommitted,
   chains,
 }) {
   const log = (message) => console.error(`[settings-api] ${message}`);
+  const currentVersion = version ?? readVersion(env, options.versionFile);
   const chainsService = chains ?? createChainsService({ env, log });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
@@ -109,7 +116,16 @@ export function createRequestHandler({
   // handlers and tests sharing a process cannot leak publishes between them.
   const requestPostCommitHook = typeof postCommitHook === 'function'
     ? postCommitHook
-    : ({ db }) => publishSessionEnv({ db, env, log });
+    : ({ db }) => publishSessionEnv({
+        db,
+        env,
+        entrypoint: options.entrypoint,
+        sessionEnvFile: options.sessionEnvFile,
+        maxLine: options.maxLine,
+        statusFile: options.statusFile,
+        versionFile: options.versionFile,
+        log,
+      });
   const sendDatabaseUnavailable = (res) => {
     sendJson(res, 503, { error: opened.problem, problem: opened.problem });
   };
@@ -144,9 +160,9 @@ export function createRequestHandler({
       const url = new URL(req.url || '/', 'http://localhost');
       if (req.method === 'GET' && url.pathname === '/v1/status') {
         if (!opened.ok) {
-          sendJson(res, 200, { version, ok: false, problem: opened.problem });
+          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
         } else {
-          sendJson(res, 200, buildStatus(opened.db, { env }));
+          sendJson(res, 200, buildStatus(opened.db, { env, versionFile: options.versionFile }));
         }
         return;
       }
@@ -163,7 +179,20 @@ export function createRequestHandler({
           sendDatabaseUnavailable(res);
         } else {
           const refresh = url.searchParams.get('refresh') === 'true';
-          sendJson(res, 200, await getOptions({ db: opened.db, env, refresh }));
+          sendJson(
+            res,
+            200,
+            await getOptions({
+              db: opened.db,
+              env,
+              modelsDevUrl: options.modelsDevUrl,
+              cacheTtlMs: options.cacheTtlMs,
+              cliTimeoutMs: options.cliTimeoutMs,
+              modelsDevTimeoutMs: options.modelsDevTimeoutMs,
+              volumeRoot: options.volumeRoot,
+              refresh,
+            })
+          );
         }
         return;
       }
@@ -192,6 +221,12 @@ export function createRequestHandler({
           const result = await patchSettings({
             db: opened.db,
             env,
+            maxLine: options.maxLine,
+            modelsDevUrl: options.modelsDevUrl,
+            cacheTtlMs: options.cacheTtlMs,
+            cliTimeoutMs: options.cliTimeoutMs,
+            modelsDevTimeoutMs: options.modelsDevTimeoutMs,
+            volumeRoot: options.volumeRoot,
             body: parsedBody,
             postCommitHook: requestPostCommitHook,
           });
@@ -218,7 +253,7 @@ export function createRequestHandler({
           method: req.method,
           pathname: url.pathname,
           body: parsedBody,
-          env,
+          maxLine: options.maxLine,
           postCommitHook: requestPostCommitHook,
         });
         sendJson(
@@ -265,49 +300,75 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
   const log = (message) => console.error(`[settings-api] ${message}`);
   let options;
   try {
-    options = parseRuntimeOptions(argv);
+    options = parseRuntimeOptions(argv, env);
   } catch (err) {
     log(sanitizeReason(err));
     process.exitCode = 1;
     return;
   }
   const { host, port } = options;
-  const runtimeEnv = buildRuntimeEnv(env, options);
-  const root = volumeRoot(runtimeEnv);
-  const version = readVersion(runtimeEnv);
+  const boundaryEnv = buildRuntimeEnv(env, options);
+  const deployEnv = filterDeployEnv(env);
+  const root = options.volumeRoot;
+  const version = readVersion(deployEnv, options.versionFile);
 
   let token;
   try {
-    token = resolveApiToken({ volumeRoot: root, env: runtimeEnv });
+    token = resolveApiToken({ volumeRoot: root, env: deployEnv });
   } catch (err) {
     log(sanitizeReason(err));
     process.exitCode = 1;
     return;
   }
 
-  const opened = openSettingsDb({ volumeRoot: root, env: runtimeEnv });
+  const opened = openSettingsDb({ volumeRoot: root, env: deployEnv });
   if (!opened.ok) {
     log(opened.problem);
     try {
-      rewriteStatusFile({ problem: opened.problem, env: runtimeEnv });
+      rewriteStatusFile({
+        problem: opened.problem,
+        env: deployEnv,
+        statusFile: options.statusFile,
+        versionFile: options.versionFile,
+      });
     } catch (err) {
       log(`cannot write status file: ${sanitizeReason(err)}`);
     }
   } else {
     // Same idempotent marker rule as the boot writer: retry until marker
     // commits, then reconcile the session env, published revision and hc state.
-    importDeployEnv(opened.db, runtimeEnv, { log });
-    publishSessionEnv({ db: opened.db, env: runtimeEnv, log });
+    importDeployEnv(opened.db, deployEnv, { log, maxLine: options.maxLine });
+    publishSessionEnv({
+      db: opened.db,
+      env: deployEnv,
+      entrypoint: options.entrypoint,
+      sessionEnvFile: options.sessionEnvFile,
+      maxLine: options.maxLine,
+      statusFile: options.statusFile,
+      versionFile: options.versionFile,
+      log,
+    });
   }
 
   let refresher = null;
   if (opened.ok) {
-    refresher = createHcRefresher({ db: opened.db, env: runtimeEnv, log });
+    refresher = createHcRefresher({
+      db: opened.db,
+      env: boundaryEnv,
+      sessionEnvFile: options.sessionEnvFile,
+      sessionEnvState: options.sessionEnvState,
+      hcRefreshLockFile: options.hcRefreshLockFile,
+      statusFile: options.statusFile,
+      versionFile: options.versionFile,
+      log,
+    });
   }
 
   const chains = createChainsService({
-    env: runtimeEnv,
+    env: boundaryEnv,
     procRoot: options.chainsProcRoot,
+    volumeRoot: options.volumeRoot,
+    hcRefreshLockFile: options.hcRefreshLockFile,
     testHarness: options.testHarness,
     hcBinary: options.hcBinary,
     cacheTtlMs: options.chainsCacheTtlMs,
@@ -319,9 +380,21 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
     createRequestHandler({
       token,
       opened,
-      env: runtimeEnv,
+      env: deployEnv,
       version,
       chains,
+      options: {
+        entrypoint: options.entrypoint,
+        sessionEnvFile: options.sessionEnvFile,
+        maxLine: options.maxLine,
+        statusFile: options.statusFile,
+        versionFile: options.versionFile,
+        modelsDevUrl: options.modelsDevUrl,
+        cacheTtlMs: options.cacheTtlMs,
+        cliTimeoutMs: options.cliTimeoutMs,
+        modelsDevTimeoutMs: options.modelsDevTimeoutMs,
+        volumeRoot: options.volumeRoot,
+      },
       onSettingsCommitted: refresher ? () => refresher.schedule() : undefined,
     })
   );

@@ -2,15 +2,16 @@
 import fs from 'node:fs';
 import { DEFAULTS } from './runtime.mjs';
 
-export function readVersion(env = process.env) {
-  const file = env.DEVSERVER_VERSION_FILE || DEFAULTS.versionFile;
+export function readVersion(env = process.env, versionFile) {
+  const source = env && typeof env === 'object' ? env : {};
+  const file = versionFile || source.DEVSERVER_VERSION_FILE || DEFAULTS.versionFile;
   try {
     if (fs.existsSync(file)) {
       const value = fs.readFileSync(file, 'utf8').trim();
       if (value !== '') return value;
     }
   } catch {}
-  const envValue = env.DEVSERVER_VERSION;
+  const envValue = source.DEVSERVER_VERSION;
   if (typeof envValue === 'string' && envValue.trim() !== '') return envValue.trim();
   return 'unknown';
 }

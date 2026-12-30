@@ -416,6 +416,7 @@ export async function collectChains({
   hc,
   procRoot = DEFAULTS.chainsProcRoot,
   env = process.env,
+  volumeRoot,
   now = new Date(),
   gitRunner,
   testHarness = false,
@@ -611,6 +612,7 @@ export async function collectChains({
         procRoot,
         pids: [...envPids],
         env,
+        volumeRoot,
         testHarness,
       });
     } catch {
@@ -684,6 +686,8 @@ export async function collectChains({
 export function createChainsService({
   env = process.env,
   procRoot = DEFAULTS.chainsProcRoot,
+  volumeRoot,
+  hcRefreshLockFile,
   testHarness,
   hcBinary,
   now = () => new Date(),
@@ -699,12 +703,14 @@ export function createChainsService({
   const harness = testHarness === undefined
     ? sourceEnv.DEV_ENV_SYNC_TEST_HARNESS === '1'
     : Boolean(testHarness);
-  const lockFile = typeof sourceEnv.HC_REFRESH_LOCK_FILE === 'string'
+  const envLockFile = typeof sourceEnv.HC_REFRESH_LOCK_FILE === 'string'
     && sourceEnv.HC_REFRESH_LOCK_FILE !== ''
     ? sourceEnv.HC_REFRESH_LOCK_FILE
-    : DEFAULTS.hcRefreshLockFile;
+    : null;
+  const lockFile = hcRefreshLockFile || envLockFile || DEFAULTS.hcRefreshLockFile;
   const client = hcClient ?? createHcClient({
     env: sourceEnv,
+    volumeRoot,
     procRoot,
     testHarness: harness,
     hcBinary: hcBinary ?? (sourceEnv.DEV_ENV_SYNC_HC || null),
@@ -723,6 +729,7 @@ export function createChainsService({
         hc: client,
         procRoot,
         env: sourceEnv,
+        volumeRoot,
         now: instant,
         gitRunner,
         testHarness: harness,

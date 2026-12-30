@@ -22,7 +22,7 @@ import {
   slotEnvName,
 } from './settings.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
 
 const AGENT_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
 // Reverse of the catalog's favored-provider relation: a provider named alone
@@ -62,14 +62,17 @@ function parseModes(raw) {
 // prefix) does not name one. An env that names only a provider gets the agent
 // that favors it; an agent-only pair gets its favored provider. Odd or
 // unencodable values are skipped so boot never fails.
-export function importDeployEnv(db, env = process.env, { log = () => {} } = {}) {
+export function importDeployEnv(
+  db,
+  env = process.env,
+  { log = () => {}, maxLine = DEFAULT_MAX_LINE } = {}
+) {
   const warn = (message) => {
     try {
       if (typeof log === 'function') log(message);
     } catch {}
   };
   const source = env && typeof env === 'object' ? env : {};
-  const maxLine = resolveMaxLine(source);
   const readGlobalProvider = (position) => {
     const name = GLOBAL_PROVIDER_VAR[position];
     const raw = source[name];

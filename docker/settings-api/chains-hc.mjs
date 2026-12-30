@@ -28,9 +28,9 @@ function stringEnv(env) {
   return out;
 }
 
-export function hcDevIdentity(env = process.env) {
+export function hcDevIdentity(env = process.env, volumeRootOverride) {
   const source = env && typeof env === 'object' ? env : {};
-  const volumeRoot = source.DEVSERVER_HOME || DEFAULT_DEV_HOME;
+  const volumeRoot = volumeRootOverride || source.DEVSERVER_HOME || DEFAULT_DEV_HOME;
   const user = source.DEVSERVER_USER || DEFAULT_DEV_USER;
   const uid = parseDevId(source.DEVSERVER_UID, DEFAULT_DEV_UID);
   const gid = parseDevId(source.DEVSERVER_GID, uid);
@@ -154,6 +154,7 @@ export async function readTerminalText(hc, address) {
 
 export function createHcClient({
   env = process.env,
+  volumeRoot,
   procRoot = '/proc',
   testHarness = false,
   hcBinary = null,
@@ -162,7 +163,7 @@ export function createHcClient({
   procNetUnixPath,
 } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
-  const identity = hcDevIdentity(sourceEnv);
+  const identity = hcDevIdentity(sourceEnv, volumeRoot);
   const netUnixPath = procNetUnixPath ?? path.join(procRoot, 'net', 'unix');
   const callTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
     ? timeoutMs

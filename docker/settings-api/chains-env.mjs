@@ -118,6 +118,7 @@ export function readStageEnvs({
   procRoot = '/proc',
   pids = [],
   env = process.env,
+  volumeRoot,
   testHarness = false,
   spawnImpl = spawn,
   isRoot = typeof process.getuid === 'function' && process.getuid() === 0,
@@ -127,7 +128,7 @@ export function readStageEnvs({
   )];
   const empty = { envs: new Map(), refused: 0 };
   if (uniquePids.length === 0) return Promise.resolve(empty);
-  const identity = hcDevIdentity(env);
+  const identity = hcDevIdentity(env, volumeRoot);
   const call = stageEnvInvocation({
     identity,
     nodeBinary: process.execPath,

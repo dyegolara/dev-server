@@ -159,6 +159,11 @@ export function retryDelayMs(failures, baseMs) {
 export function createHcRefresher({
   db,
   env = process.env,
+  sessionEnvFile: explicitSessionEnvFile,
+  sessionEnvState: explicitSessionEnvState,
+  hcRefreshLockFile: explicitHcRefreshLockFile,
+  statusFile,
+  versionFile,
   log = () => {},
   driverPath = DRIVER_PATH,
 } = {}) {
@@ -169,9 +174,9 @@ export function createHcRefresher({
     } catch {}
   };
   const envObj = env && typeof env === 'object' ? env : process.env;
-  const sessionEnvFile = envObj.SESSION_ENV_FILE || DEFAULT_SESSION_ENV_FILE;
-  const stateFile = envObj.SESSION_ENV_STATE || DEFAULT_SESSION_ENV_STATE;
-  const lockFile = envObj.HC_REFRESH_LOCK_FILE || DEFAULT_HC_REFRESH_LOCK_FILE;
+  const sessionEnvFile = explicitSessionEnvFile || envObj.SESSION_ENV_FILE || DEFAULT_SESSION_ENV_FILE;
+  const stateFile = explicitSessionEnvState || envObj.SESSION_ENV_STATE || DEFAULT_SESSION_ENV_STATE;
+  const lockFile = explicitHcRefreshLockFile || envObj.HC_REFRESH_LOCK_FILE || DEFAULT_HC_REFRESH_LOCK_FILE;
   const timeoutMs = envPositiveInt(envObj, 'SETTINGS_API_HC_TIMEOUT_MS', DEFAULT_HC_TIMEOUT_MS);
   const retryBaseMs = envPositiveInt(envObj, 'SETTINGS_API_HC_RETRY_MS', DEFAULT_HC_RETRY_MS);
 
@@ -209,7 +214,9 @@ export function createHcRefresher({
   }
 
   function ensurePendingForTarget() {
-    applyRefreshTransition(() => beginHcRefreshAttempt(db, { env: envObj }));
+    applyRefreshTransition(() =>
+      beginHcRefreshAttempt(db, { env: envObj, statusFile, versionFile })
+    );
   }
 
   function clearRetryTimer() {
@@ -267,7 +274,7 @@ export function createHcRefresher({
           restartDone: stateRestart === target || restarted,
           reason,
         },
-        { env: envObj }
+        { env: envObj, statusFile, versionFile }
       )
     );
     const kind = outcomeRecord && outcomeRecord.kind;
