@@ -118,12 +118,12 @@ export function hcRefreshNeeded(db) {
 function transitionHcRefresh(
   db,
   fields,
-  { env, alwaysRewrite = false, syncStatus = true } = {}
+  { env, statusFile, versionFile, alwaysRewrite = false, syncStatus = true } = {}
 ) {
   const result = updateHcRefreshMeta(db, fields);
   if (!syncStatus || !(alwaysRewrite || result.statusChanged)) return result;
   try {
-    rewriteStatusFile({ db, env });
+    rewriteStatusFile({ db, env, statusFile, versionFile });
     return result;
   } catch (err) {
     return { ...result, statusError: err };
@@ -132,32 +132,50 @@ function transitionHcRefresh(
 
 // A newly published revision is pending until its hc refresh verifies; an
 // unchanged published revision already verified stays applied.
-export function recordHcRefreshPublished(db, publishedRevision, { env } = {}) {
+export function recordHcRefreshPublished(
+  db,
+  publishedRevision,
+  { env, statusFile, versionFile } = {}
+) {
   const state = readHcRefreshRevision(db) === publishedRevision ? 'applied' : 'pending';
-  return transitionHcRefresh(db, { state, reason: '' }, { env, alwaysRewrite: true });
+  return transitionHcRefresh(
+    db,
+    { state, reason: '' },
+    { env, statusFile, versionFile, alwaysRewrite: true }
+  );
 }
 
 // Marks the hc refresh state problem with its reason after a publish failure.
 export function recordHcRefreshProblem(
   db,
-  { reason, env, rewriteStatus = true } = {}
+  { reason, env, statusFile, versionFile, rewriteStatus = true } = {}
 ) {
   return transitionHcRefresh(
     db,
     { state: 'problem', reason },
-    { env, alwaysRewrite: rewriteStatus, syncStatus: rewriteStatus }
+    {
+      env,
+      statusFile,
+      versionFile,
+      alwaysRewrite: rewriteStatus,
+      syncStatus: rewriteStatus,
+    }
   );
 }
 
 // Called when a refresh attempt starts: a target that is neither pending nor
 // problem becomes pending; a pending target drops a stale reason.
-export function beginHcRefreshAttempt(db, { env } = {}) {
+export function beginHcRefreshAttempt(db, { env, statusFile, versionFile } = {}) {
   const { state, reason } = readHcRefresh(db);
   if (state !== 'pending' && state !== 'problem') {
-    return transitionHcRefresh(db, { state: 'pending', reason: '' }, { env });
+    return transitionHcRefresh(
+      db,
+      { state: 'pending', reason: '' },
+      { env, statusFile, versionFile }
+    );
   }
   if (state === 'pending' && reason !== null) {
-    return transitionHcRefresh(db, { reason: '' }, { env });
+    return transitionHcRefresh(db, { reason: '' }, { env, statusFile, versionFile });
   }
   return { changed: false, statusChanged: false };
 }
@@ -169,7 +187,7 @@ export function beginHcRefreshAttempt(db, { env } = {}) {
 export function recordHcRefreshOutcome(
   db,
   { target, latest, verified, appliedRevision, restartDone, reason },
-  { env } = {}
+  { env, statusFile, versionFile } = {}
 ) {
   const restart = restartDone ? { restartRevision: target } : {};
   let kind;
@@ -195,7 +213,7 @@ export function recordHcRefreshOutcome(
     fields = { state: 'problem', reason, ...restart };
   }
   try {
-    return { kind, ...transitionHcRefresh(db, fields, { env }) };
+    return { kind, ...transitionHcRefresh(db, fields, { env, statusFile, versionFile }) };
   } catch (err) {
     return { kind, persistError: err };
   }

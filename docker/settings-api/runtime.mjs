@@ -58,11 +58,11 @@ function parseValue(flag, type, value) {
   return Number(value);
 }
 
-// Parses every settings API runtime flag. Production passes no flags; tests
-// pass only what they override. Unknown flags are refused.
-export function parseRuntimeOptions(argv = []) {
-  // maxLine stays null unless --max-line is passed so SESSION_ENV_MAX_LINE
-  // remains a deploy env knob (the CLI flag overrides it in tests).
+// Parses every settings API runtime flag once per entry. Production passes no
+// flags; tests pass only what they override. Unknown flags are refused. When
+// the deploy env is passed, the SESSION_ENV_MAX_LINE operator knob resolves
+// maxLine unless --max-line overrode it.
+export function parseRuntimeOptions(argv = [], env) {
   const options = {
     ...DEFAULTS,
     maxLine: null,
@@ -94,19 +94,29 @@ export function parseRuntimeOptions(argv = []) {
     }
     options[key] = parseValue(flag, type, value);
   }
+  if (options.maxLine === null && env !== undefined) {
+    options.maxLine = resolveMaxLine(env);
+  }
   return options;
 }
 
-// Drops deploy-env seam values and writes the effective test-only overrides
-// (production defaults or CLI flags) back into the env object the modules
-// consume. The deploy env can still carry non-chain deploy values.
-export function buildRuntimeEnv(env = process.env, options = {}) {
+// Removes deploy-env seam values while keeping deploy values for the modules
+// and child processes that read them.
+export function filterDeployEnv(env = process.env) {
   const source = env && typeof env === 'object' ? env : {};
   const seamKeys = new Set(TEST_SEAM_ENV_KEYS);
   const out = {};
   for (const [name, value] of Object.entries(source)) {
     if (!seamKeys.has(name)) out[name] = value;
   }
+  return out;
+}
+
+// Process-boundary environment: filtered deploy env plus the option values
+// spawned children (hc refresh driver, chains helpers) still read from env.
+export function buildRuntimeEnv(env = process.env, options = {}) {
+  const source = env && typeof env === 'object' ? env : {};
+  const out = filterDeployEnv(source);
   const pick = (key) => (options[key] ?? DEFAULTS[key]);
   out.DEVSERVER_HOME = pick('volumeRoot');
   out.DEVSERVER_VERSION_FILE = pick('versionFile');

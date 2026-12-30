@@ -3,7 +3,7 @@ import { bumpRevision } from './meta.mjs';
 import { publishFailureResponse } from './publish-env.mjs';
 import { withTransaction } from './schema.mjs';
 import { PROVIDER_KEY_VARS, getSettings } from './settings.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { DEFAULT_MAX_LINE, validateSessionEnvValue } from './validation.mjs';
 
 export function providerKeyVariable(provider) {
   if (typeof provider !== 'string' || !Object.hasOwn(PROVIDER_KEY_VARS, provider)) return null;
@@ -47,7 +47,14 @@ function deleteKey(db, provider) {
   return true;
 }
 
-export async function handleKeyRequest({ db, method, pathname, body, postCommitHook, env = process.env }) {
+export async function handleKeyRequest({
+  db,
+  method,
+  pathname,
+  body,
+  postCommitHook,
+  maxLine = DEFAULT_MAX_LINE,
+}) {
   const target = parseKeyPath(pathname);
   if (!target.ok) {
     return {
@@ -75,7 +82,7 @@ export async function handleKeyRequest({ db, method, pathname, body, postCommitH
         body: { error: 'key must be a non-empty string', field: 'key' },
       };
     }
-    const reason = validateSessionEnvValue(variable, key, resolveMaxLine(env));
+    const reason = validateSessionEnvValue(variable, key, maxLine);
     if (reason) {
       return { status: 422, body: { error: `key ${reason}`, field: 'key' } };
     }

@@ -479,6 +479,7 @@ export async function resolveSlotPreset({
   spec,
   stage,
   env = process.env,
+  volumeRoot,
   testHarness = false,
 } = {}) {
   if (!terminal || terminal.state === 'finished') {
@@ -508,6 +509,7 @@ export async function resolveSlotPreset({
       procRoot,
       pids: plan.envPids,
       env,
+      volumeRoot,
       testHarness,
     });
     envs = result.envs;

@@ -11,17 +11,19 @@ import { readVersion } from './version.mjs';
 
 export const DEFAULT_STATUS_FILE = DEFAULTS.statusFile;
 
-export function statusFilePath(env = process.env) {
-  return env.SETTINGS_API_STATUS_FILE || DEFAULT_STATUS_FILE;
+export function statusFilePath(env = process.env, statusFile) {
+  if (statusFile) return statusFile;
+  const source = env && typeof env === 'object' ? env : {};
+  return source.SETTINGS_API_STATUS_FILE || DEFAULT_STATUS_FILE;
 }
 
-export function buildStatus(db, { env = process.env } = {}) {
+export function buildStatus(db, { env = process.env, versionFile } = {}) {
   const publishProblem = readMeta(db, 'publish_problem', '');
   const savedRevision = readRevision(db);
   const publishedRevision = readPublishedRevision(db);
   const hcRefresh = readHcRefreshStatus(db);
   const status = {
-    version: readVersion(env),
+    version: readVersion(env, versionFile),
     ok: true,
     savedRevision,
     publishedRevision,
@@ -33,8 +35,8 @@ export function buildStatus(db, { env = process.env } = {}) {
   return status;
 }
 
-export function writeStatusFile(status, { env = process.env } = {}) {
-  atomicWriteFile(statusFilePath(env), `${JSON.stringify(status, null, 2)}\n`, {
+export function writeStatusFile(status, { env = process.env, statusFile } = {}) {
+  atomicWriteFile(statusFilePath(env, statusFile), `${JSON.stringify(status, null, 2)}\n`, {
     mode: 0o600,
     dirMode: 0o700,
   });
@@ -42,9 +44,9 @@ export function writeStatusFile(status, { env = process.env } = {}) {
 
 // One convention for rewriting the status file: from the database after a
 // status-visible meta change, or the degraded shape without a database.
-export function rewriteStatusFile({ db, problem, env = process.env } = {}) {
+export function rewriteStatusFile({ db, problem, env = process.env, statusFile, versionFile } = {}) {
   const status = db
-    ? buildStatus(db, { env })
-    : { version: readVersion(env), ok: false, problem };
-  writeStatusFile(status, { env });
+    ? buildStatus(db, { env, versionFile })
+    : { version: readVersion(env, versionFile), ok: false, problem };
+  writeStatusFile(status, { env, statusFile });
 }
