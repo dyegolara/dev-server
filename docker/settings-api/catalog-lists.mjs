@@ -1,5 +1,6 @@
 // Catalog list assembly and loadCatalog: runtime options, dev-user env,
-// shared snapshot promise and per-agent provider resolution.
+// shared snapshot promise and per-agent provider resolution. A PATCH request
+// shares one catalog session across its two validation passes.
 // Node built-ins only.
 import {
   AGENT_DEFS,
@@ -24,17 +25,15 @@ export const DEFAULT_MODELS_DEV_TIMEOUT_MS = DEFAULTS.modelsDevTimeoutMs;
 // Loads the whole catalog for one request/validation pass. CLI list attempts
 // run once per agent per call, models.dev is fetched at most once per call,
 // and both are cached in catalog_cache.
-export async function loadCatalog({
-  db,
+async function loadCatalogFrom({
+  cache,
+  cliAttempts,
+  cliResolvedProviders,
   env = process.env,
   options,
   refresh = false,
   now = new Date(),
   fetchFn,
-  deferCache = false,
-  cacheOps,
-  cliAttempts: sharedCliAttempts,
-  cliResolvedProviders: sharedCliResolvedProviders,
 } = {}) {
   // Env knobs are resolved once by runtime.mjs with validation.mjs's envPositiveInt.
   const opts = options ?? resolveRuntimeOptions(env);
@@ -45,7 +44,6 @@ export async function loadCatalog({
   if (Number.isNaN(nowDate.getTime())) throw new Error('invalid catalog time');
   const nowIso = nowDate.toISOString();
   const nowMs = nowDate.getTime();
-  const cache = createCatalogCache(db, { defer: Boolean(deferCache), ops: cacheOps });
 
   const dev = devUserEnvironment(env, opts);
   const installed = {};
@@ -67,13 +65,6 @@ export async function loadCatalog({
     }
     return snapshotPromise;
   };
-  const cliAttempts = sharedCliAttempts && typeof sharedCliAttempts === 'object'
-    ? sharedCliAttempts
-    : {};
-  const cliResolvedProviders = sharedCliResolvedProviders
-    && typeof sharedCliResolvedProviders.has === 'function'
-    ? sharedCliResolvedProviders
-    : new Set();
 
   const agents = await Promise.all(
     AGENT_DEFS.map(async (def) => {
@@ -106,4 +97,59 @@ export async function loadCatalog({
   );
 
   return { stages: STAGES, slotPositions: SLOT_POSITIONS, agents };
+}
+
+export async function loadCatalog({
+  db,
+  env = process.env,
+  options,
+  refresh = false,
+  now = new Date(),
+  fetchFn,
+} = {}) {
+  return loadCatalogFrom({
+    cache: createCatalogCache(db),
+    cliAttempts: {},
+    cliResolvedProviders: new Set(),
+    env,
+    options,
+    refresh,
+    now,
+    fetchFn,
+  });
+}
+
+// One explicit session shared across PATCH's two validation passes: the
+// deferred cache and its pending operations commit only with the request,
+// while one CLI attempt per agent and the resolved-provider set carry across
+// both passes.
+export function createCatalogSession(db) {
+  const cacheOps = [];
+  const cache = createCatalogCache(db, { defer: true, ops: cacheOps });
+  const cliAttempts = {};
+  const cliResolvedProviders = new Set();
+  return {
+    cache,
+    cacheOps,
+    cliAttempts,
+    cliResolvedProviders,
+    loadCatalog({
+      env = process.env,
+      options,
+      refresh = false,
+      now = new Date(),
+      fetchFn,
+    } = {}) {
+      return loadCatalogFrom({
+        cache,
+        cliAttempts,
+        cliResolvedProviders,
+        env,
+        options,
+        refresh,
+        now,
+        fetchFn,
+      });
+    },
+  };
 }
