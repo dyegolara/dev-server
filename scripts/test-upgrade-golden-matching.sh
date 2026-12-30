@@ -208,8 +208,8 @@ jq -n '{
   ]
 }' >"$FIX/accept-snap.json"
 jq -nc \
-  --argjson t1 "$(hc_get_body n1 /wt '["claude","--resume","r1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}')" \
-  --argjson t2 "$(hc_get_body n2 /wt/grok '["grok","--continue"]' '{"herdr.space":"spB","herdr.tab":"tbB"}')" \
+  --argjson t1 "$(hc_get_body n1 /wt '["claude","--resume","r1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}' | jq '.name="claude"')" \
+  --argjson t2 "$(hc_get_body n2 /wt/grok '["grok","--continue"]' '{"herdr.space":"spB","herdr.tab":"tbB"}' | jq '.name="grok"')" \
   --argjson t3 "$(hc_get_body n3 /repo '["bash"]' '{"herdr.space":"spR"}')" \
   '{n1:$t1,n2:$t2,n3:$t3}' >"$FIX/accept-live.json"
 verify_nn_run "$FIX/accept-snap.json" "$FIX/accept-live.json" "$FIX/verify-nn-accept.json" "$FIX/accept.rc"
@@ -228,7 +228,7 @@ jq -n '{
   ]
 }' >"$FIX/reject-snap.json"
 jq -nc \
-  --argjson t1 "$(hc_get_body n1 /wt '["claude","--resume","r1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}')" \
+  --argjson t1 "$(hc_get_body n1 /wt '["claude","--resume","r1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}' | jq '.name="claude"')" \
   '{n1:$t1}' >"$FIX/reject-live.json"
 verify_nn_run "$FIX/reject-snap.json" "$FIX/reject-live.json" "$FIX/verify-nn-reject.json" "$FIX/reject.rc"
 golden_check_rc "N/N rejects the unmatched row (exit 1)" \
@@ -252,7 +252,7 @@ jq -n '{
   ]
 }' >"$FIX/one-to-one-snap.json"
 jq -nc \
-  --argjson t1 "$(hc_get_body n1 /wt '["grok","--continue"]' '{"herdr.space":"spOne","herdr.tab":"tbOne"}')" \
+  --argjson t1 "$(hc_get_body n1 /wt '["grok","--continue"]' '{"herdr.space":"spOne","herdr.tab":"tbOne"}' | jq '.name="grok"')" \
   '{n1:$t1}' >"$FIX/one-to-one-live.json"
 verify_nn_run "$FIX/one-to-one-snap.json" "$FIX/one-to-one-live.json" \
   "$FIX/one-to-one.json" "$FIX/one-to-one.rc"

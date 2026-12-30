@@ -25,15 +25,14 @@ from upgrade_hc_shared import (  # noqa: E402
     is_chain_stage_entry,
     is_print_job,
     labels_from_terminal,
-    labels_match,
     launch_argv,
     launch_argv_plan,
     launch_block_reason,
+    match_row_to_live,
     parse_resume,
     prepare_hc_run_argv,
     row_resume_id,
     row_specificity,
-    select_live_terminal,
     sp_id,
     terminal_argv,
     terminal_cwd,
@@ -277,44 +276,15 @@ def match_terminal(
     live_gets: dict[str, dict],
     snap: dict[str, Any],
     *,
-    check_labels: bool = True,
+    check_labels: bool | None = None,
 ) -> str | None:
-    """Live address for a snapshot entry: resume id, else cwd + argv; labels too when check_labels.
-
-    Without a resume id the argv is the snapshot's or the one the revive launches;
-    a terminal with the snapshot's own argv wins.
-    """
-    sargv = snap.get("argv") or []
-    sresume = snapshot_resume_id(snap)
-    scwd = snap.get("cwd")
-    slabels = snap.get("labels") or {}
-
-    def matches(argv: list[str], t: dict[str, Any]) -> bool:
-        cwd = terminal_cwd(t)
-        if scwd:
-            if cwd != scwd:
-                return False
-        elif not sresume:
-            return False
-        return not check_labels or labels_match(slabels, labels_from_terminal(t))
-
-    try:
-        launched = launch_argv(snap)
-    except LaunchArgvError:
-        launched = None
-    return select_live_terminal(
-        live_gets,
-        matches=matches,
-        resume_id=sresume,
-        exact_argv=sargv,
-        launched_argv=launched,
-    )
+    """Live address for a snapshot row under the shared same-session identity rule."""
+    return match_row_to_live(live_gets, snap, check_labels=check_labels)
 
 
 def revive_match(live_gets: dict[str, dict], row: dict[str, Any]) -> str | None:
-    """match_terminal as the revive uses it: a resumed terminal that only lacks labels is back."""
-    resumable = bool(snapshot_resume_id(row) and row.get("cwd"))
-    return match_terminal(live_gets, row, check_labels=not resumable)
+    """The revive matches with the same identity rule as N/N and the layout map."""
+    return match_terminal(live_gets, row)
 
 
 def _report_term_to_get_body(term: dict[str, Any]) -> dict[str, Any]:
@@ -1304,18 +1274,126 @@ def cmd_hc_cmd(args: list[str]) -> None:
         print(json.dumps(parts))
 
 
+def _print_matched_labels(
+    row: dict[str, Any], live_gets: dict[str, dict[str, Any]], addr: str
+) -> None:
+    have = labels_from_terminal(live_gets.get(addr, {}))
+    print("matched")
+    print(addr)
+    for k, v in (row.get("labels") or {}).items():
+        if have.get(k) != str(v):
+            print(f"{k}={v}")
+
+
+def _claimed_addresses() -> set[str]:
+    claimed: set[str] = set()
+    path = os.environ.get("UPGRADE_CLAIMED_FILE", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                claimed.update(line.strip() for line in f if line.strip())
+        except OSError:
+            pass
+    for var in ("UPGRADE_LAUNCHED_FILE", "UPGRADE_FALLBACK_LAUNCHED_FILE"):
+        launched_path = os.environ.get(var, "")
+        if not launched_path:
+            continue
+        try:
+            with open(launched_path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        rec = json.loads(line)
+                        if rec.get("address"):
+                            claimed.add(str(rec["address"]))
+        except (OSError, ValueError):
+            pass
+    return claimed
+
+
+def _other_reserved_for_row(row: dict[str, Any]) -> set[str]:
+    path = os.environ.get("UPGRADE_RESERVED_FILE", "")
+    if not path:
+        return set()
+    try:
+        with open(path, encoding="utf-8") as f:
+            reserved = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(reserved, dict):
+        return set()
+    own = str(row.get("address") or "")
+    return {
+        str(v)
+        for k, v in reserved.items()
+        if v and str(k) != own
+    }
+
+
+def _free_live_for_row(
+    row: dict[str, Any], live_gets: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    blocked = _claimed_addresses() | _other_reserved_for_row(row)
+    return {a: t for a, t in live_gets.items() if a not in blocked}
+
+
 def cmd_missing_labels(args: list[str]) -> None:
     # A row assign-labels matched: "matched", its live address, then each
     # row label the live terminal does not carry (k=v), one per line.
     row = json.load(sys.stdin)
     addr = row.get("live_address")
-    if addr:
-        have = labels_from_terminal(load_live_gets("UPGRADE_LIVE_GETS_FILE").get(addr, {}))
-        print("matched")
-        print(addr)
-        for k, v in (row.get("labels") or {}).items():
-            if have.get(k) != str(v):
-                print(f"{k}={v}")
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    if addr and str(addr) in live_gets:
+        _print_matched_labels(row, live_gets, str(addr))
+    else:
+        print("unmatched")
+
+
+def cmd_match_row(args: list[str]) -> None:
+    # Fresh same-session match for one row against the current live list,
+    # excluding terminals already claimed or reserved by another row.
+    row = json.load(sys.stdin)
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    free = _free_live_for_row(row, live_gets)
+    addr = match_terminal(free, row)
+    if not addr:
+        print("unmatched")
+        return
+    _print_matched_labels(row, live_gets, addr)
+
+
+def cmd_name_taken(args: list[str]) -> None:
+    # A hc run failed with name_taken: read the live terminal holding the
+    # wanted name. Adopt it when it is the same session and free; otherwise
+    # record a revive error whose reason names what is running there.
+    row = json.load(sys.stdin)
+    output = os.environ.get("UPGRADE_HC_OUTPUT", "")
+    rc = os.environ.get("UPGRADE_HC_RC", "?")
+    live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
+    want_name = row.get("name") if isinstance(row.get("name"), str) else ""
+    holders = [
+        (a, t)
+        for a, t in live_gets.items()
+        if isinstance(t, dict)
+        and want_name
+        and isinstance(t.get("name"), str)
+        and t.get("name") == want_name
+    ]
+    free = _free_live_for_row(row, live_gets)
+    for addr, terminal in holders:
+        if addr in free and match_terminal({addr: terminal}, row) == addr:
+            _print_matched_labels(row, live_gets, addr)
+            return
+    err_text = hc_run_error_text(output, rc)
+    if holders:
+        addr, terminal = holders[0]
+        argv_text = " ".join(
+            str(x) for x in (terminal_argv(terminal) or []) if str(x) != ""
+        )
+        argv_text = " ".join(argv_text.split())
+        suffix = f"live terminal {addr} runs {argv_text}" if argv_text else f"live terminal {addr}"
+        err_text = f"{err_text}; {suffix}"
+    write_revive_error(row.get("address"), err_text, KIND_HC_RUN)
+    sys.exit(1)
 
 
 def cmd_repo_spaces(args: list[str]) -> None:
@@ -1372,6 +1450,15 @@ def cmd_snapshot_covers_labels(args: list[str]) -> None:
 def cmd_has_revivable(_args: list[str]) -> None:
     snap = json.load(sys.stdin)
     print("yes" if any(is_revived_by_hc(a) for a in snap.get("agents", [])) else "no")
+
+
+def cmd_has_attach(_args: list[str]) -> None:
+    snap = json.load(sys.stdin)
+    agents = snap.get("agents")
+    if not isinstance(agents, list):
+        print("yes")
+        return
+    print("yes" if any(isinstance(a, dict) and is_attach_row(a) for a in agents) else "no")
 
 
 def cmd_verify_final(_args: list[str]) -> None:
@@ -1473,7 +1560,7 @@ def cmd_assign_labels(args: list[str]) -> None:
     live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
     agents = list(snap.get("agents", []))
     revived = [a for a in agents if is_revived_by_hc(a)]
-    found = match_snapshot_rows(live_gets, revived, revive_match)
+    found = match_snapshot_rows(live_gets, revived, match_terminal)
     for i, a in enumerate(revived):
         a.pop("live_address", None)
         if i in found:
@@ -1588,12 +1675,15 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str]], None]] = {
     "live-refresh-errors": cmd_live_refresh_errors,
     "hc-cmd": cmd_hc_cmd,
     "missing-labels": cmd_missing_labels,
+    "match-row": cmd_match_row,
+    "name-taken": cmd_name_taken,
     "repo-spaces": cmd_repo_spaces,
     "attach-plan": cmd_attach_plan,
     "attach-sync": cmd_attach_sync,
     "revive-rows": cmd_revive_rows,
     "snapshot-covers-labels": cmd_snapshot_covers_labels,
     "has-revivable": cmd_has_revivable,
+    "has-attach": cmd_has_attach,
     "verify-nn": cmd_verify_nn,
     "verify-final": cmd_verify_final,
     "layout-map": cmd_layout_map,

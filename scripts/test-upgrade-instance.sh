@@ -856,7 +856,9 @@ snap_ids="$(jq -r '[.agents[] | "\(.address)=\(.resume_id)"] | sort | join(" ")'
 rid_live="$(for a in t3 t4 t5 t6; do jq -c --arg a "$a" '{($a): .}' "$FIX/fixtures/hc/get/$a.json"; done | jq -sc 'add')"
 printf '%s' "$rid_live" >"$FIX/rid-live.json"
 revive_ids="$(jq -nc '{agents:[("sid6","sid5","sid4","sid3") as $s
-    | {cwd:"/config/rid",resume_id:$s,argv:["claude"],labels:{},source:"hc",mode:"tui"}]}' \
+    | {cwd:"/config/rid",resume_id:$s,
+       argv:(if $s == "sid6" then ["grok","--resume","sid6"] else ["claude"] end),
+       labels:{},source:"hc",mode:"tui"}]}' \
   | UPGRADE_LIVE_GETS_FILE="$FIX/rid-live.json" python3 "$DIR/scripts/lib/upgrade_revive.py" assign-labels \
   | jq -r '[.agents[] | "\(.live_address)=\(.resume_id)"] | sort | join(" ")')"
 watcher_ids="$(
@@ -1417,7 +1419,7 @@ echo "== exact resume id cwd and labels count as back =="
 agent='{"cwd":"/wt","argv":["claude","--resume","s1"],"labels":{"herdr.space":"sp1"},"mode":"tui","source":"hc","resume_id":"s1","name":"claude"}'
 snap_json="$(jq -nc --argjson a "$agent" '{agents:[$a]}')"
 live_gets="$(jq -nc '
-  {"t-live":{"foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},
+  {"t-live":{"name":"claude","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},
    "cwd":"/wt","labels":{"herdr.space":"sp1"}}}')"
 rc=0
 out="$(verify_nn "$snap_json" "$live_gets" 2>&1)" || rc=$?
@@ -2812,7 +2814,7 @@ echo "== both N/N checks exclude chain-stage rows =="
 chain_nn_snap="$(jq -nc --argjson chain "$chain_row" '{agents:[$chain,
   {address:"t2",cwd:"/wt",name:"claude",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
    argv:["claude","--resume","s1"],resume_id:"s1",mode:"tui",source:"hc"}]}')"
-chain_nn_live="$(jq -nc '{"t8":{cwd:"/wt",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
+chain_nn_live="$(jq -nc '{"t8":{name:"claude",cwd:"/wt",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
   foreground:{cwd:"/wt",argv:["claude","--resume","s1"],name:"claude"}}}')"
 rc_up=0; out_up="$(verify_nn "$chain_nn_snap" "$chain_nn_live" 2>&1)" || rc_up=$?
 rc_dep=0; out_dep="$(UPGRADE_DEPLOY_VERIFY=1 verify_nn "$chain_nn_snap" "$chain_nn_live" 2>&1)" || rc_dep=$?
@@ -4760,10 +4762,10 @@ rows = [
      "labels": {"herdr.space": "spW", "herdr.tab": "tbM"}},
 ]
 live = {
-    "t-run-1": {"cwd": "/wt",
+    "t-run-1": {"name": "claude", "cwd": "/wt",
                 "foreground": {"argv": ["claude", "--resume", "s1"], "cwd": "/wt", "name": "claude"},
                 "labels": {"herdr.space": "spW", "herdr.tab": "tbW"}},
-    "t-run-2": {"cwd": "/wt",
+    "t-run-2": {"name": "attB", "cwd": "/wt",
                 "foreground": {"argv": ["hc", "attach", "t-run-1"], "cwd": "/wt", "name": "hc"},
                 "labels": {"herdr.space": "spW", "herdr.tab": "tbA"}},
 }
@@ -4860,7 +4862,7 @@ plan_snap="$(jq -nc '{agents:[
   {address:"t29",cwd:"/wt",name:"attC",labels:{"herdr.space":"spW","herdr.tab":"tbC"},argv:["hc","attach","held"],mode:"other",source:"hc"}
 ]}')"
 printf '%s' "$plan_snap" >"$FIX/plan-snap.json"
-printf '%s' '{"t1":{"cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}}}' \
+printf '%s' '{"t1":{"name":"claude","cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}}}' \
   >"$FIX/plan-live1.json"
 plan_json="$(UPGRADE_LIVE_GETS_FILE="$FIX/plan-live1.json" \
   python3 "$DIR/scripts/lib/upgrade_revive.py" attach-plan <"$FIX/plan-snap.json" 2>/dev/null)" || plan_json=""
@@ -4874,7 +4876,7 @@ plan_rewrite() {
 }
 t27_row="$(jq -c '.agents[] | select(.address=="t27")' <<<"$plan_snap")"
 t27_out="$(plan_rewrite "$t27_row")" || true
-printf '%s' '{"t1":{"cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}},"t2":{"cwd":"/wt","foreground":{"argv":["hc","attach","t1"],"cwd":"/wt","name":"hc"},"labels":{"herdr.space":"spW","herdr.tab":"tbA"}}}' \
+printf '%s' '{"t1":{"name":"claude","cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}},"t2":{"name":"attB","cwd":"/wt","foreground":{"argv":["hc","attach","t1"],"cwd":"/wt","name":"hc"},"labels":{"herdr.space":"spW","herdr.tab":"tbA"}}}' \
   >"$FIX/plan-live2.json"
 python3 "$DIR/scripts/lib/upgrade_revive.py" attach-sync "$FIX/plan.json" "$FIX/plan-live2.json" 2>/dev/null || true
 t28_row="$(jq -c '.agents[] | select(.address=="t28")' <<<"$plan_snap")"
@@ -5021,14 +5023,14 @@ snap_json="$(jq -nc '{agents:[
   {address:"t27",cwd:"/wt",name:"attacher",labels:{"herdr.space":"spW","herdr.tab":"tbA"},argv:["hc","attach","t26"],mode:"other",source:"hc"}
 ]}')"
 live_wrong="$(jq -nc '{
-  "t8":{cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
-  "t26":{cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
-  "t9":{cwd:"/wt",foreground:{argv:["hc","attach","t26"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
+  "t8":{name:"claude",cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
+  "t26":{name:"grok",cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
+  "t9":{name:"attacher",cwd:"/wt",foreground:{argv:["hc","attach","t26"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
 }')"
 live_right="$(jq -nc '{
-  "t8":{cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
-  "t26":{cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
-  "t9":{cwd:"/wt",foreground:{argv:["hc","attach","t8"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
+  "t8":{name:"claude",cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
+  "t26":{name:"grok",cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
+  "t9":{name:"attacher",cwd:"/wt",foreground:{argv:["hc","attach","t8"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
 }')"
 rc_wrong=0
 out_wrong="$(verify_nn "$snap_json" "$live_wrong" 2>&1)" || rc_wrong=$?
@@ -5704,6 +5706,8 @@ cat >"$FIX/deploy-wrap-back.sh" <<EOS
 . "$DIR/scripts/lib/hc-fixtures.sh"
 hc_wrapper_get_body t9 /config/wt claude sess-wrap-r '{"herdr.space":"spW","herdr.tab":"tbW"}' \
   >"\$FIX/fixtures/hc/get/t9.json"
+jq '.name = "claude"' "\$FIX/fixtures/hc/get/t9.json" >"\$FIX/fixtures/hc/get/t9.tmp" \
+  && mv "\$FIX/fixtures/hc/get/t9.tmp" "\$FIX/fixtures/hc/get/t9.json"
 jq -n '{terminals:[{address:"t9"}]}' >"\$FIX/fixtures/hc/ls.json"
 EOS
 chmod +x "$FIX/deploy-wrap-back.sh"
