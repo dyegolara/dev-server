@@ -258,13 +258,14 @@ export function createMcpEndpoint({
     if (headerVersion !== undefined && headerVersion !== requested) {
       return headerMismatch(id);
     }
-    if (!LEGACY_PROTOCOL_VERSIONS.includes(requested)) {
-      return unsupportedVersion(id, requested);
-    }
+    // The initialize handshake negotiates down to a supported version.
+    const negotiated = LEGACY_PROTOCOL_VERSIONS.includes(requested)
+      ? requested
+      : LEGACY_PROTOCOL_VERSIONS[0];
     return resultResponse(
       id,
       {
-        protocolVersion: requested,
+        protocolVersion: negotiated,
         capabilities: { tools: {} },
         serverInfo,
       },
