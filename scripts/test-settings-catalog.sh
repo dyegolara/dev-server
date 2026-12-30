@@ -293,6 +293,10 @@ await check('catalog split modules exist and dead test-only exports are removed'
   assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_CACHE_TTL_MS'), false);
   assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_CLI_TIMEOUT_MS'), false);
   assert.equal(Object.hasOwn(catalogLists, 'DEFAULT_MODELS_DEV_TIMEOUT_MS'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'MODELS_DEV_PROVIDER_MAP'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'extractModelsDevProviders'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'applyCatalogCacheOps'), false);
+  assert.equal(Object.hasOwn(catalogLists, 'cliProviderKey'), false);
   assert.equal(typeof catalogLists.loadCatalog, 'function');
   assert.equal(typeof catalogValidation.validateEffort, 'function');
   assert.equal(typeof catalogValidation.validateMode, 'function');
@@ -1374,7 +1378,9 @@ echo "== module and wiring checks =="
 for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-token.mjs \
   version.mjs atomic-write.mjs sanitize.mjs validation.mjs settings.mjs \
   deploy-import.mjs published-env.mjs catalog.mjs catalog-parsers.mjs \
-  catalog-validation.mjs catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
+  catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
+  catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
+  catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
   keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" || bad "module $f missing or invalid"

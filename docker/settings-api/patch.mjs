@@ -6,7 +6,9 @@ import {
   canonicalEffortForAgent,
   getAgentDefinition,
 } from './catalog.mjs';
-import { applyCatalogCacheOps, cliProviderKey, createCatalogSession } from './catalog-lists.mjs';
+import { applyCatalogCacheOps } from './catalog-cache.mjs';
+import { createCatalogSession } from './catalog-lists.mjs';
+import { cliProviderKey } from './catalog-provider.mjs';
 import { bumpRevision, readRevision } from './meta.mjs';
 import { withTransaction } from './schema.mjs';
 import {

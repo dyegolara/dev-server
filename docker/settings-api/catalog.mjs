@@ -55,7 +55,7 @@ const ALL_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', '
 //   (env COPILOT_GITHUB_TOKEN) maps onto repo provider copilot.
 // - hermes (binary absent here): docs use provider nous / portal; `hermes
 //   chat` documents no effort flag, so launch effort support is empty.
-// Model ids and effort metadata come from models.dev (see catalog-lists.mjs).
+// Model ids and effort metadata come from models.dev (see catalog-models-dev.mjs).
 export const AGENT_DEFS = Object.freeze([
   Object.freeze({
     id: 'opencode',
