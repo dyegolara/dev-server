@@ -97,6 +97,16 @@ require_named() { # <label> <literal pattern> <file...>
   done
 }
 
+require_code_named() { # <label> <function name> <file...>: non-comment calls
+  local label="$1" pattern="$2" f
+  shift 2
+  for f in "$@"; do
+    grep -v '^[[:space:]]*#' "$DIR/$f" \
+      | grep -E "(^|[^A-Za-z0-9_])${pattern}([^A-Za-z0-9_]|$)" >/dev/null \
+      || { echo "check-consistency: $label drifted from $f" >&2; status=1; }
+  done
+}
+
 # the headless-chromium command is mirrored by the README, the browser skill
 # and the payload's smoke; a comment cannot hold three copies in sync
 chromium_cmd='chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank'
@@ -305,6 +315,30 @@ require_named "hc upgrade hold default path" '/config/.dev-server/hc-upgrade-hol
   docker/hc-upgrade-hold.sh
 require_named "hc upgrade hold volume path (shared)" '.dev-server/hc-upgrade-hold' \
   docker/hc-upgrade-hold.sh scripts/lib/agent-upgrade.sh
+# the upgrade hold has one parser and one formatter in its library; the host
+# and docker exec paths, the deploy guard and the watcher use them, never an
+# inline parse or write.
+require_named "upgrade hold parser definition" 'hc_upgrade_hold_parse()' \
+  docker/hc-upgrade-hold.sh
+require_named "upgrade hold formatter definition" 'hc_upgrade_hold_format()' \
+  docker/hc-upgrade-hold.sh
+require_code_named "upgrade hold parser use" 'hc_upgrade_hold_parse' \
+  scripts/lib/agent-upgrade.sh
+require_code_named "upgrade hold formatter use" 'hc_upgrade_hold_format' \
+  scripts/lib/agent-upgrade.sh
+require_code_named "upgrade hold parser use (watcher)" 'hc_upgrade_hold_parse' \
+  docker/hc-resume-record.sh
+require_code_named "upgrade hold deploy guard take" 'upgrade_upgrade_hold_take' \
+  scripts/lib/deploy-snapshot-guard.sh
+require_code_named "upgrade hold deploy guard active" 'upgrade_upgrade_hold_active' \
+  scripts/lib/deploy-snapshot-guard.sh
+for hold_file in scripts/lib/agent-upgrade.sh docker/hc-resume-record.sh \
+  scripts/lib/deploy-snapshot-guard.sh scripts/upgrade-instance.sh scripts/deploy.sh; do
+  if grep -v '^[[:space:]]*#' "$DIR/$hold_file" | grep -F -- '10#' >/dev/null; then
+    echo "check-consistency: $hold_file parses or formats the upgrade hold inline (use docker/hc-upgrade-hold.sh)" >&2
+    status=1
+  fi
+done
 require_named "hc-core-snapshot library path" '/usr/local/lib/dev-server/hc-core-snapshot.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh
 require_named "hc-resume-watcher helper" '/usr/local/lib/dev-server/hc_resume_watcher.py' \

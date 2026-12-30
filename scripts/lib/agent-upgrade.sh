@@ -21,6 +21,7 @@ readonly UPGRADE_LAUNCH_CORE_DOWN=3
 # Matches NO_FALLBACK_EXIT in upgrade_revive.py.
 readonly UPGRADE_LAUNCH_NO_FALLBACK=4
 readonly UPGRADE_LAUNCH_ADOPTED=5
+readonly UPGRADE_LAUNCH_HOLD_LOST=6
 
 UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPGRADE_HOLD_LIB="${UPGRADE_HOLD_LIB:-$(cd "$UPGRADE_LIB_DIR/../.." && pwd)/docker/hc-upgrade-hold.sh}"
@@ -197,120 +198,307 @@ upgrade_upgrade_hold_file() {
   printf '%s/.dev-server/hc-upgrade-hold\n' "$vol"
 }
 
-upgrade_upgrade_hold_write_file() {
-  local c="$1" file="$2" expiry="$3" tmp err=""
-  UPGRADE_HOLD_WRITE_ERROR=""
-  [ -n "$file" ] || { UPGRADE_HOLD_WRITE_ERROR="no hold file"; return 1; }
-  export UPGRADE_HOLD_CONTAINER="$c"
+_upgrade_hold_host_usable() {
+  local file="$1" vol
+  vol="$(dirname "$(dirname "$file")")"
   if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
-    if hc_upgrade_hold_write "$file" "$expiry" 2>/dev/null; then
-      UPGRADE_HOLD_VIA=host
+    [ -d "$vol" ] && [ -r "$vol" ] && [ -w "$vol" ]
+  else
+    _upgrade_sudo test -d "$vol" >/dev/null 2>&1
+  fi
+}
+
+# The one script run on the side that holds the hold file: host, sudo host or
+# docker exec. It types its action, the file, the owner and the TTL as argv.
+_upgrade_hold_script() {
+  [ -r "$UPGRADE_HOLD_LIB" ] || return 1
+  cat "$UPGRADE_HOLD_LIB" || return 1
+  cat <<'EOS'
+
+action="${1:-}"
+file="${2:-}"
+own="${3:-}"
+ttl="${4:-1800}"
+result() { printf '%s\n' "$*"; }
+hc_upgrade_hold_parse "$file" >/dev/null
+read_err="${HC_UPGRADE_HOLD_READ_ERROR:-0}"
+state="${HC_UPGRADE_HOLD_STATE:-unreadable}"
+owner="${HC_UPGRADE_HOLD_OWNER:-}"
+if [ "$read_err" != 0 ]; then
+  result read-error
+  exit 24
+fi
+case "$action" in
+  active)
+    if [ "$state" = active ]; then result ok; exit 0; fi
+    result "inactive $state"
+    exit 22 ;;
+  take)
+    if [ "$state" = active ] && [ "$owner" != "$own" ]; then
+      result conflict
+      exit 21
+    fi
+    expiry=$(( $(date +%s) + ttl ))
+    line="$(hc_upgrade_hold_format "$expiry" "$own")" || {
+      result "write-failed invalid owner or expiry"
+      exit 23
+    }
+    err="$(hc_upgrade_hold_write "$file" "$line" 2>&1)" || {
+      result "write-failed $(printf '%s' "$err" | tr '\n' ' ')"
+      exit 23
+    }
+    result ok
+    exit 0 ;;
+  renew)
+    if [ "$state" != active ]; then
+      case "$state" in
+        none) reason=gone ;;
+        expired) reason=expired ;;
+        empty) reason=empty ;;
+        *) reason=unreadable ;;
+      esac
+      result "lost $reason"
+      exit 22
+    fi
+    if [ "$owner" != "$own" ]; then
+      result "lost another owner"
+      exit 22
+    fi
+    expiry=$(( $(date +%s) + ttl ))
+    line="$(hc_upgrade_hold_format "$expiry" "$own")" || {
+      result "write-failed invalid owner or expiry"
+      exit 23
+    }
+    err="$(hc_upgrade_hold_write "$file" "$line" 2>&1)" || {
+      result "write-failed $(printf '%s' "$err" | tr '\n' ' ')"
+      exit 23
+    }
+    result ok
+    exit 0 ;;
+  release)
+    if [ "$state" != none ] && [ -n "$own" ] && [ "$owner" = "$own" ]; then
+      err="$(rm -f "$file" 2>&1)" || {
+        result "write-failed $(printf '%s' "$err" | tr '\n' ' ')"
+        exit 23
+      }
+      rmdir "$(dirname "$file")" 2>/dev/null || true
+    fi
+    result ok
+    exit 0 ;;
+  *)
+    result bad-action
+    exit 25 ;;
+esac
+EOS
+}
+
+_upgrade_hold_action_out=""
+_upgrade_hold_run_script() {
+  local channel="$1" c="$2" file="$3" action="$4" own="$5"
+  local script out rc=0
+  script="$(mktemp "${TMPDIR:-/tmp}/upgrade-hold-action.XXXXXX")" || {
+    _upgrade_hold_action_out="error no temp script"
+    return 1
+  }
+  if ! _upgrade_hold_script >"$script" 2>/dev/null; then
+    rm -f "$script"
+    _upgrade_hold_action_out="error no hold library"
+    return 1
+  fi
+  if [ "$channel" = exec ]; then
+    out="$(_upgrade_docker exec -i -u 0 "$c" bash -s -- "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" <"$script" 2>/dev/null)" || rc=$?
+  elif [ "$channel" = sudo ]; then
+    out="$(_upgrade_sudo bash "$script" "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
+  else
+    out="$(bash "$script" "$action" "$file" "$own" "${HC_UPGRADE_HOLD_TTL:-1800}" 2>/dev/null)" || rc=$?
+  fi
+  rm -f "$script"
+  _upgrade_hold_action_out="${out%%$'\n'*}"
+  case "$_upgrade_hold_action_out" in
+    ok|conflict|read-error|bad-action|inactive\ *|lost\ *|write-failed\ *) return 0 ;;
+    *)
+      _upgrade_hold_action_out="error exit $rc"
+      return 1 ;;
+  esac
+}
+
+UPGRADE_HOLD_ACTION_RESULT=""
+UPGRADE_HOLD_ACTION_REASON=""
+_upgrade_hold_action() {
+  local action="$1" c="$2" file="$3" own="$4" channel side_file attempt rc out
+  UPGRADE_HOLD_ACTION_RESULT=""
+  UPGRADE_HOLD_ACTION_REASON=""
+  if [ -n "$file" ] && _upgrade_hold_host_usable "$file"; then
+    if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then channel=host; else channel=sudo; fi
+    side_file="$file"
+  else
+    channel=exec
+    side_file="/config/.dev-server/hc-upgrade-hold"
+    if [ -z "$c" ]; then
+      UPGRADE_HOLD_ACTION_RESULT=read-failed
+      UPGRADE_HOLD_ACTION_REASON="no container"
       return 0
     fi
-  else
-    tmp="$(mktemp "${TMPDIR:-/tmp}/.hc-upgrade-hold.XXXXXX")" || {
-      UPGRADE_HOLD_WRITE_ERROR="cannot create a temporary hold file"
-      return 1
-    }
-    if printf '%s\n' "$expiry" >"$tmp"; then
-      chmod 644 "$tmp" 2>/dev/null || true
-      if ! _upgrade_sudo mkdir -p "$(dirname "$file")" 2>/dev/null; then
-        mkdir -p "$(dirname "$file")" 2>/dev/null || true
-      fi
-      if _upgrade_sudo cp "$tmp" "$file" 2>/dev/null \
-        || cp "$tmp" "$file" 2>/dev/null; then
-        rm -f "$tmp"
-        UPGRADE_HOLD_VIA=host
-        return 0
-      fi
+  fi
+  for attempt in 1 2 3; do
+    rc=0
+    _upgrade_hold_run_script "$channel" "$c" "$side_file" "$action" "$own" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      out="$_upgrade_hold_action_out"
+      case "$out" in
+        ok) UPGRADE_HOLD_ACTION_RESULT=ok; return 0 ;;
+        conflict) UPGRADE_HOLD_ACTION_RESULT=conflict; return 0 ;;
+        lost\ *)
+          UPGRADE_HOLD_ACTION_RESULT=lost
+          UPGRADE_HOLD_ACTION_REASON="${out#lost }"
+          return 0 ;;
+        write-failed\ *)
+          UPGRADE_HOLD_ACTION_RESULT=write-failed
+          UPGRADE_HOLD_ACTION_REASON="${out#write-failed }"
+          return 0 ;;
+        inactive\ *)
+          UPGRADE_HOLD_ACTION_RESULT=inactive
+          UPGRADE_HOLD_ACTION_REASON="${out#inactive }"
+          return 0 ;;
+        read-error) ;;
+        *) ;;
+      esac
     fi
-    rm -f "$tmp"
-  fi
-  # A named volume's host path can be unreachable without root: write through
-  # the running container instead.
-  if err="$(_upgrade_docker exec -u 0 "$c" bash -c \
-    'umask 022; mkdir -p /config/.dev-server && printf "%s\n" "$1" > /config/.dev-server/hc-upgrade-hold' \
-    _ "$expiry" 2>&1 >/dev/null)"; then
-    UPGRADE_HOLD_VIA=exec
-    return 0
-  fi
-  err="$(printf '%s' "$err" | tr '\n' ' ' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-  UPGRADE_HOLD_WRITE_ERROR="cannot write hold $file${err:+: $err}"
-  return 1
-}
-
-upgrade_upgrade_hold_write() {
-  local c="$1" file expiry
-  file="$(upgrade_upgrade_hold_file "$c")" || return 1
-  expiry=$(( $(date +%s) + ${HC_UPGRADE_HOLD_TTL:-1800} ))
-  upgrade_upgrade_hold_write_file "$c" "$file" "$expiry" || return 1
-  UPGRADE_HOLD_FILE="$file"
-  export UPGRADE_HOLD_FILE
-}
-
-# Renewed by progress only. A failed renewal is logged once per failure streak
-# (until a renewal works again) and does not change the run's result.
-upgrade_upgrade_hold_renew() {
-  local c="${UPGRADE_HOLD_CONTAINER:-}" file="${UPGRADE_HOLD_FILE:-}" expiry reason
-  [ -n "$file" ] || return 0
-  expiry=$(( $(date +%s) + ${HC_UPGRADE_HOLD_TTL:-1800} ))
-  if upgrade_upgrade_hold_write_file "$c" "$file" "$expiry"; then
-    UPGRADE_HOLD_RENEW_WARNED=""
-    if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
-      rm -f "$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
-    fi
-    return 0
-  fi
-  if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
-    [ ! -e "$UPGRADE_HOLD_WARN_FILE" ] || return 0
-  else
-    [ -z "${UPGRADE_HOLD_RENEW_WARNED:-}" ] || return 0
-  fi
-  UPGRADE_HOLD_RENEW_WARNED=1
-  export UPGRADE_HOLD_RENEW_WARNED
-  reason="${UPGRADE_HOLD_WRITE_ERROR:-unknown error}"
-  upgrade_log "${c:-upgrade}" "upgrade hold renewal failed: $reason"
-  if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
-    : >"$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
-  fi
+    [ "$attempt" -ge 3 ] || sleep 0.2
+  done
+  UPGRADE_HOLD_ACTION_RESULT=read-failed
+  UPGRADE_HOLD_ACTION_REASON="read failed"
   return 0
 }
 
-upgrade_upgrade_hold_release_file() {
-  local file="${1:-}" dir c="${UPGRADE_HOLD_CONTAINER:-}"
-  [ -n "$file" ] || return 0
-  dir="$(dirname "$file")"
-  if [ "${UPGRADE_NO_SUDO:-0}" = 1 ]; then
-    rm -f "$file" 2>/dev/null || true
-    rmdir "$dir" 2>/dev/null || true
-  else
-    _upgrade_sudo rm -f "$file" 2>/dev/null || true
-    rm -f "$file" 2>/dev/null || true
-    _upgrade_sudo rmdir "$dir" 2>/dev/null || true
-    rmdir "$dir" 2>/dev/null || true
+_upgrade_hold_resolve_file() {
+  local c="$1"
+  if [ -z "${UPGRADE_HOLD_FILE:-}" ] && [ -n "$c" ]; then
+    UPGRADE_HOLD_FILE="$(upgrade_upgrade_hold_file "$c" 2>/dev/null || true)"
   fi
-  if [ "${UPGRADE_HOLD_VIA:-host}" = exec ] && [ -n "$c" ]; then
-    _upgrade_docker exec -u 0 "$c" bash -c \
-      'rm -f /config/.dev-server/hc-upgrade-hold; rmdir /config/.dev-server 2>/dev/null || true' \
-      >/dev/null 2>&1 || true
+  if [ -n "${UPGRADE_HOLD_FILE:-}" ]; then export UPGRADE_HOLD_FILE; fi
+}
+
+upgrade_upgrade_hold_lost() {
+  if [ "${UPGRADE_HOLD_LOST:-0}" = 1 ]; then return 0; fi
+  [ -n "${UPGRADE_HOLD_LOST_FILE:-}" ] && [ -e "$UPGRADE_HOLD_LOST_FILE" ]
+}
+
+upgrade_upgrade_hold_mark_lost() {
+  local reason="${1:-unknown}" first=0
+  if [ -n "${UPGRADE_HOLD_LOST_FILE:-}" ]; then
+    if [ ! -e "$UPGRADE_HOLD_LOST_FILE" ]; then
+      printf '%s\n' "$reason" >"$UPGRADE_HOLD_LOST_FILE" 2>/dev/null || true
+      first=1
+    fi
+  elif [ "${UPGRADE_HOLD_LOST:-0}" != 1 ]; then
+    first=1
+  fi
+  UPGRADE_HOLD_LOST=1
+  if [ "$first" = 1 ]; then
+    upgrade_log "${UPGRADE_HOLD_CONTAINER:-upgrade}" "upgrade hold lost: $reason"
   fi
 }
 
-upgrade_upgrade_hold_active() {
-  local c="$1" file vol content
-  file="$(upgrade_upgrade_hold_file "$c")" || return 1
-  vol="$(dirname "$(dirname "$file")")"
-  if [ -d "$vol" ] && [ -r "$vol" ]; then
-    hc_upgrade_hold_active "$file" 2>/dev/null
-    return
+# Take a fresh hold before the old container is removed. A valid unexpired
+# hold of another run is never touched and returns 10.
+upgrade_upgrade_hold_take() {
+  local c="$1" own
+  UPGRADE_HOLD_WRITE_ERROR=""
+  own="${UPGRADE_HOLD_OWNER:-}"
+  if [ -z "$own" ]; then
+    UPGRADE_HOLD_WRITE_ERROR="missing upgrade hold owner"
+    return 1
   fi
-  content="$(_upgrade_docker exec "$c" cat /config/.dev-server/hc-upgrade-hold 2>/dev/null)" || return 1
-  content="${content//[[:space:]]/}"
-  case "$content" in
-    ''|*[!0-9]*) return 1 ;;
+  UPGRADE_HOLD_CONTAINER="$c"
+  export UPGRADE_HOLD_CONTAINER
+  _upgrade_hold_resolve_file "$c"
+  _upgrade_hold_action take "$c" "${UPGRADE_HOLD_FILE:-}" "$own"
+  case "$UPGRADE_HOLD_ACTION_RESULT" in
+    ok) return 0 ;;
+    conflict) return 10 ;;
+    write-failed)
+      UPGRADE_HOLD_WRITE_ERROR="${UPGRADE_HOLD_ACTION_REASON:-cannot write hold}"
+      return 1 ;;
+    *)
+      UPGRADE_HOLD_WRITE_ERROR="cannot read hold: ${UPGRADE_HOLD_ACTION_REASON:-unknown error}"
+      return 1 ;;
   esac
-  [ "${#content}" -le 15 ] || return 1
-  [ "$((10#$content))" -gt "$(date +%s)" ]
+}
+
+_upgrade_hold_clear_renew_warn() {
+  UPGRADE_HOLD_RENEW_WARNED=""
+  if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+    rm -f "$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
+  fi
+}
+
+# Renewed by progress only, and only while the hold is unexpired and its own.
+# A failed read is retried a few times; any other non-own state loses the hold
+# for good. A failed write while the hold is still valid and its own is not a
+# loss: log it once per failure streak and go on.
+upgrade_upgrade_hold_renew() {
+  local c="${UPGRADE_HOLD_CONTAINER:-}" own="${UPGRADE_HOLD_OWNER:-}"
+  local file="${UPGRADE_HOLD_FILE:-}" reason
+  upgrade_upgrade_hold_lost && return 1
+  if [ -z "$own" ]; then return 0; fi
+  if [ -z "$file" ] && [ -z "$c" ]; then return 0; fi
+  UPGRADE_HOLD_CONTAINER="$c"
+  export UPGRADE_HOLD_CONTAINER
+  _upgrade_hold_resolve_file "$c"
+  file="${UPGRADE_HOLD_FILE:-}"
+  _upgrade_hold_action renew "$c" "$file" "$own"
+  case "$UPGRADE_HOLD_ACTION_RESULT" in
+    ok)
+      _upgrade_hold_clear_renew_warn
+      return 0 ;;
+    write-failed)
+      if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+        [ ! -e "$UPGRADE_HOLD_WARN_FILE" ] || return 0
+      else
+        [ -z "${UPGRADE_HOLD_RENEW_WARNED:-}" ] || return 0
+      fi
+      UPGRADE_HOLD_RENEW_WARNED=1
+      export UPGRADE_HOLD_RENEW_WARNED
+      reason="${UPGRADE_HOLD_ACTION_REASON:-unknown error}"
+      upgrade_log "${c:-upgrade}" "upgrade hold renewal failed: $reason"
+      if [ -n "${UPGRADE_HOLD_WARN_FILE:-}" ]; then
+        : >"$UPGRADE_HOLD_WARN_FILE" 2>/dev/null || true
+      fi
+      return 0 ;;
+    lost)
+      upgrade_upgrade_hold_mark_lost "${UPGRADE_HOLD_ACTION_REASON:-unknown}"
+      return 1 ;;
+    *)
+      upgrade_upgrade_hold_mark_lost "${UPGRADE_HOLD_ACTION_REASON:-read failed}"
+      return 1 ;;
+  esac
+}
+
+# True only while the run still holds its hold; checks and renews otherwise.
+upgrade_upgrade_hold_check() {
+  upgrade_upgrade_hold_lost && return 1
+  upgrade_upgrade_hold_renew || return 1
+  ! upgrade_upgrade_hold_lost
+}
+
+upgrade_upgrade_hold_release_file() {
+  local file="${1:-${UPGRADE_HOLD_FILE:-}}" own="${UPGRADE_HOLD_OWNER:-}"
+  local c="${UPGRADE_HOLD_CONTAINER:-}"
+  [ -n "$own" ] || return 0
+  if [ -n "$file" ]; then UPGRADE_HOLD_FILE="$file"; fi
+  _upgrade_hold_action release "$c" "$file" "$own"
+  return 0
+}
+
+# True while the hold file carries any valid, unexpired hold (any owner).
+upgrade_upgrade_hold_active() {
+  local c="$1" file="${UPGRADE_HOLD_FILE:-}"
+  if [ -z "$file" ]; then
+    file="$(upgrade_upgrade_hold_file "$c" 2>/dev/null || true)"
+  fi
+  _upgrade_hold_action active "$c" "$file" "${UPGRADE_HOLD_OWNER:-}"
+  [ "$UPGRADE_HOLD_ACTION_RESULT" = ok ]
 }
 
 # _upgrade_hc_resume_record_file <container>: the volume resume record path.
@@ -364,6 +552,7 @@ _upgrade_write_resume_record() {
 upgrade_rekey_hc_resume_record() {
   local c="$1" work="$2"
   local file old="$work/hc-resume-record.old.json" new="$work/hc-resume-record.rekey.json" err="$work/hc-resume-record.err"
+  upgrade_upgrade_hold_lost && return 0
   file="$(_upgrade_hc_resume_record_file "$c")" || { echo "volume path unavailable" >&2; return 1; }
   if [ ! -e "$file" ] \
     && { [ "${UPGRADE_NO_SUDO:-0}" = 1 ] || ! _upgrade_sudo test -e "$file" 2>/dev/null; }; then
@@ -391,6 +580,7 @@ upgrade_rekey_hc_resume_record() {
 upgrade_rewrite_hc_resume_record() {
   local c="$1" u="$2" snap="$3" live="$4" nn="$5" work="$6"
   local file old="$work/hc-resume-record.old.json" new="$work/hc-resume-record.new.json" err="$work/hc-resume-record.err"
+  upgrade_upgrade_hold_lost && return 0
   [ -f "$snap" ] && [ -f "$live" ] && [ -f "$nn" ] || { echo "missing rewrite input" >&2; return 1; }
   file="$(_upgrade_hc_resume_record_file "$c")" || { echo "volume path unavailable" >&2; return 1; }
   if [ ! -e "$file" ] \
@@ -629,6 +819,7 @@ upgrade_save_herdr_layout() {
 # to <bk>/layout-errors.txt, for print-missing.
 upgrade_write_herdr_layout() {
   local c="$1" u="$2" bk="$3" snap="$4" live="$5" acked="$6"
+  upgrade_upgrade_hold_lost && return 0
   rm -f "$bk/layout-errors.txt"
   [ -f "$bk/herdr-layout.json" ] || return 0
   UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked" UPGRADE_LAYOUT_ERRORS="$bk/layout-errors.txt" \
@@ -1059,6 +1250,10 @@ for i in json.load(sys.stdin):
 
 upgrade_hc_outlive_flag() {
   local c="$1" u="$2"
+  if upgrade_upgrade_hold_lost; then
+    echo 0
+    return 0
+  fi
   if [ -n "${UPGRADE_HC_OUTLIVE_FLAG:-}" ]; then
     echo "$UPGRADE_HC_OUTLIVE_FLAG"
     return 0
@@ -1313,6 +1508,7 @@ _upgrade_launch_hc_row() {
     return "$UPGRADE_LAUNCH_BUILDER_NO_ARGV"
   fi
   upgrade_hc_core_running "$c" "$u" || return "$UPGRADE_LAUNCH_CORE_DOWN"
+  upgrade_upgrade_hold_check || return "$UPGRADE_LAUNCH_HOLD_LOST"
   run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config "$c" "${run_argv[@]}" 2>&1)" || run_rc=$?
   if [ "$run_rc" -ne 0 ]; then
     if [[ "$run_out" == *name_taken* ]] && [ -n "${UPGRADE_REVIVE_LIVE_FILE:-}" ] \
@@ -1359,6 +1555,7 @@ _upgrade_apply_missing_labels() {
   local c="$1" u="$2" addr="$3" kv
   shift 3
   [ -n "$addr" ] || return 0
+  upgrade_upgrade_hold_check || return 0
   if upgrade_hc_core_running "$c" "$u"; then
     for kv in "$@"; do
       [ -n "$kv" ] || continue
@@ -1445,9 +1642,10 @@ _upgrade_revive_settle_launched() {
   local dead row launch_rc
   dead="$(mktemp)"
   _upgrade_settle_batch "$c" "$u" "$launched" "$live" settle-dead-rows "$errors" >"$dead"
-  if [ -s "$dead" ]; then
+  if [ -s "$dead" ] && ! upgrade_upgrade_hold_lost; then
     while IFS= read -r row; do
       [ -n "$row" ] || continue
+      upgrade_upgrade_hold_check || break
       launch_rc="$UPGRADE_LAUNCH_OK"
       _upgrade_launch_hc_row "$c" "$u" "$snap_file" "$outlive" "$row" \
         fallback-cmd "$fallback_launched" "$errors" || launch_rc=$?
@@ -1519,6 +1717,7 @@ _upgrade_revive_launch_phase_row() {
 upgrade_revive_hc_agents() {
   local c="$1" u="$2" snap_file="$3" errors="$4" phase="$5"
   local row outlive live launched fallback_launched reserved claimed
+  if upgrade_upgrade_hold_lost; then return 0; fi
   _upgrade_revive_phase_setup "$c" "$u" outlive live launched fallback_launched
   reserved="$(mktemp)"
   claimed="$(mktemp)"
@@ -1531,7 +1730,7 @@ upgrade_revive_hc_agents() {
   upgrade_write_live_gets "$c" "$u" "$live"
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    upgrade_upgrade_hold_renew
+    if ! upgrade_upgrade_hold_check; then break; fi
     if _upgrade_revive_row_ready "$c" "$u" "$row" "$live"; then
       if _upgrade_revive_prelaunch_adopt "$c" "$u" "$row" "$live" \
         "$claimed" "$reserved" "$launched" "$fallback_launched"; then
@@ -1573,6 +1772,7 @@ upgrade_revive_attach_agents() {
   local row outlive live launched fallback_launched attach_plan resolved live_dirty=0
   local refresh_err
   local -a rewrite_args=()
+  if upgrade_upgrade_hold_lost; then return 0; fi
   if [ "$(python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" has-attach <"$snap_file")" != yes ]; then
     return 0
   fi
@@ -1589,7 +1789,7 @@ upgrade_revive_attach_agents() {
   fi
   while IFS= read -r row; do
     [ -n "$row" ] || continue
-    upgrade_upgrade_hold_renew
+    if ! upgrade_upgrade_hold_check; then break; fi
     if [ "$live_dirty" = 1 ] \
       && _upgrade_refresh_live_strict "$c" "$u" "$live" attach refresh_err; then
       python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" attach-sync "$attach_plan" "$live"

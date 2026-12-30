@@ -52,6 +52,9 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 deploy_docker() { _upgrade_docker "$@"; }
 STAMP="${UPGRADE_STAMP:-$(date +%Y%m%d-%H%M)}"
 BK="$(upgrade_backup_base "$C" "$STAMP")"
+UPGRADE_HOLD_OWNER="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+[ -n "$UPGRADE_HOLD_OWNER" ] || UPGRADE_HOLD_OWNER="run-$$-$(date +%s)"
+export UPGRADE_HOLD_OWNER
 
 log() { upgrade_log "$C" "$@"; }
 
@@ -104,19 +107,19 @@ FINAL_PLAN_FILE=""
 APPROVED_PLAN_WORK=""
 APPROVED_PLAN_COPY=""
 UPGRADE_HOLD_FILE=""
-UPGRADE_HOLD_DEFERRED=""
+UPGRADE_HOLD_TRIED=0
 DEPLOY_STARTED=0
 CONTAINER_ID_BEFORE=""
 HC_MACHINE_COMMANDS_PRINTED=0
 release_upgrade_hold() {
-  if [ -n "${UPGRADE_HOLD_FILE:-}" ]; then
-    upgrade_upgrade_hold_release_file "$UPGRADE_HOLD_FILE"
-    UPGRADE_HOLD_FILE=""
-  elif [ "${UPGRADE_HOLD_DEFERRED:-}" = 1 ] && [ -n "${C:-}" ]; then
-    local file
+  [ "${UPGRADE_HOLD_TRIED:-0}" = 1 ] || return 0
+  local file="${UPGRADE_HOLD_FILE:-}"
+  if [ -z "$file" ] && [ -n "${C:-}" ]; then
     file="$(upgrade_upgrade_hold_file "$C" 2>/dev/null || true)"
-    [ -n "$file" ] && upgrade_upgrade_hold_release_file "$file"
   fi
+  upgrade_upgrade_hold_release_file "$file"
+  UPGRADE_HOLD_FILE=""
+  UPGRADE_HOLD_TRIED=0
 }
 cleanup_work() {
   release_upgrade_hold
@@ -137,6 +140,59 @@ print_hc_machine_commands() {
   printf 'hc machine rm <machine-name>\n' >&3
   printf 'hc machine add %s@<host>:%s --name <machine-name>\n' "$U" "$port" >&3
 }
+wait_for_watcher_after_hold_loss() {
+  local c="$1" u="$2" snap="$3" live="$4" acked="$5"
+  local max="${UPGRADE_HOLD_LOST_WAIT_SEC:-600}" waited=0 clean=0 step rc out
+  local start now elapsed use_final=0 final_json="$PLAN_WORK/hold-wait-final.json"
+  case "$max" in ''|*[!0-9]*) max=600 ;; esac
+  if [ "${APPROVED_PLAN_SET:-0}" = 1 ] && [ -z "${final_count_error:-}" ] \
+    && [ -r "${APPROVED_PLAN_COPY:-}" ] && [ -r "${FINAL_PLAN_FILE:-}" ]; then
+    use_final=1
+  fi
+  start="$(date +%s)"
+  while :; do
+    upgrade_write_live_gets "$c" "$u" "$live"
+    if [ "$use_final" = 1 ]; then
+      rc=0
+      UPGRADE_LIVE_GETS_FILE="$live" \
+      UPGRADE_APPROVED_PLAN_FILE="$APPROVED_PLAN_COPY" \
+      UPGRADE_FINAL_PLAN_FILE="$FINAL_PLAN_FILE" \
+      UPGRADE_DOCKER_TOP_FILE="$BK/docker-top" \
+      UPGRADE_KEPLER_CSV="$BK/live-sessions.csv" \
+      UPGRADE_KEPLER_RESULT_FILE="$PLAN_WORK/kepler-revive-result.json" \
+      UPGRADE_KEPLER_REVIVED_LINE="${kepler_revived_line:-}" \
+        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" verify-final <"$snap" \
+        >"$final_json" 2>/dev/null || rc=$?
+      if [ "$rc" -le 1 ] \
+        && python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1], encoding="utf-8")).get("nn_ok") else 1)' \
+          "$final_json" 2>/dev/null; then
+        clean=$((clean + 1))
+      else
+        clean=0
+      fi
+    else
+      rc=0
+      out="$(UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked" \
+        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" verify-nn <"$snap" 2>/dev/null)" || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        clean=$((clean + 1))
+      else
+        clean=0
+      fi
+    fi
+    [ "$clean" -ge 2 ] && return 0
+    now="$(date +%s)"
+    elapsed=$((now - start))
+    if [ "$waited" -ge "$max" ] || [ "$elapsed" -ge "$max" ]; then return 0; fi
+    step=5
+    [ $((waited + step)) -le "$max" ] || step=$((max - waited))
+    [ $((elapsed + step)) -le "$max" ] || step=$((max - elapsed))
+    [ "$step" -gt 0 ] || return 0
+    sleep "$step"
+    waited=$((waited + step))
+  done
+}
+
 on_exit() {
   cleanup_work
   print_hc_machine_commands
@@ -384,6 +440,7 @@ fi
 fi
 
 export UPGRADE_HOLD_WARN_FILE="$PLAN_WORK/hold-renew-warn"
+export UPGRADE_HOLD_LOST_FILE="$PLAN_WORK/hold-lost"
 cd "$REPO"
 PINS=""
 if [ "${PIN_TOOLCHAIN:-0}" = 1 ]; then
@@ -401,9 +458,16 @@ deploy_approved=()
 # The hold exists before deploy can remove the old container, and is released
 # on every exit path from the traps above. Deploy writes it again right before
 # removal, so a volume path that fails here stops only if deploy reaches that
-# step without being able to write it.
-if ! upgrade_upgrade_hold_write "$C"; then
-  UPGRADE_HOLD_DEFERRED=1
+# step without being able to write it. Another run's unexpired hold stops the
+# upgrade with the same busy result and is left untouched.
+UPGRADE_HOLD_TRIED=1
+hold_rc=0
+upgrade_upgrade_hold_take "$C" || hold_rc=$?
+if [ "$hold_rc" -eq "$UPGRADE_RC_WAIT" ]; then
+  log "another upgrade holds it"
+  log "busy, nothing changed"
+  exit "$UPGRADE_RC_WAIT"
+elif [ "$hold_rc" -ne 0 ]; then
   log "upgrade hold: cannot write the hold yet; deploy writes it before removal"
 fi
 # A recreate replaces the container, so its id changes; unchanged prints nothing.
@@ -414,6 +478,7 @@ _upgrade_sudo env DEVSERVER_KILL_SESSIONS="$C" DEVSERVER_DEPLOY_SNAPSHOT="$BK" \
   DEVSERVER_ACK_UNREVIVABLE="${DEVSERVER_ACK_UNREVIVABLE:-}" \
   "${deploy_approved[@]}" \
   DEVSERVER_UPGRADE_SECOND_LOOK=1 \
+  DEVSERVER_UPGRADE_HOLD_OWNER="$UPGRADE_HOLD_OWNER" \
   DEPLOY_DIR="${DEPLOY_DIR:-/opt/dev-servers/deploy}" $PINS \
   "${deploy_cmd[@]}" >"$BK/deploy.log" 2>&1
 rc=$?
@@ -449,22 +514,22 @@ case "$rc" in
     _upgrade_docker inspect "$C" >/dev/null 2>&1 && upgrade_apply_runtime_limits "$C"
     exit "$UPGRADE_RC_DEPLOY" ;;
 esac
+UPGRADE_HOLD_CONTAINER="$C"
+export UPGRADE_HOLD_CONTAINER
 if [ -z "${UPGRADE_HOLD_FILE:-}" ]; then
-  if ! upgrade_upgrade_hold_write "$C"; then
-    log "upgrade hold: cannot write the hold after the recreate"
-    exit "$UPGRADE_RC_DEPLOY"
-  fi
-  UPGRADE_HOLD_DEFERRED=""
-else
-  upgrade_upgrade_hold_renew
+  UPGRADE_HOLD_FILE="$(upgrade_upgrade_hold_file "$C" 2>/dev/null || true)"
+  [ -z "$UPGRADE_HOLD_FILE" ] || export UPGRADE_HOLD_FILE
 fi
+upgrade_upgrade_hold_renew || true
 
 # The new core reuses old address numbers: under the hold, before the first
 # launch, give every record row a unique address it cannot hand out.
-record_rekey_err="$PLAN_WORK/hc-resume-record-rekey.err"
-if ! upgrade_rekey_hc_resume_record "$C" "$PLAN_WORK" 2>"$record_rekey_err"; then
-  record_rekey_reason="$(tr '\n' ' ' <"$record_rekey_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  log "resume record not rekeyed: ${record_rekey_reason:-unknown error}"
+if ! upgrade_upgrade_hold_lost; then
+  record_rekey_err="$PLAN_WORK/hc-resume-record-rekey.err"
+  if ! upgrade_rekey_hc_resume_record "$C" "$PLAN_WORK" 2>"$record_rekey_err"; then
+    record_rekey_reason="$(tr '\n' ' ' <"$record_rekey_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+    log "resume record not rekeyed: ${record_rekey_reason:-unknown error}"
+  fi
 fi
 
 final_count_error=""
@@ -509,7 +574,7 @@ if ! upgrade_hc_core_running "$C" "$U"; then
   log "hc revive skipped: hc core still down after boot wait (only the settings API background refresh may start the core; ADR-0022)"
 fi
 log "version $(_upgrade_docker exec "$C" cat /etc/dev-server-version 2>/dev/null || echo unknown)"
-upgrade_upgrade_hold_renew
+upgrade_upgrade_hold_renew || true
 
 acked_print=0
 # DEVSERVER_ACK_UNREVIVABLE is unset above when an approved plan is in use.
@@ -533,9 +598,11 @@ outlive=""
 upgrade_write_live_gets "$C" "$U" "$LIVE"
 while IFS=$'\t' read -r main space; do
   [ -n "$main" ] || continue
-  upgrade_upgrade_hold_renew
   if ! upgrade_hc_core_running "$C" "$U"; then
     continue
+  fi
+  if ! upgrade_upgrade_hold_check; then
+    break
   fi
   run_rc=0
   # shellcheck disable=SC2086
@@ -554,7 +621,7 @@ upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" rest
 
 # Attach rows point at other terminals' addresses; they launch last, at their targets' live addresses.
 upgrade_revive_attach_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl"
-upgrade_upgrade_hold_renew
+upgrade_upgrade_hold_check || true
 
 kepler_ok=1
 kepler_revived_line=""
@@ -581,7 +648,11 @@ fi
 
 upgrade_apply_runtime_limits "$C"
 
-upgrade_upgrade_hold_renew
+upgrade_upgrade_hold_renew || true
+if upgrade_upgrade_hold_lost; then
+  upgrade_upgrade_hold_release_file "${UPGRADE_HOLD_FILE:-}"
+  wait_for_watcher_after_hold_loss "$C" "$U" "$SNAP" "$LIVE" "$acked_print"
+fi
 upgrade_write_live_gets "$C" "$U" "$LIVE"
 approved_verified=0
 if [ "$APPROVED_PLAN_SET" = 1 ]; then
@@ -628,23 +699,26 @@ else
 fi
 # The resume record follows the revive: rewrite it from a strict live list
 # after N/N, keeping rows for sessions the final N/N reports missing. Any
-# earlier end or unreadable live list leaves the record as it was.
-record_live="$PLAN_WORK/hc-resume-record-live.json"
-record_nn="$PLAN_WORK/hc-resume-record-nn.json"
-record_err="$PLAN_WORK/hc-resume-record-rewrite.err"
-printf '%s' "$nn_out" >"$record_nn"
-record_reason=""
-if [ ! -s "$record_nn" ]; then
-  record_reason="no N/N result"
-elif ! upgrade_write_live_gets "$C" "$U" "$record_live" strict-skip-ended 2>"$record_err"; then
-  record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  [ -n "$record_reason" ] || record_reason="live list unreadable"
-elif ! upgrade_rewrite_hc_resume_record "$C" "$U" "$SNAP" "$record_live" "$record_nn" "$PLAN_WORK" 2>"$record_err"; then
-  record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
-  [ -n "$record_reason" ] || record_reason="rewrite failed"
-fi
-if [ -n "$record_reason" ]; then
-  log "resume record not rewritten: $record_reason"
+# earlier end or unreadable live list leaves the record as it was. A run that
+# lost its hold leaves the record to the watcher.
+if ! upgrade_upgrade_hold_lost; then
+  record_live="$PLAN_WORK/hc-resume-record-live.json"
+  record_nn="$PLAN_WORK/hc-resume-record-nn.json"
+  record_err="$PLAN_WORK/hc-resume-record-rewrite.err"
+  printf '%s' "$nn_out" >"$record_nn"
+  record_reason=""
+  if [ ! -s "$record_nn" ]; then
+    record_reason="no N/N result"
+  elif ! upgrade_write_live_gets "$C" "$U" "$record_live" strict-skip-ended 2>"$record_err"; then
+    record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+    [ -n "$record_reason" ] || record_reason="live list unreadable"
+  elif ! upgrade_rewrite_hc_resume_record "$C" "$U" "$SNAP" "$record_live" "$record_nn" "$PLAN_WORK" 2>"$record_err"; then
+    record_reason="$(tr '\n' ' ' <"$record_err" 2>/dev/null | sed 's/[[:space:]]*$//')"
+    [ -n "$record_reason" ] || record_reason="rewrite failed"
+  fi
+  if [ -n "$record_reason" ]; then
+    log "resume record not rewritten: $record_reason"
+  fi
 fi
 # Every restored row carries its snapshot labels; a label that is not back is
 # a layout failure (41), not a missing session.
@@ -654,16 +728,19 @@ else
   upgrade_write_label_errors "$BK" "$SNAP" "$LIVE" "$acked_print"
 fi
 # Every hc row is back: the app's layout document follows them to their live addresses.
+# A run that lost its hold writes no layout document: the watcher owns it.
 if [ "$approved_verified" = 1 ]; then
-  while IFS= read -r line; do log "$line"; done \
-    < <(UPGRADE_APPROVED_PLAN_FILE="$APPROVED_PLAN_COPY" UPGRADE_FINAL_PLAN_FILE="$FINAL_PLAN_FILE" \
-        UPGRADE_DOCKER_TOP_FILE="$BK/docker-top" \
-        upgrade_write_herdr_layout "$C" "$U" "$BK" "$SNAP" "$LIVE" "$acked_print")
+  if ! upgrade_upgrade_hold_lost; then
+    while IFS= read -r line; do log "$line"; done \
+      < <(UPGRADE_APPROVED_PLAN_FILE="$APPROVED_PLAN_COPY" UPGRADE_FINAL_PLAN_FILE="$FINAL_PLAN_FILE" \
+          UPGRADE_DOCKER_TOP_FILE="$BK/docker-top" \
+          upgrade_write_herdr_layout "$C" "$U" "$BK" "$SNAP" "$LIVE" "$acked_print")
+  fi
   approved_line="$(python3 -c 'import json,sys
 print(json.load(open(sys.argv[1], encoding="utf-8")).get("approved_losses_line") or "", end="")' \
     "$PLAN_WORK/final-verify.json")"
   [ -n "$approved_line" ] && printf '%s\n' "$approved_line"
-else
+elif ! upgrade_upgrade_hold_lost; then
   while IFS= read -r line; do log "$line"; done \
     < <(upgrade_write_herdr_layout "$C" "$U" "$BK" "$SNAP" "$LIVE" "$acked_print")
 fi

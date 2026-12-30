@@ -307,7 +307,7 @@ case "${1:-}" in
     fi
     if [ -f "$FIX/fixtures/expire_upgrade_hold_during_build" ]; then
       mkdir -p "$FIX/vol/.dev-server"
-      printf '%s\n' "$(( $(date +%s) - 10 ))" >"$FIX/vol/.dev-server/hc-upgrade-hold"
+      printf '%s %s\n' "$(( $(date +%s) - 10 ))" old-owner >"$FIX/vol/.dev-server/hc-upgrade-hold"
     fi
     exit 0
     ;;
@@ -1061,7 +1061,8 @@ cat >"$FIX/hold-probe-deploy.sh" <<EOS
 #!/usr/bin/env bash
 hold="$FIX/vol/.dev-server/hc-upgrade-hold"
 if [ -f "\$hold" ]; then
-  printf 'present %s %s\n' "\$(cat "\$hold")" "\$(date +%s)" >"$FIX/hold-probe"
+  hold_line="\$(cat "\$hold")"
+  printf 'present %s %s\n' "\$hold_line" "\$(date +%s)" >"$FIX/hold-probe"
 else
   printf 'missing\n' >"$FIX/hold-probe"
 fi
@@ -1071,9 +1072,10 @@ chmod +x "$FIX/hold-probe-deploy.sh"
 rm -f "$FIX/hold-probe"
 rc=0
 out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-probe-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
-read -r hold_seen hold_expiry hold_now <"$FIX/hold-probe" 2>/dev/null || hold_seen=missing
+read -r hold_seen hold_expiry hold_owner hold_now <"$FIX/hold-probe" 2>/dev/null || hold_seen=missing
 [ "$rc" -eq 0 ] && [ "$hold_seen" = present ] \
   && [ "$hold_expiry" -gt "$hold_now" ] && [ "$hold_expiry" -le $((hold_now + 1800)) ] \
+  && [[ "$hold_owner" =~ ^[A-Za-z0-9._-]+$ ]] \
   && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
   && ok "upgrade hold exists in the volume before deploy and is released on exit" \
   || bad "hold probe rc=$rc seen=[$hold_seen] expiry=[${hold_expiry:-}] now=[${hold_now:-}] hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
@@ -1143,9 +1145,10 @@ out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-kill-deploy.sh" run_upgrade .env.fake dev-b
 hold_file="$FIX/vol/.dev-server/hc-upgrade-hold"
 hold_ok=0
 if [ -f "$hold_file" ]; then
-  expiry="$(cat "$hold_file")"
+  read -r expiry hold_owner <"$hold_file"
   now="$(date +%s)"
-  [ "$expiry" -gt "$now" ] && [ "$expiry" -le $((now + 1800)) ] && hold_ok=1
+  [ "$expiry" -gt "$now" ] && [ "$expiry" -le $((now + 1800)) ] \
+    && [[ "$hold_owner" =~ ^[A-Za-z0-9._-]+$ ]] && hold_ok=1
 fi
 [ "$rc" -ne 0 ] && grep -q recreated "$FIX/deploy.record" && [ "$hold_ok" -eq 1 ] \
   && ok "a killed upgrade leaves a hold that expires within 30 minutes" \
@@ -1164,7 +1167,6 @@ jq -nc --arg sp "$sp_default" '{rows:[{address:"t1",agent:"claude",session_id:"s
 cat >"$FIX/hold-renew-deploy.sh" <<EOS
 #!/usr/bin/env bash
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
-printf '%s\n' "\$(( \$(date +%s) - 10 ))" >"$FIX/vol/.dev-server/hc-upgrade-hold"
 exit 0
 EOS
 chmod +x "$FIX/hold-renew-deploy.sh"
@@ -1515,7 +1517,7 @@ jq -e '(.rows | length) == 3
   && [ "$(cat "$FIX/fixtures/hc/run.log" 2>/dev/null | head -n1)" = "t2" ] \
   && ok "killed after a launch at an old address of a row not yet launched; all rows rekeyed" \
   || bad "kill reuse pre rc=$rc rekey=$rekey_ok mode=$(stat -c '%a' "$record_file" 2>/dev/null) record=$(cat "$record_file" 2>/dev/null) runs=$(tr '\n' '|' <"$FIX/fixtures/hc/run.log" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
-printf '%s\n' "$(( $(date +%s) - 10 ))" >"$FIX/vol/.dev-server/hc-upgrade-hold"
+printf '%s %s\n' "$(( $(date +%s) - 10 ))" old-owner >"$FIX/vol/.dev-server/hc-upgrade-hold"
 rm -f "$FIX/fixtures/hc/run_addrs"
 : >"$FIX/fixtures/hc/send.log"
 resume_record_tick
@@ -5912,10 +5914,18 @@ set -u
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
 # Test the guard's own post-recreate N/N path, which the hold otherwise skips.
-rm -f "$FIX/vol/.dev-server/hc-upgrade-hold"
+# Hide the hold only from the guard, then restore it for the upgrade.
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/guard-hold.saved"
+cp "\$hold" "\$saved" 2>/dev/null || true
+rm -f "\$hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
-DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+rc=0
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || rc=\$?
+if [ -s "\$saved" ]; then mkdir -p "$FIX/vol/.dev-server"; cp "\$saved" "\$hold"; fi
+rm -f "\$saved"
+exit \$rc
 EOS
 chmod +x "$FIX/deploy-guard-51.sh"
 
@@ -6176,10 +6186,18 @@ set -u
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
 # Test the guard's own post-recreate N/N path, which the hold otherwise skips.
-rm -f "$FIX/vol/.dev-server/hc-upgrade-hold"
+# Hide the hold only from the guard, then restore it for the upgrade.
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/guard-hold.saved"
+cp "\$hold" "\$saved" 2>/dev/null || true
+rm -f "\$hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[{address:"s1"},{address:"c1"}]}' >"$FIX/fixtures/hc/ls.json"
-DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+rc=0
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || rc=\$?
+if [ -s "\$saved" ]; then mkdir -p "$FIX/vol/.dev-server"; cp "\$saved" "\$hold"; fi
+rm -f "\$saved"
+exit \$rc
 EOS
 chmod +x "$FIX/deploy-guard-half.sh"
 : >"$FIX/fixtures/hc/calls.log"
@@ -8496,11 +8514,11 @@ rm -f "$FIX/fixtures/hold-at-remove"
 rc=0
 out="$(real_deploy_upgrade "$FIX/plans/hold-renew-during-deploy.json")" || rc=$?
 hold_at_remove="$(cat "$FIX/fixtures/hold-at-remove" 2>/dev/null || true)"
-rem_expiry="${hold_at_remove%% *}"
-rem_now="${hold_at_remove#* }"
+read -r rem_expiry rem_owner rem_now <<<"$hold_at_remove"
 [ "$rc" -eq 0 ] && grep -q '^build ' "$FIX/fixtures/docker.log" \
   && grep -q '^rm -f dev-box' "$FIX/fixtures/docker.log" \
   && [ "$hold_at_remove" != missing ] && [ -n "$rem_expiry" ] \
+  && [[ "$rem_owner" =~ ^[A-Za-z0-9._-]+$ ]] \
   && [ "$rem_expiry" -gt "$rem_now" ] && [ "$rem_expiry" -le $((rem_now + 1800)) ] \
   && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
   && ok "upgrade hold is renewed after a slow build, before the old container is removed" \
