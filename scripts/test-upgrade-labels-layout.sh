@@ -177,10 +177,12 @@ doc_term="$(jq -r '.value.spaces[0].tabs[0].root.children[0].content.terminal' "
   && ok "launched row carries where, title, herdr.space and herdr.tab; layout follows it" \
   || bad "launched labels rc=$rc addr=$addr labels=$labels doc=$doc_term out=$out"
 
-echo "== herdr.seen is restored on launch but not checked at the end =="
+echo "== herdr.seen is restored on launch but changed or missing at the check exits 0 =="
 reset_fixtures
-add_live_term t1 work /config/wt '["claude","--resume","s1"]' \
+add_live_term t1 work-one /config/wt '["claude","--resume","s1"]' \
   '{"herdr.space":"spA","herdr.tab":"tbA","where":"worktree","herdr.seen":"v1"}'
+add_live_term t2 work-two /config/wt '["claude","--resume","s2"]' \
+  '{"herdr.space":"spA","herdr.tab":"tbB","where":"worktree","herdr.seen":"v1"}'
 seed_layout t1
 write_clear_deploy
 mv "$BIN/hc" "$BIN/hc.impl"
@@ -189,10 +191,13 @@ cat >"$BIN/hc" <<EOS
 if [ "\${1:-}" = run ]; then
   out="\$("$BIN/hc.impl" "\$@")"; rc=\$?
   if [ "\$rc" -eq 0 ]; then
-    for f in "$HC_FIX/get/"*.json; do
-      [ -f "\$f" ] || continue
+    addr="\$(printf '%s\n' "\$out" | sed -n 's/.*"address":"\([^"]*\)".*/\1/p' | tail -n 1)"
+    f="$HC_FIX/get/\$addr.json"
+    if [ "\$addr" = t-run-1 ]; then
+      jq '.labels["herdr.seen"]="app-seen-2"' "\$f" >"\$f.tmp" && mv "\$f.tmp" "\$f"
+    else
       jq 'del(.labels["herdr.seen"])' "\$f" >"\$f.tmp" && mv "\$f.tmp" "\$f"
-    done
+    fi
   fi
   printf '%s\n' "\$out"
   exit "\$rc"
@@ -202,15 +207,17 @@ EOS
 chmod +x "$BIN/hc"
 rc=0
 out="$(run_upgrade "$FIX/deploy-clear.sh" .env.fake dev-box dev 2>&1)" || rc=$?
-addr="$(jq -r '.terminals[0].address' "$HC_FIX/ls.json" 2>/dev/null)"
-seen_run="$(grep -c -- '^run .*--label herdr.seen=' "$HC_FIX/calls.log" || true)"
-seen_live="$(jq -r '.labels["herdr.seen"] // empty' "$HC_FIX/get/$addr.json" 2>/dev/null)"
-other="$(jq -r '.labels.where // empty' "$HC_FIX/get/$addr.json" 2>/dev/null)"
-[ "$rc" -eq 0 ] && [ -n "$addr" ] && [ "$seen_run" -ge 1 ] && [ -z "$seen_live" ] \
-  && [ "$other" = "worktree" ] \
+a1="$(jq -r '.terminals[0].address' "$HC_FIX/ls.json" 2>/dev/null)"
+a2="$(jq -r '.terminals[1].address' "$HC_FIX/ls.json" 2>/dev/null)"
+seen_runs="$(grep -c -- '^run .*--label herdr.seen=v1 ' "$HC_FIX/calls.log" || true)"
+seen_changed="$(jq -r '.labels["herdr.seen"] // empty' "$HC_FIX/get/$a1.json" 2>/dev/null)"
+seen_missing="$(jq -r '.labels["herdr.seen"] // empty' "$HC_FIX/get/$a2.json" 2>/dev/null)"
+other="$(jq -r '.labels.where // empty' "$HC_FIX/get/$a1.json" 2>/dev/null)"
+[ "$rc" -eq 0 ] && [ "$a1" = t-run-1 ] && [ "$a2" = t-run-2 ] && [ "$seen_runs" -eq 2 ] \
+  && [ "$seen_changed" = "app-seen-2" ] && [ -z "$seen_missing" ] && [ "$other" = "worktree" ] \
   && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
-  && ok "herdr.seen is passed on hc run and its removal does not fail the label check" \
-  || bad "herdr.seen rc=$rc addr=$addr run=$seen_run live=$seen_live where=$other out=$out"
+  && ok "herdr.seen is passed on hc run; changed or missing at the check still exits 0" \
+  || bad "herdr.seen rc=$rc a1=$a1 a2=$a2 runs=$seen_runs changed=$seen_changed missing=$seen_missing where=$other out=$out"
 
 echo "== adopted row keeps every snapshot label and layout points at its live terminal =="
 reset_fixtures
