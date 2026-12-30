@@ -904,6 +904,22 @@ id, agent, name and folder, with 0 and with 40, and the line is left out
 when there are none; a copied handoff file is not a loss. Without the flag,
 the ack and the count stay as before.
 
+After a recreate the instance has a new hc core id, so a host that had it in
+`hc machine` refuses to talk to it. On every exit after a recreate (success,
+failure or a signal), `upgrade-instance.sh` prints two commands and does not
+run them. Run them on the host that holds the old hc machine entry:
+
+```bash
+hc machine rm <machine-name>
+hc machine add <user>@<host>:<port> --name <machine-name>
+```
+
+The script fills in the linux user and, when the env file gives
+`DEVSERVER_PORT`, the SSH port; replace `<machine-name>` with the name shown by
+`hc machine ls` and `<host>` with the host ssh uses to reach the server (an ssh
+config `Host` alias can replace `user@host:port` as the add target). A run that
+did not recreate the container prints neither command.
+
 Herdr worktrees must receive `herdr.space` and `herdr.tab` at
 `hc run` time so they nest under repo spaces in the app. `upgrade-instance.sh`
 passes its backup directory to `deploy.sh` as `DEVSERVER_DEPLOY_SNAPSHOT`.
