@@ -816,6 +816,96 @@ def row_resume_id(row: dict[str, Any]) -> str | None:
     return row.get("resume_id") or row.get("session_id") or parse_resume(row.get("argv") or [])
 
 
+def row_has_own_name(row: dict[str, Any]) -> bool:
+    name = row.get("name")
+    return isinstance(name, str) and name != ""
+
+
+def row_match_requires_labels(row: dict[str, Any]) -> bool:
+    """Only an unnamed row without a resume id compares Herdr labels."""
+    return not row_has_own_name(row) and not row_resume_id(row)
+
+
+def _row_program(row: dict[str, Any]) -> tuple[str, bool]:
+    """The program the row runs, and whether it is a shell."""
+    agent = str(row.get("agent") or "")
+    if agent == "shell":
+        return "", True
+    argv = list(row.get("argv") or [])
+    prog = effective_agent_name(argv) if argv else agent
+    if prog == "shell":
+        return "", True
+    return prog, prog in SHELLS
+
+
+def row_matches_terminal(
+    row: dict[str, Any],
+    terminal: dict[str, Any],
+    *,
+    argv: list[str] | None = None,
+    check_labels: bool | None = None,
+) -> bool:
+    """Shared same-session identity rule (spec #45 decision 6).
+
+    Same folder and same program: the resume id when the row has one, else the
+    snapshot/launched argv equality selected by select_live_terminal. A row
+    with its own name also requires the live terminal name, and then Herdr
+    labels are not identity. An unnamed row without a resume id keeps the
+    label match. A name alone never proves a session.
+    """
+    targv = list(argv) if argv is not None else terminal_argv(terminal)
+    resume_id = row_resume_id(row)
+    scwd = row.get("cwd") or ""
+    tcwd = terminal_cwd(terminal)
+    if scwd:
+        if tcwd != scwd:
+            return False
+    elif not resume_id:
+        return False
+    row_name = row.get("name") if isinstance(row.get("name"), str) else ""
+    if row_name:
+        live_name = terminal.get("name") if isinstance(terminal.get("name"), str) else ""
+        if live_name != row_name:
+            return False
+    row_prog, row_is_shell = _row_program(row)
+    live_prog = effective_agent_name(targv)
+    live_is_shell = is_shell_name(live_prog) or basename_cmd(targv) in SHELLS
+    if row_is_shell:
+        if not live_is_shell:
+            return False
+    elif row_prog:
+        if _AGENT_ALIASES.get(live_prog, live_prog) != _AGENT_ALIASES.get(row_prog, row_prog):
+            return False
+    if resume_id and parse_resume(targv) != resume_id:
+        return False
+    want_labels = row_match_requires_labels(row) if check_labels is not False else False
+    if want_labels and not labels_match(row.get("labels"), labels_from_terminal(terminal)):
+        return False
+    return True
+
+
+def match_row_to_live(
+    live_gets: dict[str, dict[str, Any]],
+    row: dict[str, Any],
+    *,
+    check_labels: bool | None = None,
+) -> str | None:
+    """The live address for a row under the shared same-session identity rule."""
+    try:
+        launched = launch_argv(row)
+    except LaunchArgvError:
+        launched = None
+    return select_live_terminal(
+        live_gets,
+        matches=lambda argv, t: row_matches_terminal(
+            row, t, argv=argv, check_labels=check_labels
+        ),
+        resume_id=row_resume_id(row),
+        exact_argv=list(row.get("argv") or []),
+        launched_argv=launched,
+    )
+
+
 class RowSpecificity(NamedTuple):
     """Claim order for live-terminal matching: resume id, Herdr labels, unchanged launch argv."""
 
