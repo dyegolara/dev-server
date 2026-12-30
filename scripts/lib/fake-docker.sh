@@ -146,6 +146,12 @@ case "\${1:-}" in
       cat)
         case "\${inner[1]:-}" in
           /etc/dev-server-version) printf '%s\n' "\$VERSION" ;;
+          /run/dev-server/settings-api-status.json)
+            if [ -f "\$FIX/fixtures/settings-api-status.json" ]; then
+              cat "\$FIX/fixtures/settings-api-status.json"
+            else
+              printf '%s\n' '{"ok":true,"savedRevision":0,"publishedRevision":0,"hcRefresh":{"state":"applied","reason":null}}'
+            fi ;;
         esac
         exit 0 ;;
       pgrep)
