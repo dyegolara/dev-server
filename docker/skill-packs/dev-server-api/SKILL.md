@@ -48,8 +48,9 @@ and it has full access.
 
 The read token prevents accidents only: it is not a security boundary inside
 the container, because the dev user has `sudo`, so an agent that sets out to
-read the admin token can. Never print a token or provider key, and never copy
-one into a file in the home.
+read the admin token can. Never print any token or provider key. The read
+token may live in the client config created by the registration command; the
+admin token and provider keys are never printed or copied into home files.
 
 ## REST example
 
@@ -90,8 +91,10 @@ opencode mcp add --global --url http://127.0.0.1:7322/mcp \
   --header "Authorization=Bearer $(cat /run/dev-server/api-read-token)" dev-server
 ```
 
-Registration stores the read token in the client's config in the volume; re-run
-the command if the read token changes.
+Registration stores the read token in the client's config in the volume. That
+is expected: the read token prevents accidents only and is not a security
+boundary inside the container, because the dev user has `sudo`. Re-run the
+command if the read token changes.
 
 ## Changing settings
 

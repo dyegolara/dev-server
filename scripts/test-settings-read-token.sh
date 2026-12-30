@@ -605,6 +605,17 @@ grep -qi 'accidents' "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" \
 grep -qi 'not a security boundary' "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" \
   && ok "environment skill says the read token is not a security boundary" \
   || bad "environment skill does not call the read token not a security boundary"
+if tr '\n' ' ' < "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" | tr -s ' ' \
+   | grep -qF 'The read token may live in the client config created by the registration commands in the `dev-server-api` skill; the admin token and provider keys are never printed or copied into home files.'; then
+  ok "environment skill allows the read token in client config and keeps the admin token and provider keys out of home files"
+else
+  bad "environment skill does not align read-token storage with client registration"
+fi
+if tr '\n' ' ' < "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" | grep -qiF 'copy keys or either API token into files in the home'; then
+  bad "environment skill still has a blanket home-file ban that contradicts client registration"
+else
+  ok "environment skill has no blanket home-file ban that contradicts client registration"
+fi
 check_doc "docs/PITFALLS.md documents the read token, path, 403, MCP reads and sudo limit" \
   "$DIR/docs/PITFALLS.md" "DEVSERVER_API_READ_TOKEN" \
   "/run/dev-server/api-read-token" "403" "sudo" "read-only MCP tools"

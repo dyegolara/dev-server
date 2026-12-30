@@ -72,6 +72,16 @@ if [ -f "$SKILL" ]; then
   has_i "$SKILL" 'dev user has' \
     "skill says the dev user has sudo"
   has "$SKILL" 'sudo' "skill names sudo as the boundary gap"
+  if tr '\n' ' ' < "$SKILL" | tr -s ' ' | grep -qF 'The read token may live in the client config created by the registration command; the admin token and provider keys are never printed or copied into home files.'; then
+    ok "skill allows the read token in the client config and keeps the admin token and provider keys out of home files"
+  else
+    bad "skill does not align read-token storage with client registration"
+  fi
+  if tr '\n' ' ' < "$SKILL" | grep -qiF 'never copy one into a file in the home'; then
+    bad "skill still has a blanket home-file ban that contradicts client registration"
+  else
+    ok "skill has no blanket home-file ban that contradicts client registration"
+  fi
 
   echo "== REST and MCP examples =="
   has "$SKILL" 'curl -sS http://127.0.0.1:7322/v1/settings' \
@@ -90,6 +100,10 @@ if [ -f "$SKILL" ]; then
     "skill says settings change only when the user asks"
   has "$SKILL" 'does not edit agent configs' \
     "skill says agent configs are not edited"
+  has "$SKILL" "Registration stores the read token in the client's config in the volume" \
+    "skill says registration stores the read token in the client config in the volume"
+  has "$SKILL" 'is expected: the read token prevents accidents only' \
+    "skill says storing the read token in the client config is expected"
   has "$SKILL" 'claude mcp add --scope user --transport http dev-server http://127.0.0.1:7322/mcp' \
     "skill gives the Claude Code registration command"
   has "$SKILL" 'opencode mcp add --global --url http://127.0.0.1:7322/mcp' \
