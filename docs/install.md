@@ -31,6 +31,8 @@ You need:
 
 3. Read the comments in `.env.example` for the remaining variables and the sections below. Keep the settings file out of git.
 
+A value line in a settings file cannot have a comment after the value. Docker keeps everything after `=` as part of the value, so the container receives the comment and fails to start. Put comments on their own line above the variable.
+
 ## Keys and secrets
 
 1. Create a directory for your keys:

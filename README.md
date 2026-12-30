@@ -49,7 +49,7 @@ You need:
 	./scripts/deploy.sh .env.my-server user@host    # on another host
 	```
 
-5. Connect, and check that everything works:
+5. Connect, and check that everything works. The first start can take about a minute before SSH answers:
 
 	```bash
 	ssh -p 2222 ana@localhost

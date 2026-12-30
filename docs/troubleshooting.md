@@ -18,6 +18,14 @@ Use this guide to match a symptom to its cause and its fix. Each entry names the
 
 **Fix.** Edit `/config/.ssh/authorized_keys` in the volume, or remove the file and recreate the container so the entrypoint imports `DEVSERVER_AUTHORIZED_KEYS_B64` again.
 
+## SSH refuses the connection after a deploy
+
+**Symptom.** `scripts/deploy.sh` finishes, but `ssh` gets `Connection refused` and the container restarts in a loop.
+
+**Cause.** A comment after a value in the settings file reaches the container and prevents startup. `scripts/deploy.sh` sources the settings file, so the deploy sees the value without the comment, while Docker keeps everything after `=` as part of the value. For example, `DEVSERVER_UID=1000 # uid` gives the container an invalid user ID.
+
+**Fix.** Run `docker logs <container>` to see the startup error. Move each comment to its own line above the variable in the settings file, then redeploy. See [Create the settings file](install.md#create-the-settings-file).
+
 ## DNS lookups are slow at the start of a session
 
 **Symptom.** The first HTTPS request in a session takes 3 seconds or more.
