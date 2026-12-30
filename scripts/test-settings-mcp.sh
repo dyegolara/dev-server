@@ -413,17 +413,46 @@ if start_server "$ROOT1" "$LOG1" \
   DEVSERVER_API_TOKEN="$ADMIN_MARKER" \
   DEVSERVER_API_READ_TOKEN="$READ_MARKER"; then
 
-  http_request POST /mcp - "$FIX/req/tools-list-modern.json" \
-    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
-  [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
-    && ok "POST /mcp without token -> 401 with empty body" \
-    || bad "POST /mcp without token: code=$HTTP_CODE size=$(body_size)"
+  for token_case in missing wrong read admin; do
+    case "$token_case" in
+      missing) token_value="-" ;;
+      wrong) token_value="$WRONG_MARKER" ;;
+      read) token_value="$READ_MARKER" ;;
+      admin) token_value="$ADMIN_MARKER" ;;
+    esac
+    http_request POST /mcp "$token_value" "$FIX/req/tools-list-modern.json" \
+      'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
+    case "$token_case" in
+      missing|wrong)
+        [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+          && ok "POST /mcp with $token_case token and no Origin -> 401 with empty body" \
+          || bad "POST /mcp $token_case token no Origin: code=$HTTP_CODE size=$(body_size)"
+        ;;
+      read|admin)
+        [ "$HTTP_CODE" = 200 ] \
+          && jq -e '.result.tools | type == "array"' "$HTTP_BODY" >/dev/null 2>&1 \
+          && ok "POST /mcp with $token_case token and no Origin -> 200 tools/list" \
+          || bad "POST /mcp $token_case token no Origin: code=$HTTP_CODE body=$(head -c 200 "$HTTP_BODY" 2>/dev/null)"
+        ;;
+    esac
 
-  http_request POST /mcp "$WRONG_MARKER" "$FIX/req/tools-list-modern.json" \
-    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
-  [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
-    && ok "POST /mcp with wrong token -> 401 with empty body" \
-    || bad "POST /mcp wrong token: code=$HTTP_CODE size=$(body_size)"
+    http_request POST /mcp "$token_value" "$FIX/req/tools-list-modern.json" \
+      'Origin: http://example.test' \
+      'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
+    case "$token_case" in
+      missing|wrong)
+        [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+          && ok "POST /mcp with $token_case token and Origin -> 401 with empty body" \
+          || bad "POST /mcp $token_case token with Origin: code=$HTTP_CODE size=$(body_size)"
+        ;;
+      read|admin)
+        [ "$HTTP_CODE" = 403 ] \
+          && jq -e '. == {error: "forbidden"}' "$HTTP_BODY" >/dev/null 2>&1 \
+          && ok "POST /mcp with $token_case token and Origin -> 403 without processing" \
+          || bad "POST /mcp $token_case token with Origin: code=$HTTP_CODE body=$(head -c 200 "$HTTP_BODY" 2>/dev/null)"
+        ;;
+    esac
+  done
 
   http_request GET /mcp - ""
   [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
@@ -440,24 +469,10 @@ if start_server "$ROOT1" "$LOG1" \
     && ok "DELETE /mcp with token -> 405" \
     || bad "DELETE /mcp: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
 
-  http_request POST /mcp "$READ_MARKER" "$FIX/req/tools-list-modern.json" \
-    'Origin: http://example.test' \
-    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
-  [ "$HTTP_CODE" = 403 ] \
-    && ok "POST /mcp with Origin -> 403" \
-    || bad "POST /mcp with Origin: code=$HTTP_CODE"
-
   http_request GET /mcp "$ADMIN_MARKER" "" 'Origin: http://example.test'
   [ "$HTTP_CODE" = 403 ] \
     && ok "GET /mcp with Origin -> 403" \
     || bad "GET /mcp with Origin: code=$HTTP_CODE"
-
-  http_request POST /mcp - "$FIX/req/tools-list-modern.json" \
-    'Origin: http://example.test' \
-    'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
-  [ "$HTTP_CODE" = 403 ] \
-    && ok "POST /mcp with Origin and no token -> 403" \
-    || bad "POST /mcp with Origin and no token: code=$HTTP_CODE"
 
   # ---- 2. legacy initialize handshakes ------------------------------------
   echo "== legacy initialize handshakes =="
