@@ -40,14 +40,39 @@ for tool in opencode pi grok claude copilot hermes codex; do
   printf '#!/bin/sh\nexit 1\n' > "$FIX/cleanbin/$tool"
   chmod 755 "$FIX/cleanbin/$tool"
 done
-cat > "$FIX/hc-ok" <<'SH'
+cat > "$FIX/hc-ok" <<SH
 #!/bin/sh
-case "${1:-}" in
-  ls) printf '{"terminals":[]}\n'; exit 0 ;;
+case "\${1:-}" in
+  ls)
+    if [ -f "$FIX/hc-ls-fail" ]; then
+      printf 'hc fixture down\n' >&2
+      exit 1
+    fi
+    if [ -f "$FIX/hc-ls.json" ]; then
+      cat "$FIX/hc-ls.json"
+    else
+      printf '{"terminals":[]}\n'
+    fi
+    exit 0
+    ;;
+  get)
+    addr="\${2:-}"
+    if [ -f "$FIX/hc-get/\$addr.json" ]; then
+      cat "$FIX/hc-get/\$addr.json"
+      exit 0
+    fi
+    printf 'hc: address not found\n' >&2
+    exit 1
+    ;;
+  read)
+    printf '{"text":"","complete":true,"how":"stitched"}\n'
+    exit 0
+    ;;
   *) exit 1 ;;
 esac
 SH
 chmod 755 "$FIX/hc-ok"
+mkdir -p "$FIX/hc-get"
 printf '2.5.0\n' > "$FIX/version"
 
 ADMIN_MARKER='admin-marker-fixture-96'
@@ -56,8 +81,9 @@ WRONG_MARKER='wrong-marker-fixture-96'
 ARG_MARKER='argument-marker-fixture-96'
 BODY_MARKER='body-marker-fixture-96'
 UNKNOWN_MARKER='unknown-tool-marker-fixture-96'
+KEY_MARKER='sk-provider-key-marker-fixture-97'
 SENSITIVE+=("$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
-  "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER")
+  "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" "$KEY_MARKER")
 
 # ---- HTTP helpers -----------------------------------------------------------
 ACTIVE_PID=""
@@ -66,10 +92,12 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 
 start_server() { # <root> <log> [env assignment...]
   local root="$1" log="$2"
+  local models_url="${TEST_MODELS_URL:-http://127.0.0.1:9/api.json}"
+  local path_env="${TEST_PATH_ENV:-$FIX/cleanbin:/usr/bin:/bin}"
   shift 2
   settings_api_start ACTIVE_PID PORT "$log" "$NODE_BIN" "$DIR/docker/settings-api/server.mjs" \
     HOME="$FIX/home" \
-    PATH="$FIX/cleanbin:/usr/bin:/bin" \
+    PATH="$path_env" \
     SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
     "$@" \
     -- \
@@ -81,7 +109,7 @@ start_server() { # <root> <log> [env assignment...]
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
     --read-token-mirror-file "$FIX/run/api-read-token" \
-    --models-dev-url "http://127.0.0.1:9/api.json" \
+    --models-dev-url "$models_url" \
     --cli-timeout-ms 200 \
     --models-dev-timeout-ms 200 \
     --chains-proc-root "$FIX/proc" \
@@ -160,6 +188,55 @@ check_tool_shape() { # <label> <tools-response-file>
   ' "$2" >/dev/null 2>&1 \
     && ok "$1" \
     || bad "$1: $(head -c 300 "$2" 2>/dev/null)"
+}
+
+check_read_tool_shape() { # <label> <tools-file> <tool> <arg-or-empty>
+  jq -e --arg tool "$3" --arg arg "$4" '
+    ([.result.tools[] | select(.name == $tool)] | length) == 1
+    and ([.result.tools[] | select(.name == $tool)][0]
+      | .description | type == "string" and length > 0 and length <= 200)
+    and ([.result.tools[] | select(.name == $tool)][0]
+      | .inputSchema.type == "object"
+        and (.inputSchema.properties | type) == "object"
+        and ((.inputSchema.properties | keys) == (if $arg == "" then [] else [$arg] end))
+        and (if $arg == "" then true else .inputSchema.properties[$arg].type == "boolean" end))
+    and ([.result.tools[] | select(.name == $tool)][0]
+      | .annotations.readOnlyHint == true)
+  ' "$2" >/dev/null 2>&1 \
+    && ok "$1" \
+    || bad "$1: $(head -c 300 "$2" 2>/dev/null)"
+}
+
+check_read_tools_list() { # <prefix> <tools-file>
+  check_tool_shape "$1 get_status shape" "$2"
+  check_read_tool_shape "$1 list_chains shape" "$2" list_chains all
+  check_read_tool_shape "$1 get_settings shape" "$2" get_settings ""
+  check_read_tool_shape "$1 get_options shape" "$2" get_options refresh
+  if jq -e '[.result.tools[].name | select(test("key"; "i"))] | length == 0' "$2" >/dev/null 2>&1; then
+    ok "$1 lists no provider-key tool"
+  else
+    bad "$1 lists a provider-key tool"
+  fi
+}
+
+mcp_call() { # <tool> <arguments-json> <auth-or-dash> [id]
+  local tool="$1" args="$2" auth="$3" id="${4:-100}"
+  local req="$FIX/req/call-${tool}.json"
+  jq -n --arg tool "$tool" --argjson args "$args" --argjson id "$id" '{
+    jsonrpc: "2.0", id: $id, method: "tools/call",
+    params: {
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+      },
+      name: $tool,
+      arguments: $args
+    }
+  }' > "$req"
+  http_request POST /mcp "$auth" "$req" \
+    'MCP-Protocol-Version: 2026-07-28' \
+    'Mcp-Method: tools/call' \
+    "Mcp-Name: $tool"
 }
 
 # ---- request fixtures -------------------------------------------------------
@@ -382,7 +459,7 @@ if start_server "$ROOT1" "$LOG1" \
       || bad "$version tools/list: code=$HTTP_CODE body=$(head -c 220 "$HTTP_BODY" 2>/dev/null)"
     json_content_type "$version tools/list"
     no_session_header "$version tools/list"
-    check_tool_shape "$version tools/list get_status shape" "$FIX/tools-legacy-$version.json"
+    check_read_tools_list "$version tools/list" "$FIX/tools-legacy-$version.json"
 
     http_request POST /mcp "$READ_MARKER" "$FIX/req/unknown-tool-legacy.json" \
       "MCP-Protocol-Version: $version"
@@ -418,7 +495,7 @@ if start_server "$ROOT1" "$LOG1" \
     || bad "2026-07-28 tools/list: code=$HTTP_CODE body=$(head -c 220 "$HTTP_BODY" 2>/dev/null)"
   json_content_type "2026-07-28 tools/list"
   no_session_header "2026-07-28 tools/list"
-  check_tool_shape "2026-07-28 tools/list get_status shape" "$FIX/tools-modern.json"
+  check_read_tools_list "2026-07-28 tools/list" "$FIX/tools-modern.json"
 
   http_request POST /mcp "$ADMIN_MARKER" "$FIX/req/tools-list-modern.json" \
     'MCP-Protocol-Version: 2026-07-28' 'Mcp-Method: tools/list'
@@ -524,6 +601,59 @@ if start_server "$ROOT1" "$LOG1" \
     && ok "unknown tool -> JSON-RPC error -32602" \
     || bad "unknown tool modern: code=$HTTP_CODE body=$(head -c 220 "$HTTP_BODY" 2>/dev/null)"
 
+  # ---- 5b. four-token matrix for the read-only tools ----------------------
+  echo "== read-only tools accept read and admin tokens; no/wrong -> 401 =="
+  OLD_MS=$(( $(date +%s%3N) - 8*24*60*60*1000 ))
+  mkdir -p "$FIX/hc-get" "$FIX/worktrees/old-97"
+  jq -n --argjson created "$OLD_MS" --arg cwd "$FIX/worktrees/old-97" '{
+    address:"addr-old-97", name:"chain-701-create-pr", cwd:$cwd, state:"finished",
+    created_ms:$created, finished_ms:($created + 1000), pid:701, foreground:null
+  }' > "$FIX/hc-get/addr-old-97.json"
+  jq -n --arg cwd "$FIX/worktrees/old-97" '{
+    terminals:[{address:"addr-old-97", name:"chain-701-create-pr", cwd:$cwd, state:"finished"}]
+  }' > "$FIX/hc-ls.json"
+
+  for tool in list_chains get_settings get_options; do
+    mcp_call "$tool" '{}' - 110
+    [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+      && ok "$tool without token -> 401 with empty body" \
+      || bad "$tool without token: code=$HTTP_CODE size=$(body_size)"
+    mcp_call "$tool" '{}' "$WRONG_MARKER" 111
+    [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
+      && ok "$tool wrong token -> 401 with empty body" \
+      || bad "$tool wrong token: code=$HTTP_CODE size=$(body_size)"
+    mcp_call "$tool" '{}' "$READ_MARKER" 112
+    [ "$HTTP_CODE" = 200 ] \
+      && jq -e '
+        .id == 112 and .result.resultType == "complete"
+        and .result.isError == false
+        and (.result.structuredContent | type == "object")
+        and ((.result.content[0].text | fromjson) == .result.structuredContent)
+      ' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ok "read token calls $tool" \
+      || bad "read token $tool: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+    mcp_call "$tool" '{}' "$ADMIN_MARKER" 113
+    [ "$HTTP_CODE" = 200 ] \
+      && jq -e '.id == 113 and .result.isError == false and (.result.structuredContent | type == "object")' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ok "admin token calls $tool" \
+      || bad "admin token $tool: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+  done
+
+  # ---- 5c. argument validation names the offending argument ---------------
+  echo "== read-only tool argument validation names the offending argument =="
+  bad_args="$(jq -n --arg m "$ARG_MARKER" '{all:$m}')"
+  mcp_call list_chains "$bad_args" "$READ_MARKER" 120
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '.id == 120 and .error.code == -32602 and (.error.message | contains("all"))' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "list_chains non-boolean all -> -32602 naming all" \
+    || bad "list_chains invalid all: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+  bad_args="$(jq -n --arg m "$BODY_MARKER" '{refresh:$m}')"
+  mcp_call get_options "$bad_args" "$READ_MARKER" 121
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '.id == 121 and .error.code == -32602 and (.error.message | contains("refresh"))' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "get_options non-boolean refresh -> -32602 naming refresh" \
+    || bad "get_options invalid refresh: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+
   # ---- 6. get_status matches REST for the same state ----------------------
   echo "== get_status matches GET /v1/status =="
   http_request PATCH /v1/settings "$ADMIN_MARKER" \
@@ -589,12 +719,247 @@ if start_server "$ROOT1" "$LOG1" \
     && ok "admin token accepts get_status" \
     || bad "admin get_status: code=$HTTP_CODE"
 
+  # ---- 6b. get_settings matches GET /v1/settings --------------------------
+  echo "== get_settings matches GET /v1/settings and hides key values =="
+  http_request PUT /v1/keys/openai "$ADMIN_MARKER" "{\"key\":\"$KEY_MARKER\"}"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.keys.openai == true' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "admin PUT key sets provider-key presence" \
+    || bad "fixture PUT key failed: code=$HTTP_CODE body=$(redact "$(head -c 200 "$HTTP_BODY" 2>/dev/null)")"
+  http_request GET /v1/settings "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-settings.json" \
+    && ok "GET /v1/settings answers 200 for comparison" \
+    || bad "GET /v1/settings: code=$HTTP_CODE"
+  mcp_call get_settings '{}' "$READ_MARKER" 130
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-settings.json" \
+    && ok "get_settings returns a tool result" \
+    || bad "get_settings: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  jq -e '
+    .id == 130 and .result.resultType == "complete" and .result.isError == false
+    and .result.structuredContent.keys.openai == true
+    and .result.structuredContent.keys.anthropic == false
+    and ([.result.structuredContent.keys[] | select(type != "boolean")] | length) == 0
+  ' "$FIX/mcp-settings.json" >/dev/null 2>&1 \
+    && ok "get_settings exposes provider-key presence as booleans only" \
+    || bad "get_settings keys shape: $(redact "$(head -c 300 "$FIX/mcp-settings.json" 2>/dev/null)")"
+  compare_rest_mcp "get_settings structuredContent matches GET /v1/settings" \
+    "$FIX/rest-settings.json" "$FIX/mcp-settings.json"
+  no_secret_in "get_settings response carries no provider key value" \
+    "$FIX/mcp-settings.json" "$KEY_MARKER"
+  no_secret_in "tools/list carries no provider key value" \
+    "$FIX/tools-modern.json" "$KEY_MARKER"
+
+  # ---- 6c. get_options matches GET /v1/options ----------------------------
+  echo "== get_options matches GET /v1/options =="
+  http_request GET /v1/options "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-options-main.json" \
+    && ok "GET /v1/options answers 200 for comparison" \
+    || bad "GET /v1/options: code=$HTTP_CODE"
+  mcp_call get_options '{}' "$READ_MARKER" 140
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-options-main.json" \
+    && ok "get_options returns a tool result" \
+    || bad "get_options: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  compare_rest_mcp "get_options structuredContent matches GET /v1/options" \
+    "$FIX/rest-options-main.json" "$FIX/mcp-options-main.json"
+  mcp_call get_options '{"refresh":true}' "$READ_MARKER" 141
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-options-refresh-main.json" \
+    && ok "get_options refresh=true returns a tool result" \
+    || bad "get_options refresh: code=$HTTP_CODE"
+  http_request GET '/v1/options?refresh=true' "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-options-refresh-main.json" \
+    && ok "GET /v1/options?refresh=true answers 200 for comparison" \
+    || bad "GET /v1/options refresh: code=$HTTP_CODE"
+  compare_rest_mcp "get_options refresh=true structuredContent matches REST refresh" \
+    "$FIX/rest-options-refresh-main.json" "$FIX/mcp-options-refresh-main.json"
+
+  # ---- 6d. list_chains matches GET /v1/chains -----------------------------
+  echo "== list_chains matches GET /v1/chains =="
+  http_request GET /v1/chains "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-chains.json" \
+    && ok "GET /v1/chains answers 200 for comparison" \
+    || bad "GET /v1/chains: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  mcp_call list_chains '{}' "$READ_MARKER" 150
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-chains.json" \
+    && ok "list_chains returns a tool result" \
+    || bad "list_chains: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  compare_rest_mcp "list_chains structuredContent matches GET /v1/chains" \
+    "$FIX/rest-chains.json" "$FIX/mcp-chains.json"
+  jq -e '.chains | length == 0' "$FIX/rest-chains.json" >/dev/null 2>&1 \
+    && ok "GET /v1/chains default hides the old finished Chain" \
+    || bad "default chains fixture: $(head -c 200 "$FIX/rest-chains.json" 2>/dev/null)"
+  http_request GET '/v1/chains?all=true' "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-chains-all.json" \
+    && ok "GET /v1/chains?all=true answers 200 for comparison" \
+    || bad "GET /v1/chains all: code=$HTTP_CODE"
+  mcp_call list_chains '{"all":true}' "$READ_MARKER" 151
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-chains-all.json" \
+    && ok "list_chains all=true returns a tool result" \
+    || bad "list_chains all: code=$HTTP_CODE"
+  compare_rest_mcp "list_chains all=true structuredContent matches GET /v1/chains?all=true" \
+    "$FIX/rest-chains-all.json" "$FIX/mcp-chains-all.json"
+  jq -e '.chains | length == 1 and .[0].spec == 701' "$FIX/rest-chains-all.json" >/dev/null 2>&1 \
+    && ok "GET /v1/chains?all=true includes the old finished Chain" \
+    || bad "all chains fixture: $(head -c 240 "$FIX/rest-chains-all.json" 2>/dev/null)"
+
   # ---- 7. log redaction ---------------------------------------------------
   echo "== logs carry no token, body or tool argument =="
   no_secret_in "main API log carries no token, request body or tool argument" \
     "$LOG1" "$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
-    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER"
+    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" "$KEY_MARKER"
   stop_api
+fi
+
+# ---- 6e. chains-unavailable result matches REST 503 ------------------------
+echo "== list_chains chains-unavailable result matches REST =="
+ROOT_C="$FIX/vol-chains-down"
+LOG_C="$FIX/api-chains-down.log"
+touch "$FIX/hc-ls-fail"
+if start_server "$ROOT_C" "$LOG_C" \
+  DEVSERVER_API_TOKEN="$ADMIN_MARKER" \
+  DEVSERVER_API_READ_TOKEN="$READ_MARKER"; then
+  http_request GET /v1/chains "$READ_MARKER" ""
+  [ "$HTTP_CODE" = 503 ] && cp "$HTTP_BODY" "$FIX/rest-chains-down.json" \
+    && ok "GET /v1/chains answers 503 while hc is unavailable" \
+    || bad "GET /v1/chains hc down: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  jq -e '(.problem | type == "string" and length > 0) and (.error | type == "string" and length > 0)' \
+    "$FIX/rest-chains-down.json" >/dev/null 2>&1 \
+    && ok "GET /v1/chains unavailable body carries error and problem" \
+    || bad "chains-down body: $(head -c 240 "$FIX/rest-chains-down.json" 2>/dev/null)"
+  mcp_call list_chains '{}' "$READ_MARKER" 152
+  [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-chains-down.json" \
+    && ok "list_chains returns a tool result while hc is unavailable" \
+    || bad "list_chains hc down: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+  jq -e '.result.isError == true' "$FIX/mcp-chains-down.json" >/dev/null 2>&1 \
+    && ok "list_chains chains-unavailable result carries isError" \
+    || bad "list_chains hc down isError: $(head -c 200 "$FIX/mcp-chains-down.json" 2>/dev/null)"
+  compare_rest_mcp "list_chains chains-unavailable result matches the REST 503 body" \
+    "$FIX/rest-chains-down.json" "$FIX/mcp-chains-down.json"
+  no_secret_in "chains-down API log carries no token or tool argument" \
+    "$LOG_C" "$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
+    "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" "$KEY_MARKER"
+  stop_api
+fi
+rm -f "$FIX/hc-ls-fail"
+
+# ---- 7b. get_options refresh outcomes match REST --------------------------
+echo "== get_options refresh outcomes match REST =="
+REFRESH_FIX="$FIX/models-refresh"
+mkdir -p "$REFRESH_FIX" "$FIX/emptybin"
+cat > "$REFRESH_FIX/modelsdev.json" <<'JSON'
+{"openai":{"id":"openai","models":{"fixture-model-97":{"id":"fixture-model-97","reasoning":true,"reasoning_options":[{"type":"effort","values":["low","high"]}]}}}}
+JSON
+printf 'ok\n' > "$REFRESH_FIX/mode"
+: > "$REFRESH_FIX/requests.log"
+cat > "$REFRESH_FIX/server.mjs" <<'NODE'
+import fs from 'node:fs';
+import http from 'node:http';
+const [fixturePath, modePath, logPath] = process.argv.slice(2);
+const server = http.createServer((req, res) => {
+  fs.appendFileSync(logPath, `${req.method} ${req.url}\n`);
+  let mode = 'ok';
+  try { mode = fs.readFileSync(modePath, 'utf8').trim(); } catch {}
+  if (mode === 'fail') {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end('{"error":"fixture"}');
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(fs.readFileSync(fixturePath, 'utf8'));
+});
+server.listen(0, '127.0.0.1', () => console.log(`LISTENING ${server.address().port}`));
+NODE
+"$NODE_BIN" "$REFRESH_FIX/server.mjs" "$REFRESH_FIX/modelsdev.json" \
+  "$REFRESH_FIX/mode" "$REFRESH_FIX/requests.log" > "$REFRESH_FIX/server.log" 2>&1 &
+REFRESH_PID=$!
+settings_test_track_pid "$REFRESH_PID"
+REFRESH_PORT=""
+for _ in $(seq 1 100); do
+  REFRESH_PORT="$(sed -n 's/^LISTENING \([0-9][0-9]*\)$/\1/p' "$REFRESH_FIX/server.log" | tail -1)"
+  [ -n "$REFRESH_PORT" ] && break
+  sleep 0.05
+done
+refresh_requests() { wc -l < "$REFRESH_FIX/requests.log" | tr -d ' '; }
+if [ -n "$REFRESH_PORT" ]; then
+  ROOT_R="$FIX/vol-refresh"
+  LOG_R="$FIX/api-refresh.log"
+  TEST_MODELS_URL="http://127.0.0.1:$REFRESH_PORT/api.json"
+  TEST_PATH_ENV="$FIX/emptybin:/usr/bin:/bin"
+  if start_server "$ROOT_R" "$LOG_R" \
+    DEVSERVER_API_TOKEN="$ADMIN_MARKER" \
+    DEVSERVER_API_READ_TOKEN="$READ_MARKER"; then
+    requests_before="$(refresh_requests)"
+    http_request GET /v1/options "$READ_MARKER" ""
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-options-refresh0.json" \
+      && ok "GET /v1/options primes the refresh fixture cache" \
+      || bad "GET /v1/options refresh fixture: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+    [ "$(refresh_requests)" -eq $((requests_before + 1)) ] \
+      && ok "GET /v1/options fetches the fixture models.dev list" \
+      || bad "GET /v1/options fixture fetch count: $(refresh_requests) after $requests_before"
+    mcp_call get_options '{}' "$READ_MARKER" 160
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-options-refresh0.json" \
+      && ok "get_options uses the cached option lists" \
+      || bad "get_options cached: code=$HTTP_CODE"
+    compare_rest_mcp "get_options structuredContent matches cached GET /v1/options" \
+      "$FIX/rest-options-refresh0.json" "$FIX/mcp-options-refresh0.json"
+    [ "$(refresh_requests)" -eq $((requests_before + 1)) ] \
+      && ok "get_options without refresh does not refetch models.dev" \
+      || bad "get_options refetched without refresh: $(refresh_requests)"
+
+    mcp_call get_options '{"refresh":true}' "$READ_MARKER" 161
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-options-refreshed.json" \
+      && ok "get_options refresh=true returns a tool result" \
+      || bad "get_options refresh=true: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+    [ "$(refresh_requests)" -eq $((requests_before + 2)) ] \
+      && ok "get_options refresh=true refetches models.dev" \
+      || bad "get_options refresh=true fetch count: $(refresh_requests)"
+    requests_before="$(refresh_requests)"
+    http_request GET /v1/options "$READ_MARKER" ""
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-options-refreshed.json" \
+      && ok "GET /v1/options reads the refreshed cache" \
+      || bad "GET /v1/options refreshed cache: code=$HTTP_CODE"
+    [ "$(refresh_requests)" -eq "$requests_before" ] \
+      && ok "GET /v1/options after MCP refresh uses the cache" \
+      || bad "GET /v1/options after MCP refresh refetched: $(refresh_requests) vs $requests_before"
+    compare_rest_mcp "get_options refresh=true result matches REST for the refreshed state" \
+      "$FIX/rest-options-refreshed.json" "$FIX/mcp-options-refreshed.json"
+
+    printf 'fail\n' > "$REFRESH_FIX/mode"
+    requests_before="$(refresh_requests)"
+    mcp_call get_options '{"refresh":true}' "$READ_MARKER" 162
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-options-failed.json" \
+      && ok "get_options failed refresh still returns a tool result" \
+      || bad "get_options failed refresh: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+    [ "$(refresh_requests)" -eq $((requests_before + 1)) ] \
+      && ok "get_options failed refresh attempts models.dev" \
+      || bad "get_options failed refresh fetch count: $(refresh_requests) vs $requests_before"
+    jq -e '
+      [.result.structuredContent.agents[].providers[]
+        | select(.problem != null
+          and (.problem | test("models.dev request failed with HTTP 500"))
+          and (.models | map(.id) | index("fixture-model-97") != null))]
+      | length > 0
+    ' "$FIX/mcp-options-failed.json" >/dev/null 2>&1 \
+      && ok "get_options failed refresh serves the last cached list with a problem" \
+      || bad "get_options failed refresh payload: $(redact "$(head -c 320 "$FIX/mcp-options-failed.json" 2>/dev/null)")"
+    requests_before="$(refresh_requests)"
+    http_request GET '/v1/options?refresh=true' "$READ_MARKER" ""
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/rest-options-failed.json" \
+      && ok "GET /v1/options?refresh=true failed refresh still answers 200" \
+      || bad "GET /v1/options failed refresh: code=$HTTP_CODE"
+    [ "$(refresh_requests)" -eq $((requests_before + 1)) ] \
+      && ok "REST failed refresh attempts models.dev" \
+      || bad "REST failed refresh fetch count: $(refresh_requests) vs $requests_before"
+    compare_rest_mcp "get_options failed refresh result matches REST failed refresh" \
+      "$FIX/rest-options-failed.json" "$FIX/mcp-options-failed.json"
+    no_secret_in "refresh API log carries no token or tool argument" \
+      "$LOG_R" "$ADMIN_MARKER" "$READ_MARKER" "$WRONG_MARKER" \
+      "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER" "$KEY_MARKER"
+    stop_api
+  fi
+  kill "$REFRESH_PID" 2>/dev/null || true
+  wait "$REFRESH_PID" 2>/dev/null || true
+  unset TEST_MODELS_URL TEST_PATH_ENV
+else
+  bad "models.dev fixture server did not start"
 fi
 
 # ---- 8. degraded database parity ------------------------------------------
@@ -624,6 +989,28 @@ if start_server "$ROOTD" "$LOGD" \
     || bad "corrupt DB get_status: code=$HTTP_CODE body=$(redact "$(head -c 260 "$HTTP_BODY" 2>/dev/null)")"
   compare_rest_mcp "corrupt DB get_status structuredContent matches GET /v1/status" \
     "$FIX/rest-status-corrupt.json" "$FIX/mcp-status-corrupt.json"
+
+  for tool in get_settings get_options list_chains; do
+    case "$tool" in
+      get_settings) path="/v1/settings" ;;
+      get_options) path="/v1/options" ;;
+      list_chains) path="/v1/chains" ;;
+    esac
+    http_request GET "$path" "$READ_MARKER" ""
+    [ "$HTTP_CODE" = 503 ] && cp "$HTTP_BODY" "$FIX/rest-$tool-corrupt.json" \
+      && ok "corrupt DB GET $path answers 503" \
+      || bad "corrupt DB GET $path: code=$HTTP_CODE body=$(redact "$(head -c 220 "$HTTP_BODY" 2>/dev/null)")"
+    mcp_call "$tool" '{}' "$READ_MARKER" 190
+    [ "$HTTP_CODE" = 200 ] && cp "$HTTP_BODY" "$FIX/mcp-$tool-corrupt.json" \
+      && ok "corrupt DB $tool returns a tool result" \
+      || bad "corrupt DB $tool: code=$HTTP_CODE body=$(redact "$(head -c 240 "$HTTP_BODY" 2>/dev/null)")"
+    jq -e '.result.isError == true' "$FIX/mcp-$tool-corrupt.json" >/dev/null 2>&1 \
+      && ok "corrupt DB $tool result carries isError" \
+      || bad "corrupt DB $tool isError: $(head -c 200 "$FIX/mcp-$tool-corrupt.json" 2>/dev/null)"
+    compare_rest_mcp "corrupt DB $tool structuredContent matches REST $path" \
+      "$FIX/rest-$tool-corrupt.json" "$FIX/mcp-$tool-corrupt.json"
+  done
+
   no_secret_in "corrupt DB API log carries no token, body or tool argument" \
     "$LOGD" "$ADMIN_MARKER" "$READ_MARKER" "$ARG_MARKER" "$BODY_MARKER" "$UNKNOWN_MARKER"
   stop_api
