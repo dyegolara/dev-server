@@ -290,7 +290,8 @@ reset_fixtures() {
     "$FIX/reconnect-wrap-count" "$FIX/hc-run-wrap-count" "$FIX/hold-before-deploy" \
     "$FIX/on-sleep.sh" "$FIX/bad-mounts" "$FIX/advance-clock-on-hc-ls" \
     "$FIX/advance-clock-on-final-kepler" "$FIX/tick-after-hc-ls-on" \
-    "$FIX/hc-ls-wrap-count" "$FIX/on-fallback-builder.sh"
+    "$FIX/hc-ls-wrap-count" "$FIX/on-fallback-builder.sh" \
+    "$FIX/hold-at-hc-run"
   mkdir -p "$HC_FIX/get" "$VOL" "$FIX/bk" "$FIX/inst" "$FIX/fixtures"
   printf '%s\n' 1000000 >"$CLOCK"
   write_fake_hc_resume_fixtures "$BIN/hc" "$HC_FIX"
@@ -1014,6 +1015,79 @@ owner_ok=0
   && ok "short-TTL build: deploy guard writes a fresh hold with the run owner before recreate and upgrade exits 0" \
   || bad "build guard rc=$rc rec=[$rec_exp $rec_owner] before=[$before_exp $before_owner] deploy_owner=[$deploy_owner] now=$now hold_left=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) exec=$(tr '\n' '|' <"$FIX/hold-exec.log") out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
 
+echo "== failed first hold write lets deploy write the hold; first renewal reads and renews it =="
+reset_fixtures
+add_live_term t1 one /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}'
+seed_record "$(record_row t1 s1 /config/wt '{"herdr.space":"spA","herdr.tab":"tbA"}')"
+printf '%s\n' 1 >"$FIX/fail-hold-count"
+cat >"$HC_FIX/run_hook" <<EOS
+#!/usr/bin/env bash
+cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/hold-at-hc-run" 2>/dev/null || true
+exit 0
+EOS
+chmod +x "$HC_FIX/run_hook"
+cat >"$FIX/deploy-first-write-fail.sh" <<EOS
+#!/usr/bin/env bash
+if [ -e "$VOL/.dev-server/hc-upgrade-hold" ]; then echo present >"$FIX/hold-before-deploy"; else echo absent >"$FIX/hold-before-deploy"; fi
+rm -f "$FIX/fail-hold-count"
+unset UPGRADE_HOLD_FILE UPGRADE_HOLD_CONTAINER UPGRADE_HOLD_OWNER
+UPGRADE_HOLD_OWNER="\${DEVSERVER_UPGRADE_HOLD_OWNER:-}"
+export UPGRADE_HOLD_OWNER UPGRADE_NO_SUDO=1
+. "$DIR/scripts/lib/agent-upgrade.sh"
+. "$DIR/scripts/lib/deploy-snapshot-guard.sh"
+deploy_snapshot_renew_upgrade_hold dev-box "$DIR" || exit \$?
+cp "$VOL/.dev-server/hc-upgrade-hold" "$FIX/hold-at-recreate"
+printf '%s\n' "\$(( \$(cat "$CLOCK") + 40 ))" >"$CLOCK"
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-first-write-fail.sh"
+rc=0
+out="$(TTL=250 run_upgrade "$FIX/deploy-first-write-fail.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+rec_exp="" rec_owner="" run_exp="" run_owner=""
+if [ -f "$FIX/hold-at-recreate" ]; then read -r rec_exp rec_owner <"$FIX/hold-at-recreate"; fi
+if [ -f "$FIX/hold-at-hc-run" ]; then read -r run_exp run_owner <"$FIX/hold-at-hc-run"; fi
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null || echo 0)"
+[ "$rc" -eq 0 ] && [ "$(cat "$FIX/hold-before-deploy" 2>/dev/null)" = absent ] \
+  && [ -n "$rec_exp" ] && [ -n "$rec_owner" ] && [ "$run_owner" = "$rec_owner" ] \
+  && [ -n "$run_exp" ] && [ "$run_exp" -eq $((rec_exp + 40)) ] \
+  && [ "$live_n" -eq 1 ] \
+  && ! printf '%s\n' "$out" | grep -q 'busy, nothing changed' \
+  && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "failed first hold write continues to deploy; deploy writes the hold and the first renewal reads and renews it" \
+  || bad "first write fail rc=$rc before=$(cat "$FIX/hold-before-deploy" 2>/dev/null) deploy=[$rec_exp $rec_owner] hcrun=[$run_exp $run_owner] live=$live_n hold_left=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
+echo "== after deploy writes an expired hold, first renewal reads and loses it instead of taking it =="
+reset_fixtures
+add_live_term t1 one /config/wt '["claude","--resume","s1"]' '{"herdr.space":"spA","herdr.tab":"tbA"}'
+seed_record "$(record_row t1 s1 /config/wt '{"herdr.space":"spA","herdr.tab":"tbA"}')"
+printf '%s\n' 1 >"$FIX/fail-hold-count"
+cat >"$FIX/deploy-expire-after-write.sh" <<EOS
+#!/usr/bin/env bash
+if [ -e "$VOL/.dev-server/hc-upgrade-hold" ]; then echo present >"$FIX/hold-before-deploy"; else echo absent >"$FIX/hold-before-deploy"; fi
+rm -f "$FIX/fail-hold-count"
+unset UPGRADE_HOLD_FILE UPGRADE_HOLD_CONTAINER UPGRADE_HOLD_OWNER
+UPGRADE_HOLD_OWNER="\${DEVSERVER_UPGRADE_HOLD_OWNER:-}"
+export UPGRADE_HOLD_OWNER UPGRADE_NO_SUDO=1
+. "$DIR/scripts/lib/agent-upgrade.sh"
+. "$DIR/scripts/lib/deploy-snapshot-guard.sh"
+deploy_snapshot_renew_upgrade_hold dev-box "$DIR" || exit \$?
+printf '%s\n' "\$(( \$(cat "$CLOCK") + 300 ))" >"$CLOCK"
+jq -n '{terminals:[]}' >"$HC_FIX/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/deploy-expire-after-write.sh"
+rc=0
+out="$(TTL=250 UPGRADE_HOLD_LOST_WAIT_SEC=0 run_upgrade "$FIX/deploy-expire-after-write.sh" .env.fake dev-box dev 2>&1)" || rc=$?
+loss_n="$(printf '%s\n' "$out" | grep -c 'upgrade hold lost: expired' || true)"
+runs="$(grep -c . "$HC_FIX/run.log" 2>/dev/null || true)"
+live_n="$(jq '.terminals | length' "$HC_FIX/ls.json" 2>/dev/null || echo 0)"
+[ "$rc" -eq 40 ] && [ "$(cat "$FIX/hold-before-deploy" 2>/dev/null)" = absent ] \
+  && [ "$loss_n" -eq 1 ] && [ "$runs" -eq 0 ] && [ "$live_n" -eq 0 ] \
+  && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
+  && ok "deploy-written expired hold is lost by the first renewal, never re-taken" \
+  || bad "expired after deploy rc=$rc before=$(cat "$FIX/hold-before-deploy" 2>/dev/null) loss=$loss_n runs=$runs live=$live_n hold_left=$([ -e "$VOL/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -10 | tr '\n' '|')"
+
 echo "== an unexpired hold of another run stops the upgrade with 10 at the start =="
 reset_fixtures
 write_hold "$(( $(clock_now) + 600 ))" other-run-1
@@ -1050,12 +1124,15 @@ chmod +x "$FIX/deploy-read-fail.sh"
 rc=0
 out="$(TTL=250 run_upgrade "$FIX/deploy-read-fail.sh" .env.fake dev-box dev 2>&1)" || rc=$?
 chmod 644 "$VOL/.dev-server/hc-upgrade-hold"
-[ "$rc" -ne 0 ] && [ ! -s "$FIX/deploy.seen" ] \
+retries="$(grep -c '^0\.2$' "$FIX/sleep.log" 2>/dev/null || true)"
+[ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.seen" ] \
+  && [ "$retries" -ge 2 ] \
   && cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable" \
   && printf '%s\n' "$out" | grep -q 'cannot read hold' \
+  && printf '%s\n' "$out" | grep -q 'busy, nothing changed' \
   && ! grep -q 'rm -f dev-box' "$FIX/docker.log" 2>/dev/null \
-  && ok "read failure on another run's hold refuses before deploy and leaves the file byte-identical" \
-  || bad "read fail hold rc=$rc seen=$(cat "$FIX/deploy.seen" 2>/dev/null) same=$(cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable" && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+  && ok "read failure on another run's hold retries, refuses with 10 before deploy and leaves the file byte-identical" \
+  || bad "read fail hold rc=$rc retries=$retries seen=$(cat "$FIX/deploy.seen" 2>/dev/null) same=$(cmp -s "$VOL/.dev-server/hc-upgrade-hold" "$FIX/race-hold-readable" && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
 
 echo "== deploy guard read failure on a regular hold refuses with 10 and leaves it byte-identical =="
 reset_fixtures

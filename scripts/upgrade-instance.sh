@@ -459,7 +459,9 @@ deploy_approved=()
 # on every exit path from the traps above. Deploy writes it again right before
 # removal. Another run's unexpired hold stops the upgrade with the same busy
 # result and is left untouched; a hold that cannot be read proves nothing
-# about its owner and is refused the same way before anything changes.
+# about its owner and is refused the same way before anything changes. A
+# failed first write is not a refusal: deploy writes the hold right before it
+# removes the old container.
 UPGRADE_HOLD_TRIED=1
 hold_rc=0
 upgrade_upgrade_hold_take "$C" || hold_rc=$?
@@ -468,9 +470,13 @@ if [ "$hold_rc" -eq "$UPGRADE_RC_WAIT" ]; then
   log "busy, nothing changed"
   exit "$UPGRADE_RC_WAIT"
 elif [ "$hold_rc" -ne 0 ]; then
-  log "upgrade hold: ${UPGRADE_HOLD_WRITE_ERROR:-cannot write the hold}"
-  log "busy, nothing changed"
-  exit "$UPGRADE_RC_WAIT"
+  case "${UPGRADE_HOLD_WRITE_ERROR:-}" in
+    cannot\ read\ hold:*)
+      log "upgrade hold: ${UPGRADE_HOLD_WRITE_ERROR}"
+      log "busy, nothing changed"
+      exit "$UPGRADE_RC_WAIT" ;;
+  esac
+  log "upgrade hold not written: ${UPGRADE_HOLD_WRITE_ERROR:-cannot write the hold}; deploy will write it before recreate"
 fi
 # A recreate replaces the container, so its id changes; unchanged prints nothing.
 CONTAINER_ID_BEFORE="$(_upgrade_docker inspect -f '{{.Id}}' "$C" 2>/dev/null || true)"
