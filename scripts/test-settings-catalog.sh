@@ -1192,6 +1192,159 @@ else
   bad "models.dev fixture server did not start"
 fi
 
+# ---- recompute stale warnings when the model lists load ---------------------
+echo "== options load recomputes stale stored warnings =="
+stub_mode opencode ok
+stub_mode pi none
+stub_mode grok placeholder
+printf 'ok\n' > "$FIX/modelsdev-mode"
+: > "$FIX/stub-state/cli.log"
+ROOT_W="$FIX/vol-recompute-warnings"
+LOG_W="$FIX/api-recompute-warnings.log"
+if start_api "$ROOT_W" "$LOG_W" "$FIX/bin:$SYSTEM_PATH" "$MODELS_URL" \
+  DEV_ENV_AGENT_GRILL=opencode \
+  DEV_ENV_PROVIDER_GRILL=opencode-go \
+  DEV_ENV_MODEL_GRILL=deepseek-v4.1-flash \
+  DEV_ENV_EFFORT_GRILL=high \
+  DEV_ENV_AGENT_FALLBACK_1_GRILL=opencode \
+  DEV_ENV_PROVIDER_FALLBACK_1_GRILL=opencode-go \
+  DEV_ENV_MODEL_FALLBACK_1_GRILL=absent-model \
+  DEV_ENV_AGENT_DEV_FLOW=mystery-agent \
+  DEV_ENV_PROVIDER_DEV_FLOW=openai \
+  DEV_ENV_AGENT_FALLBACK_1_DEV_FLOW=opencode \
+  DEV_ENV_PROVIDER_FALLBACK_1_DEV_FLOW=mystery-provider \
+  DEV_ENV_AGENT_BABYSIT_PR=opencode \
+  DEV_ENV_PROVIDER_BABYSIT_PR=opencode-go \
+  DEV_ENV_MODEL_BABYSIT_PR=deepseek-v4.1-flash \
+  DEV_ENV_EFFORT_BABYSIT_PR=xhigh
+then
+  # Let the boot-time hc refresh attempt settle so the comparisons below only
+  # span the options requests.
+  settings_api_wait_status "$PORT" "$TOKEN" "$FIX/recompute-status.json" \
+    '.ok == true and .hcRefresh.state != "pending"' 200 || true
+  DB_W="$ROOT_W/.dev-server/api/settings.db"
+
+  do_request GET /v1/settings "$TOKEN"
+  cp "$HTTP_BODY" "$FIX/recompute-settings-before.json"
+  jq -e '
+    .revision == 1
+    and .stages.GRILL.primary == {"agent":"opencode","provider":"opencode-go","model":"deepseek-v4.1-flash","effort":"high","modes":[]}
+    and .stages.GRILL.fallback_1 == {"agent":"opencode","provider":"opencode-go","model":"absent-model","effort":null,"modes":[]}
+    and .stages.DEV_FLOW.primary == {"agent":"mystery-agent","provider":"openai","model":null,"effort":null,"modes":[]}
+    and .stages.DEV_FLOW.fallback_1 == {"agent":"opencode","provider":"mystery-provider","model":null,"effort":null,"modes":[]}
+    and .stages.BABYSIT_PR.primary == {"agent":"opencode","provider":"opencode-go","model":"deepseek-v4.1-flash","effort":"xhigh","modes":[]}
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "primary") | {field,value,message}] | sort_by(.field)
+      == [{"field":"effort","value":"high","message":"effort support is not known"},
+          {"field":"model","value":"deepseek-v4.1-flash","message":"model could not be verified"}])
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "fallback_1" and .field == "model" and .value == "absent-model" and .message == "model could not be verified")] | length == 1)
+    and ([.warnings[] | select(.stage == "DEV_FLOW" and .position == "primary" and .field == "agent" and .value == "mystery-agent" and .message == "agent is not known")] | length == 1)
+    and ([.warnings[] | select(.stage == "DEV_FLOW" and .position == "fallback_1" and .field == "provider" and .value == "mystery-provider" and .message == "provider is not known")] | length == 1)
+    and ([.warnings[] | select(.stage == "BABYSIT_PR" and .position == "primary" and .field == "effort" and .value == "xhigh" and .message == "effort support is not known")] | length == 1)
+  ' "$FIX/recompute-settings-before.json" >/dev/null 2>&1 \
+    && ok "first-boot import serves stale model and effort warnings before any list loads" \
+    || bad "imported stale settings: $(cat "$FIX/recompute-settings-before.json" | head -c 900)"
+
+  STAGES_W_BEFORE="$(jq -c '.stages' "$FIX/recompute-settings-before.json")"
+  ENV_W_BEFORE="$(sha256sum "$FIX/run/env" | cut -d' ' -f1)"
+  STATUS_W_BEFORE="$(sha256sum "$ROOT_W/settings-api-status.json" | cut -d' ' -f1)"
+  META_W_BEFORE="$(db_query "$DB_W" "SELECT key, value FROM meta ORDER BY key")"
+  DEV_FLOW_WARNINGS_BEFORE="$(db_query "$DB_W" "SELECT rowid, stage, position, field, value, message FROM warnings WHERE stage = 'DEV_FLOW' ORDER BY stage, position, field")"
+
+  REQ_W_BEFORE="$(fixture_requests)"
+  CLI_W_BEFORE="$(cli_count opencode)"
+  do_request GET /v1/options "$TOKEN"
+  [ "$HTTP_CODE" = 200 ] && ok "fresh options load with stored slots is 200" \
+    || bad "fresh options with stored slots code=$HTTP_CODE body=$(redact "$(head -c 400 "$HTTP_BODY" 2>/dev/null)")"
+  [ "$(fixture_requests)" = "$((REQ_W_BEFORE+1))" ] \
+    && [ "$(cli_count opencode)" = "$((CLI_W_BEFORE+1))" ] \
+    && ok "fresh options load fetches models.dev and the opencode CLI once" \
+    || bad "fresh options fetch counts: req=$(fixture_requests) cli=$(cli_count opencode)"
+
+  do_request GET /v1/settings "$TOKEN"
+  cp "$HTTP_BODY" "$FIX/recompute-settings-after.json"
+  jq -e '
+    .revision == 1
+    and (.warnings | length) == 4
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "primary")] | length == 0)
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "fallback_1") | {field,value,message}]
+      == [{"field":"model","value":"absent-model","message":"model absent-model is not listed by agent opencode for provider opencode-go"}])
+    and ([.warnings[] | select(.stage == "DEV_FLOW" and .position == "primary" and .field == "agent" and .value == "mystery-agent" and .message == "agent is not known")] | length == 1)
+    and ([.warnings[] | select(.stage == "DEV_FLOW" and .position == "fallback_1" and .field == "provider" and .value == "mystery-provider" and .message == "provider is not known")] | length == 1)
+    and ([.warnings[] | select(.stage == "BABYSIT_PR" and .position == "primary") | {field,value,message}]
+      == [{"field":"effort","value":"xhigh","message":"effort xhigh is not supported"}])
+  ' "$FIX/recompute-settings-after.json" >/dev/null 2>&1 \
+    && ok "options load clears verified stale warnings, warns on refusals and keeps still-true warnings" \
+    || bad "settings after fresh options: $(cat "$FIX/recompute-settings-after.json" | head -c 1000)"
+  [ "$(jq -c '.stages' "$FIX/recompute-settings-after.json")" = "$STAGES_W_BEFORE" ] \
+    && ok "stored slot values stay unchanged after warning recompute" \
+    || bad "warning recompute changed stored slot values"
+  [ "$(db_query "$DB_W" "SELECT rowid, stage, position, field, value, message FROM warnings WHERE stage = 'DEV_FLOW' ORDER BY stage, position, field")" = "$DEV_FLOW_WARNINGS_BEFORE" ] \
+    && ok "warnings that did not differ were not rewritten" \
+    || bad "unchanged warnings were rewritten"
+  [ "$(sha256sum "$FIX/run/env" | cut -d' ' -f1)" = "$ENV_W_BEFORE" ] \
+    && [ "$(sha256sum "$ROOT_W/settings-api-status.json" | cut -d' ' -f1)" = "$STATUS_W_BEFORE" ] \
+    && [ "$(db_query "$DB_W" "SELECT key, value FROM meta ORDER BY key")" = "$META_W_BEFORE" ] \
+    && ok "warning recompute rewrites no session env, status file or meta (no revision bump or refresh)" \
+    || bad "warning recompute touched session env, status file or meta"
+
+  # Cached options load recomputes too, without refetching the lists.
+  db_exec "$DB_W" "
+    INSERT OR REPLACE INTO warnings(stage,position,field,value,message)
+      VALUES('GRILL','primary','model','deepseek-v4.1-flash','model could not be verified');
+    INSERT OR REPLACE INTO warnings(stage,position,field,value,message)
+      VALUES('GRILL','primary','effort','high','effort support is not known');
+  "
+  REQ_W_CACHED="$(fixture_requests)"
+  CLI_W_CACHED="$(cli_count opencode)"
+  do_request GET /v1/options "$TOKEN"
+  [ "$HTTP_CODE" = 200 ] && ok "cached options load is 200" \
+    || bad "cached options load code=$HTTP_CODE"
+  [ "$(fixture_requests)" = "$REQ_W_CACHED" ] && [ "$(cli_count opencode)" = "$CLI_W_CACHED" ] \
+    && ok "cached options load uses cached lists without refetching" \
+    || bad "cached options refetched lists"
+  do_request GET /v1/settings "$TOKEN"
+  jq -e '
+    .revision == 1
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "primary")] | length == 0)
+  ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "cached options load recomputes stale warnings" \
+    || bad "settings after cached options: $(redact "$(head -c 500 "$HTTP_BODY" 2>/dev/null)")"
+
+  # refresh=true options load recomputes too.
+  db_exec "$DB_W" "
+    INSERT OR REPLACE INTO warnings(stage,position,field,value,message)
+      VALUES('GRILL','primary','model','deepseek-v4.1-flash','model could not be verified');
+  "
+  REQ_W_REFRESH="$(fixture_requests)"
+  CLI_W_REFRESH="$(cli_count opencode)"
+  do_request GET '/v1/options?refresh=true' "$TOKEN"
+  [ "$HTTP_CODE" = 200 ] && ok "refresh=true options load with stored slots is 200" \
+    || bad "refresh options load code=$HTTP_CODE"
+  [ "$(fixture_requests)" = "$((REQ_W_REFRESH+1))" ] \
+    && [ "$(cli_count opencode)" = "$((CLI_W_REFRESH+1))" ] \
+    && ok "refresh=true options load refetches the lists" \
+    || bad "refresh options fetch counts: req=$(fixture_requests) cli=$(cli_count opencode)"
+  do_request GET /v1/settings "$TOKEN"
+  jq -e '
+    .revision == 1
+    and ([.warnings[] | select(.stage == "GRILL" and .position == "primary")] | length == 0)
+  ' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "refresh=true options load recomputes stale warnings" \
+    || bad "settings after refresh options: $(redact "$(head -c 500 "$HTTP_BODY" 2>/dev/null)")"
+
+  [ "$(sha256sum "$FIX/run/env" | cut -d' ' -f1)" = "$ENV_W_BEFORE" ] \
+    && [ "$(sha256sum "$ROOT_W/settings-api-status.json" | cut -d' ' -f1)" = "$STATUS_W_BEFORE" ] \
+    && [ "$(db_query "$DB_W" "SELECT key, value FROM meta ORDER BY key")" = "$META_W_BEFORE" ] \
+    && [ "$(jq -c '.stages' "$HTTP_BODY")" = "$STAGES_W_BEFORE" ] \
+    && ok "every options path keeps slots, meta, session env and status file unchanged" \
+    || bad "an options path changed slots, meta, session env or status file"
+  ! grep -qF -- "$TOKEN" "$LOG_W" \
+    && ok "recompute API log carries no token" || bad "recompute API log leaked token"
+  stop_api
+else
+  bad "API for warning recompute test did not start"
+fi
+
 # ---- corrupt DB: options is a data route and answers 503 ---------------------
 echo "== corrupt database: options answers 503 =="
 ROOT3="$FIX/vol3"
