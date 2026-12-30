@@ -85,6 +85,31 @@ function sendJson(res, status, payload, after) {
   }
 }
 
+async function readJsonBody(req, res, { malformed, allowEmpty = false }) {
+  let raw;
+  try {
+    raw = await readBody(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err && err.code === 'BODY_TOO_LARGE') {
+      sendJson(res, 413, { error: 'request body too large' });
+    } else {
+      sendJson(res, 400, { error: 'invalid request body' });
+    }
+    return { ok: false };
+  }
+  if (raw.length === 0) {
+    if (allowEmpty) return { ok: true, value: undefined };
+    sendJson(res, 400, malformed);
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(raw.toString('utf8')) };
+  } catch {
+    sendJson(res, 400, malformed);
+    return { ok: false };
+  }
+}
+
 export function createRequestHandler({
   token,
   readToken,
@@ -113,30 +138,31 @@ export function createRequestHandler({
     body,
     postCommitHook: requestPostCommitHook,
   });
+  const databaseUnavailable = () => {
+    const problem = opened.problem || 'settings database unavailable';
+    return { error: problem, problem, field: 'database' };
+  };
+  const unavailableResult = () => ({ status: 503, body: databaseUnavailable() });
   const updateSettings = async (body) => {
-    if (!opened.ok) {
-      const problem = opened.problem || 'settings database unavailable';
-      return { status: 503, body: { error: problem, problem } };
-    }
+    if (!opened.ok) return unavailableResult();
     return callPatchSettings(body);
   };
-  const databaseUnavailable = () => ({ error: opened.problem, problem: opened.problem });
   // One implementation per read route, shared by REST and MCP: both receive
   // the same status and body, including unavailable-database and
   // chains-unavailable answers.
   const readSettingsResult = () => {
-    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    if (!opened.ok) return unavailableResult();
     return { status: 200, body: getSettings(opened.db) };
   };
   const readOptionsResult = async ({ refresh = false } = {}) => {
-    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    if (!opened.ok) return unavailableResult();
     return {
       status: 200,
       body: await getOptions({ db: opened.db, env, options: opts, refresh }),
     };
   };
   const readChainsResult = async ({ all = false } = {}) => {
-    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    if (!opened.ok) return unavailableResult();
     try {
       return { status: 200, body: await chainsService.listChains({ all }) };
     } catch (err) {
@@ -177,9 +203,6 @@ export function createRequestHandler({
       result.body,
       result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
     );
-  };
-  const sendDatabaseUnavailable = (res) => {
-    sendJson(res, 503, databaseUnavailable());
   };
   const handleKeys = async (req, { res, url, parsedBody }) => {
     const beforeRevision = readRevision(opened.db);
@@ -283,45 +306,18 @@ export function createRequestHandler({
           sendJson(res, 405, { error: 'method not allowed' });
           return;
         }
-        let raw;
-        try {
-          raw = await readBody(req, MAX_BODY_BYTES);
-        } catch (err) {
-          if (err && err.code === 'BODY_TOO_LARGE') {
-            sendJson(res, 413, { error: 'request body too large' });
-          } else {
-            sendJson(res, 400, { error: 'invalid request body' });
-          }
-          return;
-        }
-        const parseError = () => ({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: 'Parse error' },
+        const parsed = await readJsonBody(req, res, {
+          malformed: {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error' },
+          },
         });
-        if (raw.length === 0) {
-          sendJson(res, 400, parseError());
-          return;
-        }
-        let message;
-        try {
-          message = JSON.parse(raw.toString('utf8'));
-        } catch {
-          sendJson(res, 400, parseError());
-          return;
-        }
+        if (!parsed.ok) return;
+        const message = parsed.value;
         const beforeRevision = opened.ok ? readRevision(opened.db) : undefined;
         const response = await mcp.handle({ message, headers: req.headers, access });
-        const params = message && typeof message === 'object'
-          && message.params && typeof message.params === 'object'
-          ? message.params
-          : null;
-        const updateSucceeded = message && typeof message === 'object'
-          && message.method === 'tools/call'
-          && params && params.name === 'update_settings'
-          && response.body && response.body.result
-          && response.body.result.isError !== true;
-        const after = beforeRevision !== undefined && updateSucceeded
+        const after = response.settingsCommitted && beforeRevision !== undefined
           ? refreshSchedulerIfRevisionChanged(beforeRevision)
           : undefined;
         if (response.body === undefined) {
@@ -338,26 +334,12 @@ export function createRequestHandler({
         sendJson(res, 403, { error: 'forbidden' });
         return;
       }
-      let raw;
-      try {
-        raw = await readBody(req, MAX_BODY_BYTES);
-      } catch (err) {
-        if (err && err.code === 'BODY_TOO_LARGE') {
-          sendJson(res, 413, { error: 'request body too large' });
-        } else {
-          sendJson(res, 400, { error: 'invalid request body' });
-        }
-        return;
-      }
-      let parsedBody;
-      if (raw.length > 0) {
-        try {
-          parsedBody = JSON.parse(raw.toString('utf8'));
-        } catch {
-          sendJson(res, 400, { error: 'malformed JSON' });
-          return;
-        }
-      }
+      const parsed = await readJsonBody(req, res, {
+        malformed: { error: 'malformed JSON' },
+        allowEmpty: true,
+      });
+      if (!parsed.ok) return;
+      const parsedBody = parsed.value;
 
       const route = methodRoute;
       if (!route) {
@@ -366,7 +348,7 @@ export function createRequestHandler({
         return;
       }
       if (route.requiresDb && !opened.ok) {
-        sendDatabaseUnavailable(res);
+        sendJson(res, 503, databaseUnavailable());
         return;
       }
       await route.handle(req, { res, url, parsedBody });

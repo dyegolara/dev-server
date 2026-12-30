@@ -569,7 +569,6 @@ env_lacks_name() { # <name> <label>
     ok "$2"
   fi
 }
-file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 if start_fixture; then
   ROOT1="$FIX/vol1"

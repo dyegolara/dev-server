@@ -303,33 +303,6 @@ do_request() { # <method> <path> <auth-or-dash> [body-file-or-literal]
 }
 body_size() { wc -c < "$HTTP_BODY" | tr -d ' '; }
 
-state_digest() { # <db-path>
-  "$NODE_BIN" -e '
-    const { DatabaseSync } = require("node:sqlite");
-    const crypto = require("node:crypto");
-    const db = new DatabaseSync(process.argv[1], { readOnly: true });
-    const state = {
-      slots: db.prepare("SELECT stage,position,agent,provider,model,effort,modes FROM slots ORDER BY stage,position").all(),
-      warnings: db.prepare("SELECT stage,position,field,value,message FROM warnings ORDER BY stage,position,field").all(),
-      provider_keys: db.prepare("SELECT provider,key_value FROM provider_keys ORDER BY provider").all(),
-      meta: db.prepare("SELECT key,value FROM meta ORDER BY key").all()
-        .filter((row) => row.key === "revision" || row.key === "published_revision"),
-    };
-    db.close();
-    process.stdout.write(crypto.createHash("sha256").update(JSON.stringify(state)).digest("hex"));
-  ' "$1"
-}
-file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-no_secret_in() { # <label> <file> <secret...>
-  local label="$1" file="$2" secret leaked=0
-  shift 2
-  for secret in "$@"; do
-    [ -n "$secret" ] || continue
-    grep -qF -- "$secret" "$file" 2>/dev/null && leaked=1
-  done
-  [ "$leaked" -eq 0 ] && ok "$label" || bad "$label"
-}
-
 # ---- 3. deploy env tokens, two-level REST authorization --------------------
 echo "== deploy env tokens and two-level REST authorization =="
 ROOT_ENV="$FIX/vol-env"
@@ -374,6 +347,10 @@ if start_server "$ROOT_ENV" "$LOG_ENV" "$MIRROR_ENV" \
     [ "$HTTP_CODE" = 200 ] && jq -e 'type == "object"' "$HTTP_BODY" >/dev/null 2>&1 \
       && ok "read token succeeds on $spec" \
       || bad "read token on $spec: code=$HTTP_CODE body=$(redact "$(head -c 200 "$HTTP_BODY" 2>/dev/null)")"
+    do_request GET "$path" "$ADMIN_MARKER"
+    [ "$HTTP_CODE" = 200 ] && jq -e 'type == "object"' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ok "admin token succeeds on $spec" \
+      || bad "admin token on $spec: code=$HTTP_CODE body=$(redact "$(head -c 200 "$HTTP_BODY" 2>/dev/null)")"
   done
 
   do_request PATCH /v1/settings "$ADMIN_MARKER" '{"stages":{"GRILL":{"primary":{"agent":"opencode"}}}}'
@@ -606,13 +583,19 @@ check_doc() { # <label> <file> <literal...>
   done
   [ -z "$missing" ] && ok "$label" || bad "$label missing:$missing"
 }
-check_doc ".env.example documents the read token, path and sudo limit" \
+check_doc ".env.example documents the read token, path, MCP reads and sudo limit" \
   "$DIR/.env.example" "DEVSERVER_API_READ_TOKEN=" \
-  "/config/.dev-server/api/read-token" "/run/dev-server/api-read-token" "sudo"
+  "/config/.dev-server/api/read-token" "/run/dev-server/api-read-token" "sudo" \
+  "read-only MCP tools"
 grep -qE '^[[:space:]]+DEVSERVER_API_READ_TOKEN:[[:space:]]*\$\{DEVSERVER_API_READ_TOKEN:-\}[[:space:]]*$' \
   "$DIR/docker-compose.yml" \
   && ok "docker-compose passes DEVSERVER_API_READ_TOKEN through" \
   || bad "docker-compose missing DEVSERVER_API_READ_TOKEN pass-through"
+grep -qF -- '/run/dev-server/api-read-token' "$DIR/docker-compose.yml" \
+  && grep -qi 'not a security boundary' "$DIR/docker-compose.yml" \
+  && grep -qF -- 'sudo' "$DIR/docker-compose.yml" \
+  && ok "docker-compose pass-through comment names the read token path and sudo limit" \
+  || bad "docker-compose pass-through comment lacks the read token path, sudo limit or security boundary note"
 check_doc "environment skill documents the read token, path and sudo limit" \
   "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" \
   "DEVSERVER_API_READ_TOKEN" "/run/dev-server/api-read-token" "403" "sudo"
@@ -622,9 +605,9 @@ grep -qi 'accidents' "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" \
 grep -qi 'not a security boundary' "$DIR/docker/skill-packs/dev-server-environment/SKILL.md" \
   && ok "environment skill says the read token is not a security boundary" \
   || bad "environment skill does not call the read token not a security boundary"
-check_doc "docs/PITFALLS.md documents the read token, path, 403 and sudo limit" \
+check_doc "docs/PITFALLS.md documents the read token, path, 403, MCP reads and sudo limit" \
   "$DIR/docs/PITFALLS.md" "DEVSERVER_API_READ_TOKEN" \
-  "/run/dev-server/api-read-token" "403" "sudo"
+  "/run/dev-server/api-read-token" "403" "sudo" "read-only MCP tools"
 grep -qi 'accidents' "$DIR/docs/PITFALLS.md" \
   && ok "PITFALLS says the read token prevents accidents only" \
   || bad "PITFALLS does not say the read token prevents accidents only"

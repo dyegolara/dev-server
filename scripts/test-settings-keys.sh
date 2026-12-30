@@ -562,7 +562,6 @@ assert_key_storage_permissions() { # <api-dir> <db-path>
   done
 }
 
-file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 # ---- 1. HTTP key lifecycle, storage, settings map, revision ------------------
 echo "== HTTP keys lifecycle, write-only storage and revision =="
@@ -904,7 +903,7 @@ for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-toke
   catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
   catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
   catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
-  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
+  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs mcp.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" \
     || bad "module $f missing or invalid"

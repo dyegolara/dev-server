@@ -1,7 +1,7 @@
 // API token resolution: deploy env wins, otherwise a generated root-only
 // token file in the volume's API directory; SHA-256 digest for auth checks.
 // The admin token has full access; the read token is accepted on REST GET
-// routes (and ready for MCP) and is mirrored to a dev-readable path under /run.
+// routes and read-only MCP tools and is mirrored to a dev-readable path under /run.
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

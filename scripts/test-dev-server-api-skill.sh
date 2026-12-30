@@ -61,6 +61,8 @@ if [ -f "$SKILL" ]; then
     "skill names the read token path"
   has "$SKILL" '/config/.dev-server/api/token' \
     "skill names the root-only admin token path"
+  has "$SKILL" 'DEVSERVER_API_TOKEN' \
+    "skill says the deploy env admin token wins"
   has "$SKILL" '403' "skill says changing REST routes answer 403 with the read token"
   has "$SKILL" '401' "skill says missing or wrong tokens answer 401"
   has_i "$SKILL" 'prevents accidents' \

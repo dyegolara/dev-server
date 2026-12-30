@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # settings-test-helpers.sh - shared helpers for the settings API shell tests:
-# secret redaction, API process start/stop and status wait.
+# secret redaction, shared test digests, API process start/stop and status wait.
 # Source after defining ok/bad; tests add fake secrets to SENSITIVE before
 # printing diagnostics.
 
@@ -126,4 +126,31 @@ settings_api_wait_status() {
   done
   printf '%s' "$body" > "$out"
   return 1
+}
+
+state_digest() { # <db-path>
+  "$NODE_BIN" -e '
+    const { DatabaseSync } = require("node:sqlite");
+    const crypto = require("node:crypto");
+    const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    const state = {
+      slots: db.prepare("SELECT stage,position,agent,provider,model,effort,modes FROM slots ORDER BY stage,position").all(),
+      warnings: db.prepare("SELECT stage,position,field,value,message FROM warnings ORDER BY stage,position,field").all(),
+      provider_keys: db.prepare("SELECT provider,key_value FROM provider_keys ORDER BY provider").all(),
+      meta: db.prepare("SELECT key,value FROM meta ORDER BY key").all()
+        .filter((row) => row.key === "revision" || row.key === "published_revision"),
+    };
+    db.close();
+    process.stdout.write(crypto.createHash("sha256").update(JSON.stringify(state)).digest("hex"));
+  ' "$1"
+}
+file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+no_secret_in() { # <label> <file> <secret...>
+  local label="$1" file="$2" secret leaked=0
+  shift 2
+  for secret in "$@"; do
+    [ -n "$secret" ] || continue
+    grep -qF -- "$secret" "$file" 2>/dev/null && leaked=1
+  done
+  [ "$leaked" -eq 0 ] && ok "$label" || bad "$label"
 }

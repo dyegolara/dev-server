@@ -160,16 +160,6 @@ json_content_type() {
   esac
 }
 
-no_secret_in() { # <label> <file> <secret...>
-  local label="$1" file="$2" secret leaked=0
-  shift 2
-  for secret in "$@"; do
-    [ -n "$secret" ] || continue
-    grep -qF -- "$secret" "$file" 2>/dev/null && leaked=1
-  done
-  [ "$leaked" -eq 0 ] && ok "$label" || bad "$label"
-}
-
 compare_rest_mcp() { # <label> <rest-file> <mcp-file>
   if jq -e -n --slurpfile rest "$2" --slurpfile mcp "$3" \
     '$rest[0] == $mcp[0].result.structuredContent' >/dev/null 2>&1; then
@@ -185,7 +175,8 @@ check_tool_shape() { # <label> <tools-response-file>
     and ([.result.tools[] | select(.name == "get_status")][0]
       | .description | type == "string" and length > 0 and length <= 200)
     and ([.result.tools[] | select(.name == "get_status")][0]
-      | .inputSchema.type == "object" and (.inputSchema.properties | type) == "object")
+      | .inputSchema.type == "object" and (.inputSchema.properties | type) == "object"
+        and .inputSchema.additionalProperties == false)
     and ([.result.tools[] | select(.name == "get_status")][0]
       | .annotations.readOnlyHint == true)
   ' "$2" >/dev/null 2>&1 \
@@ -220,24 +211,6 @@ check_no_provider_key_surface() { # <label> <tools-response-file>
     && ok "$1" \
     || bad "$1: $(head -c 400 "$2" 2>/dev/null)"
 }
-
-state_digest() { # <db-path>
-  "$NODE_BIN" -e '
-    const { DatabaseSync } = require("node:sqlite");
-    const crypto = require("node:crypto");
-    const db = new DatabaseSync(process.argv[1], { readOnly: true });
-    const state = {
-      slots: db.prepare("SELECT stage,position,agent,provider,model,effort,modes FROM slots ORDER BY stage,position").all(),
-      warnings: db.prepare("SELECT stage,position,field,value,message FROM warnings ORDER BY stage,position,field").all(),
-      provider_keys: db.prepare("SELECT provider,key_value FROM provider_keys ORDER BY provider").all(),
-      meta: db.prepare("SELECT key,value FROM meta ORDER BY key").all()
-        .filter((row) => row.key === "revision" || row.key === "published_revision"),
-    };
-    db.close();
-    process.stdout.write(crypto.createHash("sha256").update(JSON.stringify(state)).digest("hex"));
-  ' "$1"
-}
-file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 make_tool_request() { # <out-file> <id> <name> <arguments-json> [legacy]
   local out="$1" id="$2" name="$3" args="$4" legacy="${5:-}"
@@ -290,6 +263,7 @@ check_read_tool_shape() { # <label> <tools-file> <tool> <arg-or-empty>
     and ([.result.tools[] | select(.name == $tool)][0]
       | .inputSchema.type == "object"
         and (.inputSchema.properties | type) == "object"
+        and .inputSchema.additionalProperties == false
         and ((.inputSchema.properties | keys) == (if $arg == "" then [] else [$arg] end))
         and (if $arg == "" then true else .inputSchema.properties[$arg].type == "boolean" end))
     and ([.result.tools[] | select(.name == $tool)][0]
@@ -314,17 +288,7 @@ check_read_tools_list() { # <prefix> <tools-file>
 mcp_call() { # <tool> <arguments-json> <auth-or-dash> [id]
   local tool="$1" args="$2" auth="$3" id="${4:-100}"
   local req="$FIX/req/call-${tool}.json"
-  jq -n --arg tool "$tool" --argjson args "$args" --argjson id "$id" '{
-    jsonrpc: "2.0", id: $id, method: "tools/call",
-    params: {
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {}
-      },
-      name: $tool,
-      arguments: $args
-    }
-  }' > "$req"
+  make_tool_request "$req" "$id" "$tool" "$args"
   http_request POST /mcp "$auth" "$req" \
     'MCP-Protocol-Version: 2026-07-28' \
     'Mcp-Method: tools/call' \
@@ -340,17 +304,9 @@ JSON
 cat > "$FIX/req/tools-list-modern.json" <<JSON
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{$META_MODERN}}}
 JSON
-jq -n --arg arg "$ARG_MARKER" --arg body "$BODY_MARKER" '{
-  jsonrpc: "2.0", id: 3, method: "tools/call",
-  params: {
-    _meta: {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientCapabilities": {}
-    },
-    name: "get_status",
-    arguments: { probe: $arg, note: $body }
-  }
-}' > "$FIX/req/get-status-modern.json"
+cat > "$FIX/req/get-status-modern.json" <<JSON
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{$META_MODERN},"name":"get_status","arguments":{}}}
+JSON
 cat > "$FIX/req/get-status-modern-clean.json" <<JSON
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"_meta":{$META_MODERN},"name":"get_status","arguments":{}}}
 JSON
@@ -477,17 +433,17 @@ if start_server "$ROOT1" "$LOG1" \
     && ok "POST /mcp with wrong token -> 401 with empty body" \
     || bad "POST /mcp wrong token: code=$HTTP_CODE size=$(body_size)"
 
-  http_request GET /mcp - "" 
+  http_request GET /mcp - ""
   [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
     && ok "GET /mcp without token -> 401 with empty body" \
     || bad "GET /mcp without token: code=$HTTP_CODE size=$(body_size)"
 
-  http_request GET /mcp "$READ_MARKER" "" 
+  http_request GET /mcp "$READ_MARKER" ""
   [ "$HTTP_CODE" = 405 ] \
     && ok "GET /mcp with token -> 405" \
     || bad "GET /mcp: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
 
-  http_request DELETE /mcp "$ADMIN_MARKER" "" 
+  http_request DELETE /mcp "$ADMIN_MARKER" ""
   [ "$HTTP_CODE" = 405 ] \
     && ok "DELETE /mcp with token -> 405" \
     || bad "DELETE /mcp: code=$HTTP_CODE body=$(head -c 120 "$HTTP_BODY" 2>/dev/null)"
@@ -740,7 +696,7 @@ if start_server "$ROOT1" "$LOG1" \
     terminals:[{address:"addr-old-97", name:"chain-701-create-pr", cwd:$cwd, state:"finished"}]
   }' > "$FIX/hc-ls.json"
 
-  for tool in list_chains get_settings get_options; do
+  for tool in get_status list_chains get_settings get_options; do
     mcp_call "$tool" '{}' - 110
     [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
       && ok "$tool without token -> 401 with empty body" \
@@ -780,6 +736,20 @@ if start_server "$ROOT1" "$LOG1" \
     && jq -e '.id == 121 and .error.code == -32602 and (.error.message | contains("refresh"))' "$HTTP_BODY" >/dev/null 2>&1 \
     && ok "get_options non-boolean refresh -> -32602 naming refresh" \
     || bad "get_options invalid refresh: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+  for tool in get_status list_chains get_settings get_options; do
+    bad_args="$(jq -n --arg a "$ARG_MARKER" --arg b "$BODY_MARKER" '{surprise:$a, extra:$b}')"
+    mcp_call "$tool" "$bad_args" "$READ_MARKER" 122
+    [ "$HTTP_CODE" = 200 ] \
+      && jq -e '
+        .id == 122 and .error.code == -32602
+        and (.error.message | contains("unknown argument"))
+        and (.error.message | contains("surprise"))
+      ' "$HTTP_BODY" >/dev/null 2>&1 \
+      && ! grep -qF -- "$ARG_MARKER" "$HTTP_BODY" \
+      && ! grep -qF -- "$BODY_MARKER" "$HTTP_BODY" \
+      && ok "$tool unknown argument -> -32602 naming surprise without echoing the value" \
+      || bad "$tool unknown argument: code=$HTTP_CODE body=$(head -c 240 "$HTTP_BODY" 2>/dev/null)"
+  done
 
   # ---- 6. get_status matches REST for the same state ----------------------
   echo "== get_status matches GET /v1/status =="
@@ -1109,11 +1079,12 @@ if TEST_SESSION_ENV_FILE="$PF_PARENT/env" start_server "$ROOT_PF" "$LOG_PF" \
     && jq -e '
       .result.resultType == "complete"
       and .result.isError == true
+      and .result.structuredContent.field == "publish"
       and (.result.content[0].text | contains("session env write failed"))
       and ((.result.structuredContent.problem // .result.structuredContent.error // "")
         | contains("session env write failed"))
     ' "$FIX/update-publish-fail.json" >/dev/null 2>&1 \
-    && ok "update_settings publish failure is a tool result with isError naming the problem" \
+    && ok "update_settings publish failure is a tool result with isError naming the publish field and problem" \
     || bad "update_settings publish failure: code=$HTTP_CODE body=$(redact "$(head -c 420 "$FIX/update-publish-fail.json" 2>/dev/null)")"
 
   http_request GET /v1/settings "$ADMIN_MARKER" ""
@@ -1325,10 +1296,11 @@ if start_server "$ROOTD" "$LOGD" \
   [ "$HTTP_CODE" = 200 ] \
     && jq -e '
       .result.isError == true
+      and .result.structuredContent.field == "database"
       and (.result.content[0].text | contains("settings database"))
       and ((.result.structuredContent.problem // "") | contains("settings database"))
     ' "$FIX/update-corrupt.json" >/dev/null 2>&1 \
-    && ok "corrupt DB update_settings returns isError naming the database problem" \
+    && ok "corrupt DB update_settings returns isError naming the database field and problem" \
     || bad "corrupt DB update_settings: code=$HTTP_CODE body=$(redact "$(head -c 300 "$FIX/update-corrupt.json" 2>/dev/null)")"
 
   for tool in get_settings get_options list_chains; do

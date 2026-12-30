@@ -41,8 +41,10 @@ start mirrors the active value there). Use it for the REST GET routes and for
 MCP. With the read token, `PATCH /v1/settings` and the provider-key routes
 answer `403` and change nothing; `tools/list` omits `update_settings` and a
 call to it is refused. A missing or wrong token gets `401` with no detail. The
-admin token lives in `/config/.dev-server/api/token` (root-only; read it with
-`sudo`, only when the user asks to change settings) and has full access.
+admin token is `DEVSERVER_API_TOKEN` in the deploy env when set (it wins over
+the generated file); otherwise it lives in `/config/.dev-server/api/token`
+(root-only; read it with `sudo`, only when the user asks to change settings),
+and it has full access.
 
 The read token prevents accidents only: it is not a security boundary inside
 the container, because the dev user has `sudo`, so an agent that sets out to

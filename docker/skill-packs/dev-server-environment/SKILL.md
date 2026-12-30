@@ -119,8 +119,9 @@ the deploy env, otherwise the first boot generates it at
 active value to `/run/dev-server/api-read-token`, readable by the dev user
 (`cat /run/dev-server/api-read-token`). The read token is accepted on the
 REST GET routes (`GET /v1/status`, `GET /v1/settings`, `GET /v1/options`,
-`GET /v1/chains`); with it the changing routes (`PATCH /v1/settings`,
-`PUT /v1/keys/{provider}`, `DELETE /v1/keys/{provider}`) answer `403` and
+`GET /v1/chains`) and the read-only MCP tools; with it the changing routes
+(`PATCH /v1/settings`, `PUT /v1/keys/{provider}`,
+`DELETE /v1/keys/{provider}`) answer `403` and
 change nothing. A missing or wrong token gets `401` with no detail. Equal
 resolved read and admin tokens refuse to start. The read token prevents
 accidents only: it is not a security boundary, because the dev user has

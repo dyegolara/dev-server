@@ -154,7 +154,7 @@ await check('database module is split by responsibility with no legacy facade', 
         'updateHcRefreshMeta',
       ],
     ],
-    ['status-file.mjs', ['statusFilePath', 'buildStatus', 'writeStatusFile']],
+    ['status-file.mjs', ['statusFilePath', 'buildStatus', 'readStatus', 'writeStatusFile']],
     [
       'api-token.mjs',
       [
@@ -708,7 +708,7 @@ wait "$cleanup_child" 2>/dev/null || true
 for test_script in test-settings-api.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-keys.sh test-settings-modes.sh \
   test-settings-patch.sh test-settings-refresh.sh test-settings-shared-helpers.sh \
-  test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
+  test-settings-mcp.sh test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh; do
   if grep -qF 'settings_test_cleanup_on_exit "$FIX"' "$DIR/scripts/$test_script" && \
@@ -744,7 +744,8 @@ make_guard_bin "$GUARD_NO_JQ" jq
 for test_script in \
   test-settings-api.sh test-settings-keys.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-modes.sh test-settings-patch.sh \
-  test-settings-refresh.sh test-settings-shared-helpers.sh test-provider-key-pin.sh \
+  test-settings-refresh.sh test-settings-shared-helpers.sh test-settings-mcp.sh \
+  test-provider-key-pin.sh \
   test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh \
