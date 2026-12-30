@@ -8,6 +8,11 @@ A `failed` Stage is therefore reported with its failure marker and place in
 the newest-first list instead of being hidden behind an older Stage whose
 terminal closed later.
 
+First-boot deploy-env import advances an existing saved revision by one when it
+imports values instead of resetting it. On a corrupt database the settings API
+writes only the status file, while the boot writer still writes unmanaged
+deploy values so SSH can start.
+
 ## 2.4.1
 
 dev-server is a Dockerized, replicable SSH development server for one user. It

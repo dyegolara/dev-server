@@ -11,7 +11,12 @@ import { createHcClient, readTerminalText } from './chains-hc.mjs';
 import { hcRefreshLockHeld } from './chains-lock.mjs';
 import { LAUNCH_SCRIPT_RE, applySlotPreset, planSlotPreset } from './chains-preset.mjs';
 import { parseTerminalOutput, readStalledMarker } from './chains-state.mjs';
-import { DEFAULTS } from './runtime.mjs';
+import {
+  DEFAULTS,
+  applyRuntimeOptions,
+  buildRuntimeEnv,
+  resolveRuntimeOptions,
+} from './runtime.mjs';
 
 export const CHAIN_HISTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -414,15 +419,18 @@ function chainKey(worktree, spec) {
 export async function collectChains({
   all = false,
   hc,
-  procRoot = DEFAULTS.chainsProcRoot,
+  procRoot,
   env = process.env,
-  volumeRoot,
+  options,
   now = new Date(),
   gitRunner,
-  testHarness = false,
+  testHarness,
   readEnvs = readStageEnvs,
   log,
 } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
+  const root = procRoot ?? opts.chainsProcRoot;
+  const harness = testHarness ?? Boolean(opts.testHarness);
   const nowDate = now instanceof Date ? now : new Date(now);
   const nowMs = nowDate.getTime();
   if (!Number.isFinite(nowMs)) throw new Error('invalid chains time');
@@ -517,7 +525,7 @@ export async function collectChains({
     else groups.set(terminal.key, [terminal]);
   }
 
-  const tree = buildProcessTree(procRoot);
+  const tree = buildProcessTree(root);
   const textCache = new Map();
   const readTextFor = (terminal) => {
     if (!textCache.has(terminal.address)) {
@@ -533,7 +541,7 @@ export async function collectChains({
       const launch = terminal.state === 'finished'
         ? null
         : findRunningLaunch({
-          procRoot,
+          procRoot: root,
           roots: terminalProcessRoots(terminal),
           tree,
         });
@@ -571,7 +579,7 @@ export async function collectChains({
     const stateInfo = await resolveChainState({
       terminal: current,
       hc,
-      procRoot,
+      procRoot: root,
       tree,
       readText: () => readTextFor(current),
     });
@@ -588,7 +596,7 @@ export async function collectChains({
     try {
       plan = await planSlotPreset({
         terminal: current,
-        procRoot,
+        procRoot: root,
         tree,
         roots: terminalProcessRoots(current),
         launchPid: current.launchPid,
@@ -609,11 +617,11 @@ export async function collectChains({
   if (envPids.size > 0) {
     try {
       envResult = await readEnvs({
-        procRoot,
+        procRoot: root,
         pids: [...envPids],
         env,
-        volumeRoot,
-        testHarness,
+        options: opts,
+        testHarness: harness,
       });
     } catch {
       envResult = { envs: new Map(), refused: 0 };
@@ -685,51 +693,50 @@ export async function collectChains({
 
 export function createChainsService({
   env = process.env,
-  procRoot = DEFAULTS.chainsProcRoot,
-  volumeRoot,
+  options,
+  procRoot,
   hcRefreshLockFile,
   testHarness,
   hcBinary,
   now = () => new Date(),
   hcClient,
   gitRunner,
-  cacheTtlMs = DEFAULTS.chainsCacheTtlMs,
-  hcTimeoutMs = DEFAULTS.chainsHcTimeoutMs,
+  cacheTtlMs,
+  hcTimeoutMs,
   clock = () => Date.now(),
   log,
   readEnvs,
 } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
-  const harness = testHarness === undefined
-    ? sourceEnv.DEV_ENV_SYNC_TEST_HARNESS === '1'
-    : Boolean(testHarness);
-  const envLockFile = typeof sourceEnv.HC_REFRESH_LOCK_FILE === 'string'
-    && sourceEnv.HC_REFRESH_LOCK_FILE !== ''
-    ? sourceEnv.HC_REFRESH_LOCK_FILE
-    : null;
-  const lockFile = hcRefreshLockFile || envLockFile || DEFAULTS.hcRefreshLockFile;
+  const opts = applyRuntimeOptions(options ?? resolveRuntimeOptions(sourceEnv), {
+    chainsProcRoot: procRoot,
+    hcRefreshLockFile,
+    testHarness,
+    hcBinary,
+    chainsCacheTtlMs: cacheTtlMs,
+    chainsHcTimeoutMs: hcTimeoutMs,
+  });
+  const harness = Boolean(opts.testHarness);
+  const childEnv = buildRuntimeEnv(sourceEnv, opts);
   const client = hcClient ?? createHcClient({
-    env: sourceEnv,
-    volumeRoot,
-    procRoot,
-    testHarness: harness,
-    hcBinary: hcBinary ?? (sourceEnv.DEV_ENV_SYNC_HC || null),
-    timeoutMs: hcTimeoutMs,
+    env: childEnv,
+    options: opts,
+    procRoot: opts.chainsProcRoot,
   });
   const cache = createChainsCache({
-    ttlMs: cacheTtlMs,
+    ttlMs: opts.chainsCacheTtlMs,
     now: clock,
     read: async () => {
       const instant = typeof now === 'function' ? now() : now;
-      if (await hcRefreshLockHeld({ lockFile })) {
+      if (await hcRefreshLockHeld({ lockFile: opts.hcRefreshLockFile })) {
         throw new ChainsUnavailableError('hc refresh in progress');
       }
       return collectChains({
         all: true,
         hc: client,
-        procRoot,
-        env: sourceEnv,
-        volumeRoot,
+        procRoot: opts.chainsProcRoot,
+        env: childEnv,
+        options: opts,
         now: instant,
         gitRunner,
         testHarness: harness,

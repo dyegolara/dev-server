@@ -605,7 +605,7 @@ await check('publication canonicalizes stored effort values and applies aliases'
   }
 });
 
-await check('first-boot import honors lowered maxLine for chain values and keys', () => {
+await check('first-boot import honors lowered SESSION_ENV_MAX_LINE for chain values and keys', () => {
   const { db } = freshDb('import-max-line');
   try {
     const logs = [];
@@ -615,13 +615,14 @@ await check('first-boot import honors lowered maxLine for chain values and keys'
     const overlongModel = `opencode-go/${'m'.repeat(60)}`;
     const overlongAgent = `agent-${'a'.repeat(80)}`;
     const result = deployImport.importDeployEnv(db, {
+      SESSION_ENV_MAX_LINE: String(maxLine),
       DEV_ENV_AGENT_GRILL: 'opencode',
       DEV_ENV_PROVIDER_GRILL: 'opencode-go',
       DEV_ENV_MODEL_GRILL: overlongModel,
       DEV_ENV_AGENT_FALLBACK_1_GRILL: overlongAgent,
       OPENAI_API_KEY: overlongKey,
       ANTHROPIC_API_KEY: shortKey,
-    }, { log: (message) => logs.push(String(message)), maxLine });
+    }, { log: (message) => logs.push(String(message)) });
     assert.equal(result.imported, true);
     const s = settings.getSettings(db);
     assert.deepEqual(s.stages.GRILL.primary, {
@@ -645,11 +646,12 @@ await check('first-boot import honors lowered maxLine for chain values and keys'
   }
 });
 
-await check('first-boot import validates published model values against maxLine', () => {
+await check('first-boot import validates published model values against SESSION_ENV_MAX_LINE', () => {
   const { db } = freshDb('import-published-max-line');
   try {
     const logs = [];
     const result = deployImport.importDeployEnv(db, {
+      SESSION_ENV_MAX_LINE: '64',
       DEV_ENV_AGENT_GRILL: 'opencode',
       DEV_ENV_PROVIDER_GRILL: 'opencode-go',
       // Raw model line fits; published opencode-go/<model> line is over 64 bytes.
@@ -659,7 +661,7 @@ await check('first-boot import validates published model values against maxLine'
       // Raw model line fits; published opencode-go/<model>-fast is over 64 bytes.
       DEV_ENV_MODEL_FALLBACK_1_GRILL: 'n'.repeat(30),
       DEV_ENV_MODES_FALLBACK_1_GRILL: 'fast',
-    }, { log: (message) => logs.push(String(message)), maxLine: 64 });
+    }, { log: (message) => logs.push(String(message)) });
     assert.equal(result.imported, true);
     const s = settings.getSettings(db);
     assert.deepEqual(s.stages.GRILL.primary, {

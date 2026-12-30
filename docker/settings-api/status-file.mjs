@@ -6,24 +6,23 @@ import {
   readPublishedRevision,
   readRevision,
 } from './meta.mjs';
-import { DEFAULTS } from './runtime.mjs';
+import { DEFAULTS, resolveRuntimeOptions } from './runtime.mjs';
 import { readVersion } from './version.mjs';
 
 export const DEFAULT_STATUS_FILE = DEFAULTS.statusFile;
 
-export function statusFilePath(env = process.env, statusFile) {
-  if (statusFile) return statusFile;
-  const source = env && typeof env === 'object' ? env : {};
-  return source.SETTINGS_API_STATUS_FILE || DEFAULT_STATUS_FILE;
+export function statusFilePath(options = {}) {
+  return options.statusFile || DEFAULT_STATUS_FILE;
 }
 
-export function buildStatus(db, { env = process.env, versionFile } = {}) {
+export function buildStatus(db, { env = process.env, options } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
   const publishProblem = readMeta(db, 'publish_problem', '');
   const savedRevision = readRevision(db);
   const publishedRevision = readPublishedRevision(db);
   const hcRefresh = readHcRefreshStatus(db);
   const status = {
-    version: readVersion(env, versionFile),
+    version: readVersion(env, opts),
     ok: true,
     savedRevision,
     publishedRevision,
@@ -35,8 +34,9 @@ export function buildStatus(db, { env = process.env, versionFile } = {}) {
   return status;
 }
 
-export function writeStatusFile(status, { env = process.env, statusFile } = {}) {
-  atomicWriteFile(statusFilePath(env, statusFile), `${JSON.stringify(status, null, 2)}\n`, {
+export function writeStatusFile(status, { env = process.env, options } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
+  atomicWriteFile(statusFilePath(opts), `${JSON.stringify(status, null, 2)}\n`, {
     mode: 0o600,
     dirMode: 0o700,
   });
@@ -44,9 +44,10 @@ export function writeStatusFile(status, { env = process.env, statusFile } = {}) 
 
 // One convention for rewriting the status file: from the database after a
 // status-visible meta change, or the degraded shape without a database.
-export function rewriteStatusFile({ db, problem, env = process.env, statusFile, versionFile } = {}) {
+export function rewriteStatusFile({ db, problem, env = process.env, options } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
   const status = db
-    ? buildStatus(db, { env, versionFile })
-    : { version: readVersion(env, versionFile), ok: false, problem };
-  writeStatusFile(status, { env, statusFile });
+    ? buildStatus(db, { env, options: opts })
+    : { version: readVersion(env, opts), ok: false, problem };
+  writeStatusFile(status, { env, options: opts });
 }

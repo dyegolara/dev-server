@@ -319,7 +319,7 @@ await check('key line length boundary matches the 8191-byte session env limit', 
   }
 });
 
-await check('PUT key honors lowered maxLine passed to the handler', async () => {
+await check('PUT key honors lowered SESSION_ENV_MAX_LINE from the passed env', async () => {
   const { db } = openDb('max-line-env');
   try {
     const maxLine = 64;
@@ -327,9 +327,10 @@ await check('PUT key honors lowered maxLine passed to the handler', async () => 
     const prefixBytes = Buffer.byteLength(prefix);
     const rejectKey = `sk-fixturekey450-${'x'.repeat(maxLine - prefixBytes)}`;
     const acceptKey = 'sk-fixturekey450-maxline-ok';
+    const env = { SESSION_ENV_MAX_LINE: String(maxLine) };
     let res = await keys.handleKeyRequest({
       db,
-      maxLine,
+      env,
       method: 'PUT',
       pathname: '/v1/keys/openai',
       body: { key: rejectKey },
@@ -342,7 +343,7 @@ await check('PUT key honors lowered maxLine passed to the handler', async () => 
 
     res = await keys.handleKeyRequest({
       db,
-      maxLine,
+      env,
       method: 'PUT',
       pathname: '/v1/keys/openai',
       body: { key: acceptKey },
