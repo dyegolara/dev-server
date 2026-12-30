@@ -10,6 +10,35 @@ export const MCP_PROTOCOL_VERSIONS = [
 ];
 
 const SERVER_NAME = 'dev-server-settings-api';
+const TOOL_OUTCOME = Symbol('toolOutcome');
+
+export function toolOutcome(data, isError = false) {
+  return { [TOOL_OUTCOME]: true, data, isError: Boolean(isError) };
+}
+
+function typeMatches(value, type) {
+  if (type === 'boolean') return typeof value === 'boolean';
+  if (type === 'string') return typeof value === 'string';
+  if (type === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (type === 'integer') return Number.isInteger(value);
+  if (type === 'array') return Array.isArray(value);
+  if (type === 'object') return isPlainObject(value);
+  if (type === 'null') return value === null;
+  return true;
+}
+
+function invalidArgument(tool, args) {
+  const properties = tool?.inputSchema?.properties;
+  if (!isPlainObject(properties)) return null;
+  for (const [name, schema] of Object.entries(properties)) {
+    if (!Object.prototype.hasOwnProperty.call(args, name)) continue;
+    const type = isPlainObject(schema) ? schema.type : undefined;
+    if (typeof type === 'string' && !typeMatches(args[name], type)) {
+      return { name, type };
+    }
+  }
+  return null;
+}
 
 function header(headers, name) {
   if (!headers || typeof headers !== 'object') return undefined;
@@ -77,6 +106,9 @@ export function createMcpEndpoint({
   version = '',
   getStatus,
   updateSettings,
+  listChains,
+  getSettings,
+  getOptions,
   tools: extraTools = [],
 } = {}) {
   const serverInfo = { name: SERVER_NAME, version: String(version) };
@@ -87,7 +119,47 @@ export function createMcpEndpoint({
       inputSchema: { type: 'object', properties: {} },
       annotations: { readOnlyHint: true },
       access: 'read',
-      call: async () => getStatus(),
+      call: async () => toolOutcome(await getStatus()),
+    },
+    {
+      name: 'list_chains',
+      description: 'List dev-server Chains with their stage and state.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          all: {
+            type: 'boolean',
+            description: 'Include Chains older than the 7-day window.',
+          },
+        },
+      },
+      annotations: { readOnlyHint: true },
+      access: 'read',
+      call: async (args) => listChains(args),
+    },
+    {
+      name: 'get_settings',
+      description: 'Read dev-server settings; provider keys show only presence.',
+      inputSchema: { type: 'object', properties: {} },
+      annotations: { readOnlyHint: true },
+      access: 'read',
+      call: async () => getSettings(),
+    },
+    {
+      name: 'get_options',
+      description: 'Read available stages, agents, providers, models and modes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          refresh: {
+            type: 'boolean',
+            description: 'Reload model lists instead of using the cache.',
+          },
+        },
+      },
+      annotations: { readOnlyHint: true },
+      access: 'read',
+      call: async (args) => getOptions(args),
     },
     {
       name: 'update_settings',
@@ -220,9 +292,19 @@ export function createMcpEndpoint({
     ) {
       return invalidParams(id, 'Invalid params: arguments must be an object');
     }
-    let data;
+    const args = params.arguments ?? {};
+    // Read-only tools reject schema type mismatches at the MCP boundary;
+    // update_settings keeps the shared PATCH validation as tool errors.
+    const badArgument = found.access === 'read' ? invalidArgument(found, args) : null;
+    if (badArgument) {
+      return invalidParams(
+        id,
+        `Invalid arguments: ${badArgument.name} must be of type ${badArgument.type}`
+      );
+    }
+    let returned;
     try {
-      data = await found.call(params.arguments ?? {});
+      returned = await found.call(args);
     } catch (err) {
       if (err instanceof ToolError) {
         const result = {
@@ -238,10 +320,13 @@ export function createMcpEndpoint({
       };
       return resultResponse(id, result, modern);
     }
+    const outcome = returned && returned[TOOL_OUTCOME] === true
+      ? returned
+      : { data: returned, isError: false };
     const result = {
-      content: [{ type: 'text', text: JSON.stringify(data) }],
-      structuredContent: data,
-      isError: false,
+      content: [{ type: 'text', text: JSON.stringify(outcome.data) }],
+      structuredContent: outcome.data,
+      isError: Boolean(outcome.isError),
     };
     return resultResponse(id, result, modern);
   }
@@ -256,7 +341,7 @@ export function createMcpEndpoint({
         {
           supportedVersions: [...MCP_PROTOCOL_VERSIONS],
           capabilities: { tools: {} },
-          instructions: 'Read the dev-server Settings API state through get_status.',
+          instructions: 'Read the dev-server Settings API state through get_status, list_chains, get_settings and get_options.',
           ttlMs: 0,
           cacheScope: 'private',
         },

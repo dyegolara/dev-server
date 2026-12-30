@@ -7,7 +7,7 @@ import { tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
 import { readStatus } from './status-file.mjs';
-import { createMcpEndpoint } from './mcp.mjs';
+import { createMcpEndpoint, toolOutcome } from './mcp.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
@@ -120,7 +120,42 @@ export function createRequestHandler({
     }
     return callPatchSettings(body);
   };
-  const mcp = createMcpEndpoint({ version: currentVersion, getStatus, updateSettings });
+  const databaseUnavailable = () => ({ error: opened.problem, problem: opened.problem });
+  // One implementation per read route, shared by REST and MCP: both receive
+  // the same status and body, including unavailable-database and
+  // chains-unavailable answers.
+  const readSettingsResult = () => {
+    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    return { status: 200, body: getSettings(opened.db) };
+  };
+  const readOptionsResult = async ({ refresh = false } = {}) => {
+    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    return {
+      status: 200,
+      body: await getOptions({ db: opened.db, env, options: opts, refresh }),
+    };
+  };
+  const readChainsResult = async ({ all = false } = {}) => {
+    if (!opened.ok) return { status: 503, body: databaseUnavailable() };
+    try {
+      return { status: 200, body: await chainsService.listChains({ all }) };
+    } catch (err) {
+      const problem = err instanceof ChainsUnavailableError
+        ? err.problem
+        : 'chains unavailable';
+      log(`chains unavailable: ${problem}`);
+      return { status: 503, body: { error: problem, problem } };
+    }
+  };
+  const toolResponse = (result) => toolOutcome(result.body, result.status >= 400);
+  const mcp = createMcpEndpoint({
+    version: currentVersion,
+    getStatus,
+    updateSettings,
+    listChains: async (args) => toolResponse(await readChainsResult({ all: args?.all === true })),
+    getSettings: async () => toolResponse(readSettingsResult()),
+    getOptions: async (args) => toolResponse(await readOptionsResult({ refresh: args?.refresh === true })),
+  });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -144,7 +179,7 @@ export function createRequestHandler({
     );
   };
   const sendDatabaseUnavailable = (res) => {
-    sendJson(res, 503, { error: opened.problem, problem: opened.problem });
+    sendJson(res, 503, databaseUnavailable());
   };
   const handleKeys = async (req, { res, url, parsedBody }) => {
     const beforeRevision = readRevision(opened.db);
@@ -171,44 +206,29 @@ export function createRequestHandler({
       method: 'GET',
       pathname: '/v1/settings',
       access: 'read',
-      requiresDb: true,
-      handle: async (req, { res }) => sendJson(res, 200, getSettings(opened.db)),
+      handle: async (req, { res }) => {
+        const result = readSettingsResult();
+        sendJson(res, result.status, result.body);
+      },
     },
     {
       method: 'GET',
       pathname: '/v1/options',
       access: 'read',
-      requiresDb: true,
       handle: async (req, { res, url }) => {
         const refresh = url.searchParams.get('refresh') === 'true';
-        sendJson(
-          res,
-          200,
-          await getOptions({
-            db: opened.db,
-            env,
-            options: opts,
-            refresh,
-          })
-        );
+        const result = await readOptionsResult({ refresh });
+        sendJson(res, result.status, result.body);
       },
     },
     {
       method: 'GET',
       pathname: '/v1/chains',
       access: 'read',
-      requiresDb: true,
       handle: async (req, { res, url }) => {
         const all = url.searchParams.get('all') === 'true';
-        try {
-          sendJson(res, 200, await chainsService.listChains({ all }));
-        } catch (err) {
-          const problem = err instanceof ChainsUnavailableError
-            ? err.problem
-            : 'chains unavailable';
-          log(`chains unavailable: ${problem}`);
-          sendJson(res, 503, { error: problem, problem });
-        }
+        const result = await readChainsResult({ all });
+        sendJson(res, result.status, result.body);
       },
     },
     {
