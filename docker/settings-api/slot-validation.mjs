@@ -13,8 +13,8 @@ import { slotPublishedEntries } from './published-env.mjs';
 import { slotEnvName } from './settings.mjs';
 import { validateSessionEnvValue } from './validation.mjs';
 
-function refusal(field, message, importDetail) {
-  return { refusal: { field, message, importDetail }, warnings: [], refreshTarget: null };
+function refusal(field, message, importDetail, warnings = []) {
+  return { refusal: { field, message, importDetail }, warnings, refreshTarget: null };
 }
 
 // The session-env lines one slot publishes. PATCH and import validate these
@@ -58,7 +58,8 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
     return refusal(
       'provider',
       `provider ${slot.provider} is not supported by agent ${slot.agent}`,
-      'provider is not supported by agent'
+      'provider is not supported by agent',
+      warnings
     );
   }
 
@@ -82,7 +83,8 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
         return refusal(
           'model',
           `model ${slot.model} is not listed by agent ${slot.agent} for provider ${slot.provider}`,
-          'model is not listed by agent for provider'
+          'model is not listed by agent for provider',
+          warnings
         );
       }
     } else {
@@ -98,7 +100,12 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
       effort: slot.effort,
     });
     if (effortSupport.state === 'unsupported') {
-      return refusal('effort', `effort ${slot.effort} is not supported`, 'effort is not supported');
+      return refusal(
+        'effort',
+        `effort ${slot.effort} is not supported`,
+        'effort is not supported',
+        warnings
+      );
     }
     // Providers have no separate effort capability in the catalog: for a
     // known agent/provider, the agent cap plus model metadata decide support.
@@ -116,7 +123,8 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
       return refusal(
         'modes',
         'modes fast and ultrafast cannot be used in the same slot',
-        'modes fast and ultrafast cannot be used in the same slot'
+        'modes fast and ultrafast cannot be used in the same slot',
+        warnings
       );
     }
     if (!missingModel) {
@@ -129,7 +137,12 @@ export function validateSlotAgainstCatalog({ catalog, slot, allowRefresh = false
           mode,
         });
         if (support.state === 'unsupported') {
-          return refusal('modes', `mode ${mode} is not supported`, 'a mode is not supported');
+          return refusal(
+            'modes',
+            `mode ${mode} is not supported`,
+            'a mode is not supported',
+            warnings
+          );
         }
         if (support.state === 'unknown') unknownModes.push(mode);
       }
