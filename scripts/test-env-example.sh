@@ -73,7 +73,7 @@ EOF
 expect_result "commented-out assignment with a trailing comment fails" "$FIX/commented.env" 1
 
 cat > "$FIX/prose.env" <<'EOF'
-# Override a single build with e.g. NODE_VERSION=25.0.0 ./scripts/deploy.sh <env> <host>
+# To publish the API, set DEVSERVER_API_PORT=7322 and DEVSERVER_API_BIND=127.0.0.1.
 EOF
 expect_result "prose comment naming an assignment passes" "$FIX/prose.env" 0
 
