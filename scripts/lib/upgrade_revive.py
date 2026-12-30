@@ -1461,12 +1461,18 @@ def cmd_hc_cmd(args: list[str]) -> None:
 
 
 def _print_matched_labels(
-    row: dict[str, Any], live_gets: dict[str, dict[str, Any]], addr: str
+    row: dict[str, Any],
+    live_gets: dict[str, dict[str, Any]],
+    addr: str,
+    extra_labels: dict[str, str] | None = None,
 ) -> None:
     have = labels_from_terminal(live_gets.get(addr, {}))
+    labels = dict(row.get("labels") or {})
+    if extra_labels:
+        labels.update(extra_labels)
     print("matched")
     print(addr)
-    for k, v in (row.get("labels") or {}).items():
+    for k, v in labels.items():
         if have.get(k) != str(v):
             print(f"{k}={v}")
 
@@ -1536,15 +1542,26 @@ def cmd_missing_labels(args: list[str]) -> None:
 
 def cmd_match_row(args: list[str]) -> None:
     # Fresh same-session match for one row against the current live list,
-    # excluding terminals already claimed or reserved by another row.
+    # excluding terminals already claimed or reserved by another row. Optional
+    # --label k=v labels are restored too (repo-space adoption).
     row = json.load(sys.stdin)
+    extra: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        if args[i] == "--label" and i + 1 < len(args):
+            k, _, v = args[i + 1].partition("=")
+            if k:
+                extra[k] = v
+            i += 2
+        else:
+            i += 1
     live_gets = load_live_gets("UPGRADE_LIVE_GETS_FILE")
     free = _free_live_for_row(row, live_gets)
     addr = match_terminal(free, row)
     if not addr:
         print("unmatched")
         return
-    _print_matched_labels(row, live_gets, addr)
+    _print_matched_labels(row, live_gets, addr, extra)
 
 
 def cmd_name_taken(args: list[str]) -> None:
@@ -1588,6 +1605,22 @@ def cmd_repo_spaces(args: list[str]) -> None:
     live = load_live_gets("UPGRADE_LIVE_GETS_FILE")
     for item in repo_spaces_needed(snap, wt, live):
         print(f"{item['main']}\t{item['space']}")
+
+
+def cmd_row_name(_args: list[str]) -> None:
+    try:
+        row = json.load(sys.stdin)
+    except ValueError:
+        row = {}
+    name = row.get("name") if isinstance(row, dict) else None
+    print(name if isinstance(name, str) else "")
+
+
+def cmd_repo_space_row(args: list[str]) -> None:
+    # The unnamed shell row a missing repo space is matched and labeled with.
+    if not args:
+        sys.exit("repo-space-row needs the main checkout path")
+    print(json.dumps({"cwd": args[0], "argv": ["bash"], "labels": {}}))
 
 
 def cmd_attach_plan(args: list[str]) -> None:
@@ -1913,6 +1946,8 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str]], None]] = {
     "missing-labels": cmd_missing_labels,
     "match-row": cmd_match_row,
     "name-taken": cmd_name_taken,
+    "row-name": cmd_row_name,
+    "repo-space-row": cmd_repo_space_row,
     "repo-spaces": cmd_repo_spaces,
     "attach-plan": cmd_attach_plan,
     "attach-sync": cmd_attach_sync,

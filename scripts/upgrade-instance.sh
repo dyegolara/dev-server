@@ -576,9 +576,7 @@ fi
 
 upgrade_wait_boot "$C" "$U" || true
 upgrade_wait_hc_refresh "$C" || true
-boot_ok=1
 if ! upgrade_hc_core_running "$C" "$U"; then
-  boot_ok=0
   log "hc revive skipped: hc core still down after boot wait (only the settings API background refresh may start the core; ADR-0022)"
 fi
 log "version $(_upgrade_docker exec "$C" cat /etc/dev-server-version 2>/dev/null || echo unknown)"
@@ -600,45 +598,15 @@ UPGRADE_LIVE_GETS_FILE="$LIVE" UPGRADE_LAYOUT_FILE="$BK/herdr-layout.json" pytho
 : >"$BK/revive-errors.jsonl"
 upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" repo-space
 
-repo_created=0
-outlive=""
-[ "$(upgrade_hc_outlive_flag "$C" "$U")" = 1 ] && outlive="--outlive-parent"
-upgrade_write_live_gets "$C" "$U" "$LIVE"
 repo_claimed="$BK/repo-space-claimed"
-: >"$repo_claimed"
-while IFS=$'\t' read -r main space; do
-  [ -n "$main" ] || continue
-  if ! upgrade_hc_core_running "$C" "$U"; then
-    continue
-  fi
-  if ! upgrade_upgrade_hold_check; then
-    break
-  fi
-  if _upgrade_repo_space_prelaunch "$C" "$U" "$LIVE" "$repo_claimed" "$main" "$space"; then
-    repo_created=$((repo_created + 1))
-    continue
-  fi
-  if ! upgrade_upgrade_hold_check; then
-    break
-  fi
-  run_rc=0
-  # shellcheck disable=SC2086
-  run_out="$(_upgrade_docker exec -u "$U" -e HOME=/config -w "$main" "$C" \
-    hc run --bg $outlive --label "herdr.space=$space" --cwd "$main" -- bash 2>&1)" || run_rc=$?
-  if [ "$run_rc" -eq 0 ]; then
-    repo_created=$((repo_created + 1))
-  else
-    log "repo space $main: hc run failed: $(UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
-      python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" run-error-text)"
-  fi
-done < <(UPGRADE_LIVE_GETS_FILE="$LIVE" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-spaces <"$SNAP")
-log "repo spaces created $repo_created"
+upgrade_revive_repo_spaces "$C" "$U" "$SNAP" "$LIVE" "$repo_claimed" log
+log "repo spaces created $UPGRADE_REPO_SPACES_CREATED"
 
 upgrade_revive_hc_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl" rest
 
 # Attach rows point at other terminals' addresses; they launch last, at their targets' live addresses.
 upgrade_revive_attach_agents "$C" "$U" "$SNAP" "$BK/revive-errors.jsonl"
-upgrade_upgrade_hold_check || true
+upgrade_upgrade_hold_renew || true
 
 kepler_ok=1
 kepler_revived_line=""

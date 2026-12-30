@@ -845,7 +845,7 @@ def row_matches_terminal(
     argv: list[str] | None = None,
     check_labels: bool | None = None,
 ) -> bool:
-    """Shared same-session identity rule (spec #45 decision 6).
+    """Shared same-session identity rule (ADR-0021 addendum 2026-12-30 §2).
 
     Same folder and same program: the resume id when the row has one, else the
     snapshot/launched argv equality selected by select_live_terminal. A row

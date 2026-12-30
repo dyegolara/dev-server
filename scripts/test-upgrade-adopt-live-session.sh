@@ -771,7 +771,7 @@ errs="$BK/revive-errors.jsonl"
 labels="$(jq -c '.labels' "$HC_FIX/get/t-repo.json" 2>/dev/null)"
 [ "$rc" -eq 0 ] && [ "$repo_runs" -eq 0 ] && [ "$repo_shells" -eq 1 ] && [ "$live_n" -eq 3 ] \
   && [ ! -s "$errs" ] && [ "$labels" = '{"herdr.space":"spPin","title":"repo keep"}' ] \
-  && printf '%s\n' "$out" | grep -q 'repo spaces created 1$' \
+  && printf '%s\n' "$out" | grep -q 'repo spaces created 0$' \
   && ! printf '%s\n' "$out" | grep -qE 'MISSING:|revive error' \
   && ok "repo-space shell created before launch is adopted once, labels restored, no duplicate" \
   || bad "repo-space adopt rc=$rc repo_runs=$repo_runs shells=$repo_shells live=$live_n labels=$labels errs=$(cat "$errs" 2>/dev/null) out=$out"
