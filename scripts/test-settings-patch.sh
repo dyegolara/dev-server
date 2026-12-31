@@ -32,7 +32,7 @@ export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/status.json"
 export SESSION_ENV_STATE="$FIX/run/dev-env-state.json"
 export HC_REFRESH_LOCK_FILE="$FIX/run/hc-refresh-v2.lock"
-unset DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+unset DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT SETTINGS_API_MODELS_DEV_URL \
   SETTINGS_API_CACHE_TTL_MS SETTINGS_API_CLI_TIMEOUT_MS \
   SETTINGS_API_MODELS_DEV_TIMEOUT_MS 2>/dev/null || true
@@ -228,6 +228,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$FIX/run/env" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "http://127.0.0.1:$MODELS_PORT/api.json" \
     --cli-timeout-ms 500 \
@@ -432,8 +433,8 @@ JSON
 {"revision":$STALE,"stages":{"GRILL":{"primary":{"agent":"opencode"}}}}
 JSON
     expect_code 409 "stale revision returns 409"
-    if jq -e --argjson rev "$REV" '.revision == $rev and (.error | type == "string")' "$HTTP_BODY" >/dev/null 2>&1; then
-      ok "409 body carries current revision and error"
+    if jq -e --argjson rev "$REV" '.revision == $rev and (.error | type == "string") and (has("field") | not)' "$HTTP_BODY" >/dev/null 2>&1; then
+      ok "409 body carries current revision and error without field"
     else
       bad "409 body: $(redact "$(head -c 400 "$HTTP_BODY" 2>/dev/null)")"
     fi
@@ -1350,6 +1351,7 @@ await check('a stale explicit revision answers 409 with the current revision', a
     const secondResult = await second;
     assert.equal(secondResult.status, 409, 'stale revision status');
     assert.equal(secondResult.body.revision, 1, '409 reports current revision');
+    assert.equal(Object.hasOwn(secondResult.body, 'field'), false, '409 body has no field key');
     const settings = settingsMod.getSettings(db);
     assert.deepEqual(settings.stages.GRILL.primary, {
       agent: 'opencode',

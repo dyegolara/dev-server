@@ -35,6 +35,11 @@ for required in \
   "/grill-with-spec" \
   "/skills" \
   "dev-server-environment" \
+  "dev-server-api" \
+  "Settings API" \
+  "MCP" \
+  "/run/dev-server/api-read-token" \
+  "only when the user asks" \
   "agent-browser" \
   "maestro" \
   "emulator" \

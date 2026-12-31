@@ -76,6 +76,14 @@ _Avoid_: dashboard preset, preset name
 Everything the API stores in the root-only SQLite database at `/config/.dev-server/api/settings.db` in the volume: Slots, Provider keys, Warnings, the saved and published revisions, the publish problem, the import state, the hc refresh state, reason and revision, the hc restart revision, and the catalog cache.
 _Avoid_: config, dev-env
 
+**Admin token**:
+The full-access bearer token of the Settings API: `DEVSERVER_API_TOKEN` in the deploy env when set, otherwise generated on first boot and stored root-only at `/config/.dev-server/api/token`, readable over SSH with `sudo`. REST routes and `POST /mcp` need the admin token or the read token; `GET /mcp` and `DELETE /mcp` answer `405` before authentication. It never appears in the session env file, the logs or an API response, and it is never printed or copied into home files.
+_Avoid_: api token, master token
+
+**Read token**:
+The limited bearer token of the Settings API: `DEVSERVER_API_READ_TOKEN` in the deploy env when set, otherwise generated on first boot at `/config/.dev-server/api/read-token` (root-only) and mirrored on every start to `/run/dev-server/api-read-token`, readable by the dev user. It is accepted on the REST `GET` routes and the read-only MCP tools; with it the changing REST routes answer `403`, `tools/list` leaves out `update_settings`, and a call to it is refused. It prevents accidents only and is not a security boundary because the dev user has `sudo`; the client registration command may store it in the client's config in the volume, and equal resolved read and admin tokens refuse to start. It never appears in the logs.
+_Avoid_: read-only key, reader token
+
 **Warning**:
 A note that a saved value could not be checked.
 _Avoid_: error, problem

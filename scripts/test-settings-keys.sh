@@ -28,7 +28,7 @@ export HOME="$FIX/home"
 export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/settings-api-status.json"
 unset SESSION_ENV_MAX_LINE \
-  DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+  DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT \
   OPENROUTER_API_KEY OPENCODE_API_KEY OPENAI_API_KEY XAI_API_KEY \
   ANTHROPIC_API_KEY COPILOT_GITHUB_TOKEN OPENCODE_GO_API_KEY \
@@ -439,6 +439,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$FIX/run/env" \
     --session-env-state "$FIX/run/dev-env-state.json" \
     --hc-refresh-lock-file "$FIX/run/hc-refresh-v2.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --test-harness --hc-binary "$FIX/hc-stub" \
     "${extra_flags[@]}" || return 1
   API_LOG="$log"
@@ -561,7 +562,6 @@ assert_key_storage_permissions() { # <api-dir> <db-path>
   done
 }
 
-file_digest() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 # ---- 1. HTTP key lifecycle, storage, settings map, revision ------------------
 echo "== HTTP keys lifecycle, write-only storage and revision =="
@@ -838,8 +838,8 @@ if start_api "$ROOT3" "$LOG3" "DEVSERVER_API_TOKEN=$TOKEN"; then
   do_request PUT /v1/keys/openai "$TOKEN" "$FIX/key-refuse.json"
   cp "$HTTP_BODY" "$FIX/corrupt-put.json"
   [ "$HTTP_CODE" = 503 ] \
-    && jq -e --arg p "$CORRUPT_DB" '(.problem // .error // "") | contains($p)' "$FIX/corrupt-put.json" >/dev/null 2>&1 \
-    && ok "corrupt DB PUT key answers 503 with the database problem" \
+    && jq -e --arg p "$CORRUPT_DB" '((.problem // .error // "") | contains($p)) and (has("field") | not)' "$FIX/corrupt-put.json" >/dev/null 2>&1 \
+    && ok "corrupt DB PUT key answers 503 with the database problem without field" \
     || bad "corrupt DB PUT key: code=$HTTP_CODE body=$(redact "$(cat "$FIX/corrupt-put.json" 2>/dev/null)")"
   do_request DELETE /v1/keys/openai "$TOKEN"
   [ "$HTTP_CODE" = 503 ] \
@@ -903,7 +903,7 @@ for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-toke
   catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
   catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
   catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
-  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
+  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs mcp.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" \
     || bad "module $f missing or invalid"
