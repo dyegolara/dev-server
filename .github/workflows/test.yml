@@ -17,8 +17,8 @@ jobs:
     # The full suite runs here, never on a dev-server. The runner has a
     # Docker daemon, so the suites that build or start a container run too.
     runs-on: ubuntu-latest
-    # A full run takes about 35 to 45 minutes, mostly the image build.
-    timeout-minutes: 60
+    # A full run takes about 50 to 55 minutes; leave headroom for slower runners.
+    timeout-minutes: 90
     env:
       # resolve-toolchain asks the GitHub API; shared runners exhaust the
       # unauthenticated quota.
