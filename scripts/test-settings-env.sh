@@ -31,7 +31,8 @@ for _var in $(compgen -e); do
     ANTHROPIC_API_KEY|COPILOT_GITHUB_TOKEN|OPENCODE_GO_API_KEY|GH_TOKEN|\
     GITHUB_TOKEN|GEMINI_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|COPILOT_PROVIDER_*|\
     COPILOT_MODEL|PI_MODEL|PI_PROVIDER|PI_REASONING_LEVEL|DEVSERVER_API_TOKEN|\
-    DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|SETTINGS_API_HOST|\
+    DEVSERVER_API_READ_TOKEN|DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|\
+    SETTINGS_API_HOST|\
     SETTINGS_API_PORT|SETTINGS_API_ENTRYPOINT|SETTINGS_API_MODELS_DEV_URL|\
     SETTINGS_API_CLI_TIMEOUT_MS|SETTINGS_API_MODELS_DEV_TIMEOUT_MS|\
     SETTINGS_API_CACHE_TTL_MS|SESSION_ENV_MAX_LINE|DEV_SERVER_TOOLCHAIN)
@@ -1043,6 +1044,7 @@ run_publish_env_with_record() { # <record> <root> <env-file> <status-file> <log>
     --version-file "$FIX/version" \
     --session-env-file "$envfile" \
     --status-file "$statusfile" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --toolchain-file "$record" >"$log" 2>&1
 }
 run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
@@ -1261,6 +1263,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$API_ENV_FILE" \
     --session-env-state "$FIX/run/api1-state.json" \
     --hc-refresh-lock-file "$FIX/run/api1-refresh.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --toolchain-file "$TOOLCHAIN_RECORD" \
     --models-dev-url "http://127.0.0.1:9/api.json" \
@@ -1446,7 +1449,7 @@ if start_api "$ROOT_FAIL" "$LOG_FAIL"; then
   do_request PATCH /v1/settings "$TOKEN" "$FIX/fail-patch.json"
   cp "$HTTP_BODY" "$FIX/fail-patch-response.json"
   [ "$HTTP_CODE" = 500 ] \
-    && jq -e '((.problem // .error // "") | contains("session env write failed"))' "$FIX/fail-patch-response.json" >/dev/null 2>&1 \
+    && jq -e '((.problem // .error // "") | contains("session env write failed")) and (has("field") | not)' "$FIX/fail-patch-response.json" >/dev/null 2>&1 \
     && ok "failed publish on PATCH returns error status naming the publish problem" \
     || bad "failed publish PATCH: code=$HTTP_CODE body=$(redact "$(cat "$FIX/fail-patch-response.json" 2>/dev/null)")"
   do_request GET /v1/settings "$TOKEN"
@@ -1474,7 +1477,7 @@ if start_api "$ROOT_FAIL" "$LOG_FAIL"; then
   do_request PUT /v1/keys/openai "$TOKEN" "$FIX/fail-key.json"
   cp "$HTTP_BODY" "$FIX/fail-key-response.json"
   [ "$HTTP_CODE" = 500 ] \
-    && jq -e '((.problem // .error // "") | contains("session env write failed"))' "$FIX/fail-key-response.json" >/dev/null 2>&1 \
+    && jq -e '((.problem // .error // "") | contains("session env write failed")) and (has("field") | not)' "$FIX/fail-key-response.json" >/dev/null 2>&1 \
     && ok "failed publish on key change returns error status naming the publish problem" \
     || bad "failed publish key PUT: code=$HTTP_CODE body=$(redact "$(cat "$FIX/fail-key-response.json" 2>/dev/null)")"
   assert_no_secrets_in "failed key publish response carries no key or token" "$FIX/fail-key-response.json" "$FAIL_KEY" "$TOKEN"

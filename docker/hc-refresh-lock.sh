@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Under /config so the dev-user resume watcher can open the lock for a non-blocking
-# flock probe. The session env directory stays root 0700.
+# flock probe. The session env directory is root-owned 0711 (traverse-only).
 HC_REFRESH_LOCK_FILE="${HC_REFRESH_LOCK_FILE:-/config/.dev-server/hc-refresh-v2.lock}"
 
 # Prints the holder pids from <proc_root>/locks for FLOCK WRITE locks on the

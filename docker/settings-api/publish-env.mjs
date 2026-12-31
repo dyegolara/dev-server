@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveApiToken } from './api-token.mjs';
+import { mirrorReadToken, resolveApiTokens } from './api-token.mjs';
 import { atomicWriteFile } from './atomic-write.mjs';
 import { importDeployEnv } from './deploy-import.mjs';
 import { readRevision, writeMeta } from './meta.mjs';
@@ -205,7 +205,7 @@ export function publishSessionEnv({
     });
     appendEntries(entries, publishedVariables(db), managed, false, maxLine, logFn);
     try {
-      atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
+      atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o711 });
     } catch (err) {
       return recordFailure(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
     }
@@ -256,14 +256,18 @@ export function runBootSequence({
   const { entrypoint, sessionEnvFile, maxLine, volumeRoot: root } = options;
 
   let token = null;
+  let readToken = null;
   let tokenProblem = null;
   try {
-    token = resolveApiToken({ volumeRoot: root, env: deployEnv });
+    const resolved = resolveApiTokens({ volumeRoot: root, env: deployEnv });
+    mirrorReadToken(resolved.read, { file: options.readTokenMirrorFile });
+    token = resolved.admin;
+    readToken = resolved.read;
   } catch (err) {
     tokenProblem = sanitizeReason(err);
     if (entry === 'api') {
       logFn(tokenProblem);
-      return { stage: 'token', problem: tokenProblem, options, token: null };
+      return { stage: 'token', problem: tokenProblem, options, token: null, readToken: null };
     }
     logFn(`API token unavailable: ${tokenProblem}`);
   }
@@ -281,7 +285,7 @@ export function runBootSequence({
         log: logFn,
       });
       try {
-        atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
+        atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o711 });
       } catch (err) {
         logFn(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
       }
@@ -296,6 +300,7 @@ export function runBootSequence({
       problem,
       options,
       token,
+      readToken,
       tokenProblem,
       opened,
       published: null,
@@ -317,6 +322,7 @@ export function runBootSequence({
       problem: published.problem ?? null,
       options,
       token,
+      readToken,
       tokenProblem,
       opened,
       published,

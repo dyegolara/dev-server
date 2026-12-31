@@ -580,6 +580,10 @@ compose_ports="$(grep -E '^[[:space:]]*-[[:space:]]*"[^"]*:7322"' "$DIR/docker-c
 grep -qE '^[[:space:]]+DEVSERVER_API_TOKEN:' "$DIR/docker-compose.yml" \
   && ok "docker-compose passes DEVSERVER_API_TOKEN to the container" \
   || bad "compose DEVSERVER_API_TOKEN missing"
+grep -qE '^[[:space:]]+DEVSERVER_API_READ_TOKEN:[[:space:]]*\$\{DEVSERVER_API_READ_TOKEN:-\}[[:space:]]*$' \
+  "$DIR/docker-compose.yml" \
+  && ok "docker-compose passes DEVSERVER_API_READ_TOKEN to the container" \
+  || bad "compose DEVSERVER_API_READ_TOKEN pass-through missing"
 ! grep -qi 'dashboard' "$DIR/docker-compose.yml" \
   && ok "docker-compose has no dashboard variables or host entries" \
   || bad "dashboard references remain in docker-compose.yml"
@@ -612,7 +616,7 @@ grep -q 'env_file' "$DIR/.env.example" \
   && ok ".env.example describes compose loading .env through env_file" \
   || bad ".env.example does not describe compose's .env pass-through"
 
-for env_name in DEVSERVER_API_TOKEN DEVSERVER_API_PORT DEVSERVER_API_BIND; do
+for env_name in DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_API_PORT DEVSERVER_API_BIND; do
   grep -q "$env_name" "$DIR/.env.example" \
     && ok ".env.example documents $env_name" \
     || bad ".env.example missing $env_name"

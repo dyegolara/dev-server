@@ -13,7 +13,7 @@ session_env_own_root_if_root() {
 
 session_env_ensure_dir() {
   mkdir -p "$(dirname "$SESSION_ENV_FILE")"
-  chmod 700 "$(dirname "$SESSION_ENV_FILE")" 2>/dev/null || true
+  chmod 711 "$(dirname "$SESSION_ENV_FILE")" 2>/dev/null || true
 }
 
 session_env_read_map() {

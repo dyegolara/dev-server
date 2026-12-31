@@ -316,7 +316,8 @@ RUN set -eu; . /etc/dev-server-toolchain; \
 # (never overwrites an existing skill in the volume); asserted so a missing
 # file cannot ship silently.
 COPY docker/skill-packs/ /opt/skill-packs/
-RUN test -f /opt/skill-packs/dev-server-browsers/SKILL.md \
+RUN test -f /opt/skill-packs/dev-server-api/SKILL.md \
+    && test -f /opt/skill-packs/dev-server-browsers/SKILL.md \
     && test -f /opt/skill-packs/dev-server-environment/SKILL.md \
     && test -f /opt/skill-packs/dev-server-maestro/SKILL.md
 

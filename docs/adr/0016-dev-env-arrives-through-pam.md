@@ -7,7 +7,9 @@ PAM delivering the session env file, the injected-key whitelist, the clean hc
 refresh shell and its lock/environ verification, legacy `~/.dev-env`
 retirement, and the recovery section below still stand. Where this record
 says the dashboard owns settings or dev-env sync pulls them, ADR-0022
-replaces it.
+replaces it. Amended by ADR-0023 (2026-12-30): `/run/dev-server` is
+root-owned `0711` (traverse-only) so the dev user can read the mirrored read
+token.
 
 The dashboard owns the chain's variables and provider keys. This container
 publishes them to sessions without baking them into the image and without
@@ -76,6 +78,13 @@ drop-in.
 written to `/config`. Postgres keeps its socket at `/var/run/postgresql`.
 The two paths do not share a directory.
 
+`/run/dev-server` is root-owned `0711` (traverse-only) so the dev user can
+reach the read token mirrored at `/run/dev-server/api-read-token` (ADR-0023)
+without listing the directory. The session env file `/run/dev-server/env`
+stays root-owned `0600`, and the admin token stays at
+`/config/.dev-server/api/token` root-only `0600`; the dev user cannot read
+either without `sudo`.
+
 ## hc core snapshot
 
 skillbook stays as it is. `launch-stage.mjs` keeps reading `process.env`.
@@ -111,7 +120,7 @@ exclusive flock on `/config/.dev-server/hc-refresh-v2.lock` around
 command runs with the lock descriptor closed, so the refreshed core and any
 process it starts never inherit the lock's open file description. The flock
 file lives under `/config` so the dev-user resume watcher can open it for a
-non-blocking probe while `/run/dev-server` stays root `0700`; the v2 name
+non-blocking probe while `/run/dev-server` is root-owned `0711` (traverse-only); the v2 name
 keeps an upgraded instance from reading a lock inherited by the old 1.18.2
 core as a refresh in progress. The watcher probes in a subshell so its own
 shell and the hc processes it starts carry no descriptor onto the lock. When `open`
