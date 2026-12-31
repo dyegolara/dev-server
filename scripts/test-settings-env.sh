@@ -1069,6 +1069,7 @@ db_meta() { # <db> <key>
   "$NODE_BIN" -e '
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(process.argv[2]);
     db.close();
     if (row) process.stdout.write(String(row.value));
@@ -1666,6 +1667,7 @@ done
 node -e '
   const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(process.argv[1], { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
   const slot = db.prepare("SELECT model FROM slots WHERE stage = ? AND position = ?").get("GRILL", "primary");
   const openai = db.prepare("SELECT provider FROM provider_keys WHERE provider = ?").get("openai");
   const anthropic = db.prepare("SELECT provider FROM provider_keys WHERE provider = ?").get("anthropic");
