@@ -199,6 +199,7 @@ state_digest() { # <db-path>
     const { DatabaseSync } = require("node:sqlite");
     const crypto = require("node:crypto");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const state = {
       slots: db.prepare("SELECT stage,position,agent,provider,model,effort,modes FROM slots ORDER BY stage,position").all(),
       warnings: db.prepare("SELECT stage,position,field,value,message FROM warnings ORDER BY stage,position,field").all(),

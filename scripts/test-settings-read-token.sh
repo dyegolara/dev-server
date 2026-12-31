@@ -261,6 +261,7 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 start_server() { # <root> <log> <mirror-file> [env assignment...]
   local root="$1" log="$2" mirror="$3"
   shift 3
+  # The refresh lock chmods its parent to 0700; keep it out of the 0711 run dir.
   settings_api_start_fixture ACTIVE_PID PORT "$log" "$NODE_BIN" \
     "$root" "$FIX/run" "$FIX/version" "$DIR/entrypoint.sh" \
     "$FIX/run/env" "$mirror" "$FIX/hc-ok" \
@@ -273,7 +274,8 @@ start_server() { # <root> <log> <mirror-file> [env assignment...]
     --models-dev-timeout-ms 200 \
     --chains-proc-root "$FIX/proc" \
     --chains-hc-timeout-ms 300 \
-    --cache-ttl-ms 60000
+    --cache-ttl-ms 60000 \
+    --hc-refresh-lock-file "$FIX/run/lock/hc-refresh-v2.lock"
 }
 
 HTTP_CODE=""

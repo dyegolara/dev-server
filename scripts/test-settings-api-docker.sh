@@ -535,6 +535,20 @@ before_rev="$(printf '%s' "$API_BODY" | jq -r '.revision // empty')"
   && ok "API state before recreate holds the slot change, saved key and deletion" \
   || bad "recreate pre-state code=$API_CODE body=$API_BODY"
 
+settled=0
+for _ in $(seq 1 90); do
+  api_fetch "$C_RECREATE" GET /v1/status "$API_TOKEN"
+  if [ "$API_CODE" = 200 ] \
+    && printf '%s' "$API_BODY" | jq -e '
+      (.hcRefresh.state // "") != "" and .hcRefresh.state != "pending"
+    ' >/dev/null 2>&1; then
+    settled=1; break
+  fi
+  sleep 1
+done
+[ "$settled" -eq 1 ] && ok "hc refresh settled in the recreate container before stop" \
+  || abort "hc refresh did not settle in the recreate container before stop"
+
 docker rm -f "$C_RECREATE" >/dev/null 2>&1 || abort "could not remove recreate container"
 run_recreate_container || abort "could not recreate container with the same volume"
 wait_sshd "$C_RECREATE" || abort "recreated container did not reach sshd"
