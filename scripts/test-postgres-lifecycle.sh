@@ -62,18 +62,27 @@ mkdir -p "$HOME_FIX"
 # The dev-user identity, packed through the library's named builder.
 postgres_identity DEV_USER_IDENTITY uid="$UID_NOW" gid="$GID_NOW" home="$HOME_FIX"
 
-free_port() {
+# Test-only: force the first port candidate to exercise the retry path.
+FIRST_PORT="${PG_TEST_FIRST_PORT:-}"
+free_port() { # [exclude-port]
   local p n
+  if [ -n "$FIRST_PORT" ]; then
+    printf '%s\n' "$FIRST_PORT"
+    return 0
+  fi
   for n in $(seq 1 40); do
-    p=$((55000 + RANDOM % 4000))
+    p=$((20000 + RANDOM % 12000))
+    [ "$p" != "${1:-}" ] || continue
     if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p "$p" >/dev/null 2>&1 \
-       && ! "$PG_BIN/pg_isready" -h ::1 -p "$p" >/dev/null 2>&1; then
+       && ! "$PG_BIN/pg_isready" -h ::1 -p "$p" >/dev/null 2>&1 \
+       && ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
       printf '%s\n' "$p"; return 0
     fi
   done
   return 1
 }
 PORT="$(free_port)" || { skipd "no free TCP port for the temporary cluster"; echo; echo "PASS=$pass FAIL=$fail SKIP=$skip"; exit 0; }
+FIRST_PORT=""
 PGLOG="$DATA/../logs/postgres.log"
 
 prepare() { # [port]
@@ -102,13 +111,29 @@ else
 fi
 
 echo "== start / connect / stop (documented pg_ctl commands) =="
-prepare "$PORT"
-rc=$?
-[ "$rc" -eq 0 ] && ok "prepare (test port $PORT) exits 0 on an initialized cluster" \
-  || bad "prepare on initialized cluster (rc=$rc): $(cat "$FIX/out")"
-"$PG_BIN/pg_ctl" -D "$DATA" -l "$PGLOG" -w -t 30 start >/dev/null 2>&1
-rc=$?
-[ "$rc" -eq 0 ] && ok "pg_ctl start" || bad "pg_ctl start (rc=$rc): $(tail -3 "$PGLOG" 2>/dev/null)"
+attempts=0
+while :; do
+  attempts=$((attempts + 1))
+  prepare "$PORT"
+  prep_rc=$?
+  start_rc=1
+  if [ "$prep_rc" -eq 0 ]; then
+    "$PG_BIN/pg_ctl" -D "$DATA" -l "$PGLOG" -w -t 30 start >/dev/null 2>&1
+    start_rc=$?
+  fi
+  if [ "$prep_rc" -eq 0 ] && [ "$start_rc" -eq 0 ] && pg_status \
+     && "$PG_BIN/pg_isready" -h 127.0.0.1 -p "$PORT" >/dev/null 2>&1; then
+    break
+  fi
+  stop_cluster
+  [ "$attempts" -lt 5 ] || break
+  next_port="$(free_port "$PORT")" || break
+  echo "port $PORT did not accept TCP on 127.0.0.1; retrying on port $next_port"
+  PORT="$next_port"
+done
+[ "$prep_rc" -eq 0 ] && ok "prepare (test port $PORT) exits 0 on an initialized cluster" \
+  || bad "prepare on initialized cluster (rc=$prep_rc): $(cat "$FIX/out")"
+[ "$start_rc" -eq 0 ] && ok "pg_ctl start" || bad "pg_ctl start (rc=$start_rc): $(tail -3 "$PGLOG" 2>/dev/null)"
 pg_status && ok "pg_ctl status reports running" || bad "pg_ctl status after start"
 out="$(psql_q 'SHOW port' 2>&1)"
 [ "$out" = "$PORT" ] && ok "SHOW port is the prepared port ($PORT), re-asserted at boot" \
