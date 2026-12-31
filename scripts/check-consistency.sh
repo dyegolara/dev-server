@@ -119,17 +119,31 @@ require_named "chromium smoke command" "$chromium_cmd" \
 require_named "agent-browser executable path" 'AGENT_BROWSER_EXECUTABLE_PATH' \
   docker/profile-dev-server.sh docker/skill-packs/dev-server-browsers/SKILL.md
 
-# ponytail's SKILL.md path is named by the login profile (producer) and doctor
-# (reader); a rename would leave the chain pointing at a path sessions never
-# export.
+# ponytail's SKILL.md path is named by the login profile and session env writer
+# (producers) and doctor (reader); a rename would leave the chain pointing at a
+# path sessions never export.
 require_named "ponytail skill path export" 'PONYTAIL_SKILL_PATH' \
-  docker/profile-dev-server.sh docker/doctor.sh GLOSSARY.md
+  docker/profile-dev-server.sh docker/settings-api/publish-env.mjs docker/doctor.sh GLOSSARY.md
 
 # the Maestro skill is named by the build (assertion), doctor (link check) and
 # the environment skill (the device-limit pointer); a rename on one side would
 # silently drop the skill or its doctor check
 require_named "maestro skill" 'dev-server-maestro' \
   Dockerfile docker/doctor.sh docker/skill-packs/dev-server-environment/SKILL.md
+
+# the Settings API skill is named by the build (assertion), doctor (link
+# check), the environment skill (pointer) and its own frontmatter; the mirror
+# path, MCP route and port it documents are pinned to the runtime that serves
+# them
+require_named "api skill" 'dev-server-api' \
+  Dockerfile docker/doctor.sh docker/skill-packs/dev-server-environment/SKILL.md \
+  docker/skill-packs/dev-server-api/SKILL.md
+require_named "api read-token mirror path" '/run/dev-server/api-read-token' \
+  docker/settings-api/runtime.mjs docker/skill-packs/dev-server-api/SKILL.md
+require_named "api MCP endpoint path" '/mcp' \
+  docker/settings-api/server.mjs docker/skill-packs/dev-server-api/SKILL.md
+require_named "settings API port" '7322' \
+  docker/settings-api/runtime.mjs docker/skill-packs/dev-server-api/SKILL.md
 
 # the Chromium container flags are sourced by Debian's launcher; the path is
 # named by the build (producer) and the pitfall record (why it exists)
@@ -431,5 +445,5 @@ seam_pin_summary="internal test seams in sync (seams registry, generated clearin
 if [ "$seam_pin_skipped" -eq 1 ]; then
   seam_pin_summary="internal test-seam clearing artifact freshness skipped (node not installed)"
 fi
-[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (README, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, README, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (README, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (README, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
+[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (README, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); api skill and settings API paths in sync (build, doctor, environment skill, runtime, skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, README, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (README, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (README, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
 exit $status

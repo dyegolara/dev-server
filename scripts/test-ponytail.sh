@@ -19,6 +19,19 @@ profile_ponytail_export() {
   " 2>/dev/null || true
 }
 
+run_ponytail_doctor_env() {
+  # <home> <session-env-file> [env assignment...]
+  local HOME_DIR="${1:?}" session_env_file="${2:?}"
+  shift 2
+  env HOME_DIR="$HOME_DIR" \
+    SESSION_ENV_FILE="$session_env_file" \
+    DOCTOR_HC_STATUS_JSON='{}' \
+    DOCTOR_HC_CORE_PID= SESSION_ENV_HC_CORE_ENV_FILE= \
+    SESSION_ENV_HC_PROC_ROOT="$FIX/no-proc" \
+    HC_REFRESH_LOCK_FILE="$FIX/no-lock" \
+    "$@" bash "$FIX/ponytail-harness.sh" 2>&1
+}
+
 run_ponytail_doctor() {
   local HOME_DIR="${1:?}" toolchain_file="${2:-}" skill_commands_json="" ponytail_login_toolchain=""
   local explicit_login=0
@@ -39,7 +52,22 @@ run_ponytail_doctor() {
   [ -n "$skill_commands_json" ] && env_args+=(skill_commands_json="$skill_commands_json")
   [ -n "$ponytail_login_toolchain" ] && env_args+=(ponytail_login_toolchain="$ponytail_login_toolchain")
   [ -n "$ponytail_login_toolchain" ] && env_args+=(ponytail_profile_file="$DIR/docker/profile-dev-server.sh")
-  env HOME_DIR="$HOME_DIR" "${env_args[@]}" bash "$FIX/ponytail-harness.sh" 2>&1
+  local match_path="" session_env_file="$FIX/session-env-default"
+  if [ -n "$toolchain_file" ] && [ -r "$toolchain_file" ]; then
+    match_path="$(env -i bash -c '. "$1"; printf %s "${PONYTAIL_SKILL_PATH:-}"' _ "$toolchain_file" 2>/dev/null || true)"
+  fi
+  printf 'PONYTAIL_SKILL_PATH=%s\n' "$match_path" > "$session_env_file"
+  run_ponytail_doctor_env "$HOME_DIR" "$session_env_file" "${env_args[@]}"
+}
+
+run_ponytail_doctor_custom() {
+  local HOME_DIR="${1:?}" toolchain_file="${2:?}"
+  shift 2
+  run_ponytail_doctor_env "$HOME_DIR" "$FIX/session-env-custom" \
+    toolchain_file="$toolchain_file" \
+    ponytail_login_toolchain="$toolchain_file" \
+    ponytail_profile_file="$DIR/docker/profile-dev-server.sh" \
+    "$@"
 }
 
 doctor_harness_build "$FIX/ponytail-harness.sh" --section ponytail \
@@ -212,6 +240,118 @@ out="$(run_ponytail_doctor "$home" "$FIX/other-record.env" "" "")"; rc=$?
   && echo "$out" | grep -q 'OK    ponytail skill readable' \
   && ok "doctor fails when the login export disagrees with the record" \
   || bad "export mismatch (rc=$rc): $out"
+
+echo "== doctor ponytail session env and hc core paths =="
+session_env_match="$FIX/session-env-match.env"
+printf 'PONYTAIL_SKILL_PATH=%s\nPLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright\n' \
+  "$skill" > "$session_env_match"
+core_status="$FIX/hc-core-status.json"
+printf '%s\n' '{"pid":4242}' > "$core_status"
+core_env_match="$FIX/hc-core-match.env"
+printf 'DEV_ENV_PROVIDER=openai\nPONYTAIL_SKILL_PATH=%s\n' "$skill" > "$core_env_match"
+
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_match" \
+  DOCTOR_HC_STATUS_JSON_FILE="$core_status" \
+  DOCTOR_HC_CORE_PID= \
+  SESSION_ENV_HC_CORE_ENV_FILE="$core_env_match")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'OK    ponytail path exported (login shell)' \
+  && echo "$out" | grep -q 'OK    ponytail skill readable' \
+  && echo "$out" | grep -q 'OK    ponytail path in session env file' \
+  && echo "$out" | grep -q 'OK    ponytail path exported (non-login shell from session env)' \
+  && echo "$out" | grep -q 'OK    ponytail path in hc core environment' \
+  && ok "doctor passes when login shell, non-login session env and hc core carry the record value" \
+  || bad "all three ponytail paths (rc=$rc): $out"
+
+core_proc_root="$FIX/hc-proc"
+mkdir -p "$core_proc_root/4242"
+printf '%s\0' 'DEV_ENV_PROVIDER=openai' "PONYTAIL_SKILL_PATH=$skill" \
+  > "$core_proc_root/4242/environ"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_match" \
+  DOCTOR_HC_STATUS_JSON='{"pid":4242}' \
+  DOCTOR_HC_CORE_PID= \
+  SESSION_ENV_HC_CORE_ENV_FILE= \
+  SESSION_ENV_HC_PROC_ROOT="$core_proc_root")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'OK    ponytail path in hc core environment' \
+  && ok "doctor reads PONYTAIL_SKILL_PATH from the running core environ" \
+  || bad "hc core environ read (rc=$rc): $out"
+
+session_env_no_ponytail="$FIX/session-env-no-ponytail.env"
+printf '%s\n' 'PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright' > "$session_env_no_ponytail"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_no_ponytail" \
+  DOCTOR_HC_STATUS_JSON_FILE="$core_status" \
+  DOCTOR_HC_CORE_PID= \
+  SESSION_ENV_HC_CORE_ENV_FILE="$core_env_match")"; rc=$?
+[ "$rc" -ne 0 ] \
+  && echo "$out" | grep -q 'OK    ponytail path exported (login shell)' \
+  && echo "$out" | grep -q 'MISSING ponytail path in session env file' \
+  && echo "$out" | grep -q 'MISSING ponytail path exported (non-login shell from session env)' \
+  && echo "$out" | grep -q 'OK    ponytail path in hc core environment' \
+  && ok "doctor fails when session env lacks the path even if login shell and core carry it" \
+  || bad "session env gap hidden by login/core (rc=$rc): $out"
+
+session_env_other="$FIX/session-env-other.env"
+printf 'PONYTAIL_SKILL_PATH=%s\n' "$other_skill" > "$session_env_other"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_other" \
+  DOCTOR_HC_STATUS_JSON='{}' \
+  DOCTOR_HC_CORE_PID= SESSION_ENV_HC_CORE_ENV_FILE=)"; rc=$?
+[ "$rc" -ne 0 ] \
+  && echo "$out" | grep -q 'MISSING ponytail path in session env file' \
+  && echo "$out" | grep -q 'MISSING ponytail path exported (non-login shell from session env)' \
+  && ok "doctor fails when session env has a different ponytail path" \
+  || bad "session env mismatch (rc=$rc): $out"
+
+session_env_malformed="$FIX/session-env-malformed.env"
+printf 'PONYTAIL_SKILL_PATH=%s\nNOT A VALID LINE\nBAD-NAME=x\n=empty\n' \
+  "$skill" > "$session_env_malformed"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_malformed")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'OK    ponytail path in session env file' \
+  && echo "$out" | grep -q 'OK    ponytail path exported (non-login shell from session env)' \
+  && ok "malformed unrelated session env lines do not fail the non-login check" \
+  || bad "malformed session env lines (rc=$rc): $out"
+
+core_env_no_ponytail="$FIX/hc-core-no-ponytail.env"
+printf 'DEV_ENV_PROVIDER=openai\n' > "$core_env_no_ponytail"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_match" \
+  DOCTOR_HC_STATUS_JSON_FILE="$core_status" \
+  DOCTOR_HC_CORE_PID= \
+  SESSION_ENV_HC_CORE_ENV_FILE="$core_env_no_ponytail")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'WARN  ponytail path missing from hc core environment' \
+  && ! echo "$out" | grep -q 'MISSING ponytail path in hc core' \
+  && ok "running hc core missing the path is WARN like the stale-core check" \
+  || bad "hc core missing ponytail path (rc=$rc): $out"
+
+core_env_other="$FIX/hc-core-other.env"
+printf 'DEV_ENV_PROVIDER=openai\nPONYTAIL_SKILL_PATH=%s\n' "$other_skill" \
+  > "$core_env_other"
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_match" \
+  DOCTOR_HC_STATUS_JSON_FILE="$core_status" \
+  DOCTOR_HC_CORE_PID= \
+  SESSION_ENV_HC_CORE_ENV_FILE="$core_env_other")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'WARN  ponytail path missing from hc core environment' \
+  && ok "running hc core with a different path is WARN like the stale-core check" \
+  || bad "hc core wrong ponytail path (rc=$rc): $out"
+
+out="$(run_ponytail_doctor_custom "$home" "$record" \
+  SESSION_ENV_FILE="$session_env_match" \
+  DOCTOR_HC_STATUS_JSON='{}' \
+  DOCTOR_HC_CORE_PID= SESSION_ENV_HC_CORE_ENV_FILE=)"; rc=$?
+[ "$rc" -eq 0 ] \
+  && echo "$out" | grep -q 'SKIP  ponytail path in hc core environment (no running core)' \
+  && ! echo "$out" | grep -qE '(OK|WARN|MISSING) +ponytail path in hc core' \
+  && ok "no running hc core is SKIP for the ponytail core check" \
+  || bad "hc core SKIP (rc=$rc): $out"
 
 echo "== agent skill dir symlink fixtures =="
 link_home="$FIX/link-home"

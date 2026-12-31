@@ -7,7 +7,9 @@ PAM delivering the session env file, the injected-key whitelist, the clean hc
 refresh shell and its lock/environ verification, legacy `~/.dev-env`
 retirement, and the recovery section below still stand. Where this record
 says the dashboard owns settings or dev-env sync pulls them, ADR-0022
-replaces it.
+replaces it. Amended by ADR-0023 (2026-12-30): `/run/dev-server` is
+root-owned `0711` (traverse-only) so the dev user can read the mirrored read
+token.
 
 The dashboard owns the chain's variables and provider keys. This container
 publishes them to sessions without baking them into the image and without
@@ -76,6 +78,13 @@ drop-in.
 written to `/config`. Postgres keeps its socket at `/var/run/postgresql`.
 The two paths do not share a directory.
 
+`/run/dev-server` is root-owned `0711` (traverse-only) so the dev user can
+reach the read token mirrored at `/run/dev-server/api-read-token` (ADR-0023)
+without listing the directory. The session env file `/run/dev-server/env`
+stays root-owned `0600`, and the admin token stays at
+`/config/.dev-server/api/token` root-only `0600`; the dev user cannot read
+either without `sudo`.
+
 ## hc core snapshot
 
 skillbook stays as it is. `launch-stage.mjs` keeps reading `process.env`.
@@ -111,7 +120,7 @@ exclusive flock on `/config/.dev-server/hc-refresh-v2.lock` around
 command runs with the lock descriptor closed, so the refreshed core and any
 process it starts never inherit the lock's open file description. The flock
 file lives under `/config` so the dev-user resume watcher can open it for a
-non-blocking probe while `/run/dev-server` stays root `0700`; the v2 name
+non-blocking probe while `/run/dev-server` is root-owned `0711` (traverse-only); the v2 name
 keeps an upgraded instance from reading a lock inherited by the old 1.18.2
 core as a refresh in progress. The watcher probes in a subshell so its own
 shell and the hc processes it starts carry no descriptor onto the lock. When `open`
@@ -235,3 +244,9 @@ On an instance running 1.18.2, the first refresh runs `hc server restart --fresh
 - **Normal path: upgrade to the fixed image.** Run `upgrade-instance.sh` to deploy the fixed image. The recreate ends every process of the old container, so the stuck open file description goes with it, and the revive step brings the agents back. The new image uses `/config/.dev-server/hc-refresh-v2.lock` for the refresh lock, so the upgrade does not read the old stuck lock as a refresh in progress.
 - **Before the upgrade.** Because the resume watcher has been gated off since the first refresh, the resume record is stale. The upgrade snapshot reads live `hc ls` and `hc get` (not the record). Verify that snapshot N/N before the recreate.
 - **Interim without a release.** Only if the owner wants dashboard values applied before the deploy, and without killing any process: in one idle hc bash terminal that was opened after the first refresh (so it inherited fd 9), run `flock -u 9`. That releases the shared open file description for every holder, so the blocked dev-env-sync loop proceeds and applies the latest revision. With the old code, the next refresh re-locks the old path and leaks it again, so this lets exactly one revision through.
+
+## Addendum (2026-12-30): `PONYTAIL_SKILL_PATH` in the session env
+
+The session env file also carries `PONYTAIL_SKILL_PATH`, the image-owned path to the ponytail `SKILL.md`, read from the toolchain record (`/etc/dev-server-toolchain`). Every write of the file publishes it. It is not in Settings and not a deploy variable. A deploy value with that name does not replace the record value. When the record is missing or its value is empty, the writer leaves the name out and still publishes the rest of the file. The login profile keeps its export.
+
+SSH sessions, the hc core and agents started directly by hc inherit it from the session env file regardless of the login shell. Ponytail stays unlinked from agent skill directories and is not a Skill command.

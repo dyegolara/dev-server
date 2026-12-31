@@ -31,16 +31,22 @@ for _var in $(compgen -e); do
     ANTHROPIC_API_KEY|COPILOT_GITHUB_TOKEN|OPENCODE_GO_API_KEY|GH_TOKEN|\
     GITHUB_TOKEN|GEMINI_API_KEY|CLAUDE_CODE_OAUTH_TOKEN|COPILOT_PROVIDER_*|\
     COPILOT_MODEL|PI_MODEL|PI_PROVIDER|PI_REASONING_LEVEL|DEVSERVER_API_TOKEN|\
-    DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|SETTINGS_API_HOST|\
+    DEVSERVER_API_READ_TOKEN|DEVSERVER_VERSION|DEVSERVER_VERSION_FILE|\
+    SETTINGS_API_HOST|\
     SETTINGS_API_PORT|SETTINGS_API_ENTRYPOINT|SETTINGS_API_MODELS_DEV_URL|\
     SETTINGS_API_CLI_TIMEOUT_MS|SETTINGS_API_MODELS_DEV_TIMEOUT_MS|\
-    SETTINGS_API_CACHE_TTL_MS|SESSION_ENV_MAX_LINE)
+    SETTINGS_API_CACHE_TTL_MS|SESSION_ENV_MAX_LINE|DEV_SERVER_TOOLCHAIN)
       unset "$_var" 2>/dev/null || true
       ;;
   esac
 done
 
 mkdir -p "$FIX/home" "$FIX/run" "$FIX/unit" "$FIX/cleanbin"
+TOOLCHAIN_RECORD="$FIX/toolchain.env"
+PONYTAIL_VALUE='/opt/ponytail/.claude/skills/ponytail/SKILL.md'
+printf '%s\n' \
+  'NODE_VERSION="24.0.0"' \
+  "PONYTAIL_SKILL_PATH=\"$PONYTAIL_VALUE\"" > "$TOOLCHAIN_RECORD"
 cat > "$FIX/hc-stub" <<'SH'
 #!/bin/sh
 exit 1
@@ -826,6 +832,7 @@ await check('direct request handlers fire per-handler env publish hooks without 
       SETTINGS_API_STATUS_FILE: path.join(root, 'status.json'),
       SETTINGS_API_ENTRYPOINT: entrypoint,
       DEVSERVER_VERSION: '2.0.0',
+      DEV_SERVER_TOOLCHAIN: path.join(fix, 'toolchain.env'),
     };
     return { root, opened, env };
   };
@@ -879,6 +886,7 @@ await check('publishSessionEnv records failure in status and clears it on recove
       SETTINGS_API_STATUS_FILE: path.join(root, 'status.json'),
       SETTINGS_API_ENTRYPOINT: path.join(fix, 'unit', 'entrypoint-fixture.sh'),
       DEVSERVER_VERSION: '2.0.0',
+      DEV_SERVER_TOOLCHAIN: path.join(fix, 'toolchain.env'),
     };
     const failed = publishEnv.publishSessionEnv({ db, env, log: () => {} });
     assert.equal(failed.ok, false, 'blocked publish reported success');
@@ -927,6 +935,7 @@ await check('publishSessionEnv records status-file write failure after successfu
       SETTINGS_API_STATUS_FILE: path.join(blockedStatusParent, 'status.json'),
       SETTINGS_API_ENTRYPOINT: path.join(fix, 'unit', 'entrypoint-fixture.sh'),
       DEVSERVER_VERSION: '2.0.0',
+      DEV_SERVER_TOOLCHAIN: path.join(fix, 'toolchain.env'),
     };
     const failed = publishEnv.publishSessionEnv({ db, env, log: () => {} });
     assert.equal(failed.ok, false, 'blocked status write reported success');
@@ -1020,22 +1029,47 @@ ENV_PARAMS=(
   PI_MODEL="$PI_VALUE"
 )
 
-run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
-  local root="$1" envfile="$2" statusfile="$3" log="$4"
-  shift 4
+run_publish_env_with_record() { # <record> <root> <env-file> <status-file> <log> [--entrypoint <path>] [env assignment...]
+  local record="$1" root="$2" envfile="$3" statusfile="$4" log="$5"
+  shift 5
+  local entrypoint="$DIR/entrypoint.sh"
+  if [ "${1:-}" = "--entrypoint" ]; then
+    entrypoint="$2"
+    shift 2
+  fi
   env DEVSERVER_API_TOKEN="$TOKEN" "$@" \
     "$NODE_BIN" "$DIR/docker/settings-api/publish-env.mjs" \
-    --entrypoint "$DIR/entrypoint.sh" \
+    --entrypoint "$entrypoint" \
     --volume-root "$root" \
     --version-file "$FIX/version" \
     --session-env-file "$envfile" \
-    --status-file "$statusfile" >"$log" 2>&1
+    --status-file "$statusfile" \
+    --read-token-mirror-file "$FIX/api-read-token" \
+    --toolchain-file "$record" >"$log" 2>&1
+}
+run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
+  local root="$1" envfile="$2" statusfile="$3" log="$4"
+  shift 4
+  run_publish_env_with_record "$TOOLCHAIN_RECORD" "$root" "$envfile" "$statusfile" "$log" "$@"
+}
+
+expect_env_lines() { # <label> <env-file> <line...>
+  local label="$1" file="$2" want got
+  shift 2
+  want="$(printf '%s\n' "$@" | LC_ALL=C sort)"
+  got="$(LC_ALL=C sort "$file" 2>/dev/null || true)"
+  if [ "$want" = "$got" ]; then
+    ok "$label"
+  else
+    bad "$label: expected [$(printf '%s' "$want" | tr '\n' '|')] got [$(printf '%s' "$got" | tr '\n' '|')]"
+  fi
 }
 
 db_meta() { # <db> <key>
   "$NODE_BIN" -e '
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(process.argv[2]);
     db.close();
     if (row) process.stdout.write(String(row.value));
@@ -1102,6 +1136,7 @@ expected_lines=(
   "COPILOT_PROVIDER_BASE_URL=$COPILOT_BASE_VALUE"
   "COPILOT_MODEL=$COPILOT_MODEL_VALUE"
   "PI_MODEL=$PI_VALUE"
+  "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
 )
 for line in "${expected_lines[@]}"; do
   grep -qxF -- "$line" "$ENV1" 2>/dev/null \
@@ -1159,6 +1194,9 @@ grep -qxF -- "OPENAI_API_KEY=$OPENAI_KEY_A" "$ENV1" \
 grep -qxF -- "GH_TOKEN=$OLD_GH_VALUE" "$ENV1" \
   && ok "unmanaged GH_TOKEN still follows deploy env on recreate" \
   || bad "unmanaged GH_TOKEN did not follow deploy env"
+grep -qxF -- "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE" "$ENV1" \
+  && ok "recreate keeps the record skill path" \
+  || bad "recreate lost the record skill path"
 [ "$(db_meta "$ROOT1/.dev-server/api/settings.db" revision)" = 1 ] \
   && [ "$(db_meta "$ROOT1/.dev-server/api/settings.db" published_revision)" = 1 ] \
   && ok "ignored recreate deploy env keeps revision and published_revision" \
@@ -1226,7 +1264,9 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$API_ENV_FILE" \
     --session-env-state "$FIX/run/api1-state.json" \
     --hc-refresh-lock-file "$FIX/run/api1-refresh.lock" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
+    --toolchain-file "$TOOLCHAIN_RECORD" \
     --models-dev-url "http://127.0.0.1:9/api.json" \
     --cli-timeout-ms 200 \
     --models-dev-timeout-ms 200 \
@@ -1280,6 +1320,7 @@ if start_api "$ROOT2" "$LOG2" \
     && grep -qxF -- 'DEV_ENV_PROVIDER_GRILL=openrouter' "$API_ENV_FILE" \
     && grep -qxF -- 'DEV_ENV_AGENT_DEV_FLOW=codex' "$API_ENV_FILE" \
     && grep -qxF -- 'DEV_ENV_PROVIDER=openai' "$API_ENV_FILE" \
+    && grep -qxF -- "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE" "$API_ENV_FILE" \
     && ok "PATCH rewrites session env before sending the response" \
     || bad "PATCH did not rewrite session env before response"
   ! grep -q '^DEV_ENV_MODEL_GRILL=' "$API_ENV_FILE" 2>/dev/null \
@@ -1340,6 +1381,7 @@ if start_api "$ROOT2" "$LOG2" \
     && ok "key PUT succeeds" \
     || bad "key PUT code=$HTTP_CODE body=$(redact "$(cat "$FIX/api2-key-put.json" 2>/dev/null)")"
   grep -qxF -- "ANTHROPIC_API_KEY=$ANTHROPIC_KEY" "$API_ENV_FILE" 2>/dev/null \
+    && grep -qxF -- "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE" "$API_ENV_FILE" \
     && ok "key PUT rewrites session env before response" \
     || bad "key PUT did not rewrite session env before response"
   status_has "$API_STATUS_FILE" '.ok == true and .savedRevision == 3 and .publishedRevision == 3' \
@@ -1359,6 +1401,7 @@ if start_api "$ROOT2" "$LOG2" \
     || bad "key DELETE code=$HTTP_CODE body=$(redact "$(cat "$FIX/api2-key-delete.json" 2>/dev/null)")"
   ! grep -q '^OPENAI_API_KEY=' "$API_ENV_FILE" 2>/dev/null \
     && grep -qxF -- "ANTHROPIC_API_KEY=$ANTHROPIC_KEY" "$API_ENV_FILE" \
+    && grep -qxF -- "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE" "$API_ENV_FILE" \
     && ok "key DELETE removes the key from session env before response" \
     || bad "key DELETE did not remove key from session env"
   status_has "$API_STATUS_FILE" '.ok == true and .savedRevision == 4 and .publishedRevision == 4' \
@@ -1385,8 +1428,9 @@ if start_api "$ROOT2" "$LOG2" \
     || bad "deleted key came back from old deploy env"
   grep -qxF -- "ANTHROPIC_API_KEY=$ANTHROPIC_KEY" "$API_ENV_FILE" \
     && grep -qxF -- "GH_TOKEN=$OLD_GH_VALUE" "$API_ENV_FILE" \
-    && ok "recreate keeps API key and applies unmanaged deploy value" \
-    || bad "recreate lost API key or unmanaged value"
+    && grep -qxF -- "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE" "$API_ENV_FILE" \
+    && ok "recreate keeps API key, skill path and applies unmanaged deploy value" \
+    || bad "recreate lost API key, skill path or unmanaged value"
   [ "$(db_meta "$ROOT2/.dev-server/api/settings.db" revision)" = 4 ] \
     && [ "$(db_meta "$ROOT2/.dev-server/api/settings.db" published_revision)" = 4 ] \
     && ok "recreate keeps API revision and published revision" \
@@ -1406,7 +1450,7 @@ if start_api "$ROOT_FAIL" "$LOG_FAIL"; then
   do_request PATCH /v1/settings "$TOKEN" "$FIX/fail-patch.json"
   cp "$HTTP_BODY" "$FIX/fail-patch-response.json"
   [ "$HTTP_CODE" = 500 ] \
-    && jq -e '((.problem // .error // "") | contains("session env write failed"))' "$FIX/fail-patch-response.json" >/dev/null 2>&1 \
+    && jq -e '((.problem // .error // "") | contains("session env write failed")) and (has("field") | not)' "$FIX/fail-patch-response.json" >/dev/null 2>&1 \
     && ok "failed publish on PATCH returns error status naming the publish problem" \
     || bad "failed publish PATCH: code=$HTTP_CODE body=$(redact "$(cat "$FIX/fail-patch-response.json" 2>/dev/null)")"
   do_request GET /v1/settings "$TOKEN"
@@ -1434,7 +1478,7 @@ if start_api "$ROOT_FAIL" "$LOG_FAIL"; then
   do_request PUT /v1/keys/openai "$TOKEN" "$FIX/fail-key.json"
   cp "$HTTP_BODY" "$FIX/fail-key-response.json"
   [ "$HTTP_CODE" = 500 ] \
-    && jq -e '((.problem // .error // "") | contains("session env write failed"))' "$FIX/fail-key-response.json" >/dev/null 2>&1 \
+    && jq -e '((.problem // .error // "") | contains("session env write failed")) and (has("field") | not)' "$FIX/fail-key-response.json" >/dev/null 2>&1 \
     && ok "failed publish on key change returns error status naming the publish problem" \
     || bad "failed publish key PUT: code=$HTTP_CODE body=$(redact "$(cat "$FIX/fail-key-response.json" 2>/dev/null)")"
   assert_no_secrets_in "failed key publish response carries no key or token" "$FIX/fail-key-response.json" "$FAIL_KEY" "$TOKEN"
@@ -1615,7 +1659,7 @@ for line in \
     && ok "lowered max-line publishes ${line%%=*}" \
     || bad "lowered max-line missing ${line%%=*}"
 done
-for omitted in DEV_ENV_MODEL_GRILL OPENAI_API_KEY; do
+for omitted in DEV_ENV_MODEL_GRILL OPENAI_API_KEY PONYTAIL_SKILL_PATH; do
   ! grep -q "^${omitted}=" "$ENV_MAXLINE" 2>/dev/null \
     && ok "lowered max-line omits over-long $omitted" \
     || bad "lowered max-line published over-long $omitted"
@@ -1623,6 +1667,7 @@ done
 node -e '
   const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(process.argv[1], { readOnly: true });
+  db.exec("PRAGMA busy_timeout = 5000");
   const slot = db.prepare("SELECT model FROM slots WHERE stage = ? AND position = ?").get("GRILL", "primary");
   const openai = db.prepare("SELECT provider FROM provider_keys WHERE provider = ?").get("openai");
   const anthropic = db.prepare("SELECT provider FROM provider_keys WHERE provider = ?").get("anthropic");
@@ -1633,6 +1678,7 @@ node -e '
   || bad "lowered max-line import stored over-long or missing settings"
 grep -qF -- 'DEV_ENV_MODEL_GRILL' "$LOG_MAXLINE" 2>/dev/null \
   && grep -qF -- 'OPENAI_API_KEY' "$LOG_MAXLINE" 2>/dev/null \
+  && grep -qF -- 'PONYTAIL_SKILL_PATH' "$LOG_MAXLINE" 2>/dev/null \
   && ok "lowered max-line import logs skipped variable names" \
   || bad "lowered max-line log did not name skipped variables"
 assert_no_secrets_in "lowered max-line log carries no secrets" "$LOG_MAXLINE" \
@@ -1835,6 +1881,161 @@ if start_api "$ROOT_RF" "$LOG_RF" "${RETRY_ENV[@]}"; then
   fi
 fi
 
+# ---- 2f. toolchain record skill path on every write path --------------------
+echo "== toolchain record PONYTAIL_SKILL_PATH on boot, PATCH, key PUT/DELETE and API refusal =="
+ROOT_PT="$FIX/vol-ponytail"
+API_ENV_FILE="$FIX/run/ponytail-api-env"
+API_STATUS_FILE="$FIX/run/ponytail-api-status.json"
+LOG_PT="$FIX/ponytail-api.log"
+if start_api "$ROOT_PT" "$LOG_PT" "GH_TOKEN=$GH_VALUE" "GEMINI_API_KEY=$GEMINI_VALUE"; then
+  expect_env_lines "API startup env publishes unmanaged values and the record skill path" "$API_ENV_FILE" \
+    "GEMINI_API_KEY=$GEMINI_VALUE" \
+    "GH_TOKEN=$GH_VALUE" \
+    "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
+  do_request GET /v1/settings "$TOKEN"
+  cp "$HTTP_BODY" "$FIX/ponytail-settings.json"
+  [ "$HTTP_CODE" = 200 ] \
+    && jq -e '(keys | sort) == ["keys","revision","stages","warnings"]' "$FIX/ponytail-settings.json" >/dev/null 2>&1 \
+    && ! grep -qF -- 'PONYTAIL' "$FIX/ponytail-settings.json" \
+    && ok "settings response adds no PONYTAIL setting or field" \
+    || bad "settings response shape changed: $(redact "$(head -c 400 "$FIX/ponytail-settings.json" 2>/dev/null)")"
+  printf '%s' '{"PONYTAIL_SKILL_PATH":"/evil/SKILL.md"}' > "$FIX/ponytail-refused.json"
+  before_refuse="$(sha256sum "$API_ENV_FILE" | cut -d' ' -f1)"
+  do_request PATCH /v1/settings "$TOKEN" "$FIX/ponytail-refused.json"
+  cp "$HTTP_BODY" "$FIX/ponytail-refused-response.json"
+  [ "$HTTP_CODE" = 422 ] \
+    && jq -e '.field == "PONYTAIL_SKILL_PATH"' "$FIX/ponytail-refused-response.json" >/dev/null 2>&1 \
+    && [ "$(sha256sum "$API_ENV_FILE" | cut -d' ' -f1)" = "$before_refuse" ] \
+    && ok "PATCH refuses the image-owned skill path and leaves session env unchanged" \
+    || bad "PATCH accepted or rewrote PONYTAIL_SKILL_PATH: code=$HTTP_CODE body=$(redact "$(cat "$FIX/ponytail-refused-response.json" 2>/dev/null)")"
+
+  printf '%s' '{"stages":{"GRILL":{"primary":{"agent":"pi"}}}}' > "$FIX/ponytail-patch.json"
+  do_request PATCH /v1/settings "$TOKEN" "$FIX/ponytail-patch.json"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.revision == 1 and .stages.GRILL.primary.agent == "pi" and .stages.GRILL.primary.provider == "openrouter"' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "PATCH succeeds with the fixture toolchain record" \
+    || bad "PATCH with toolchain record: code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
+  expect_env_lines "PATCH keeps the record skill path and other lines unchanged" "$API_ENV_FILE" \
+    "DEV_ENV_AGENT_GRILL=pi" \
+    "DEV_ENV_PROVIDER=openrouter" \
+    "DEV_ENV_PROVIDER_GRILL=openrouter" \
+    "GEMINI_API_KEY=$GEMINI_VALUE" \
+    "GH_TOKEN=$GH_VALUE" \
+    "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
+
+  "$NODE_BIN" -e 'require("node:fs").writeFileSync(process.argv[1], JSON.stringify({ key: process.argv[2] }))' \
+    "$FIX/ponytail-key.json" "$OPENAI_KEY_A"
+  do_request PUT /v1/keys/openai "$TOKEN" "$FIX/ponytail-key.json"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.revision == 2 and .keys.openai == true' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "key PUT succeeds with the fixture toolchain record" \
+    || bad "key PUT with toolchain record: code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
+  expect_env_lines "key PUT keeps the record skill path and other lines unchanged" "$API_ENV_FILE" \
+    "DEV_ENV_AGENT_GRILL=pi" \
+    "DEV_ENV_PROVIDER=openrouter" \
+    "DEV_ENV_PROVIDER_GRILL=openrouter" \
+    "GEMINI_API_KEY=$GEMINI_VALUE" \
+    "GH_TOKEN=$GH_VALUE" \
+    "OPENAI_API_KEY=$OPENAI_KEY_A" \
+    "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
+
+  do_request DELETE /v1/keys/openai "$TOKEN"
+  [ "$HTTP_CODE" = 200 ] && jq -e '.revision == 3 and .keys.openai == false' "$HTTP_BODY" >/dev/null 2>&1 \
+    && ok "key DELETE succeeds with the fixture toolchain record" \
+    || bad "key DELETE with toolchain record: code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
+  expect_env_lines "key DELETE keeps the record skill path and other lines unchanged" "$API_ENV_FILE" \
+    "DEV_ENV_AGENT_GRILL=pi" \
+    "DEV_ENV_PROVIDER=openrouter" \
+    "DEV_ENV_PROVIDER_GRILL=openrouter" \
+    "GEMINI_API_KEY=$GEMINI_VALUE" \
+    "GH_TOKEN=$GH_VALUE" \
+    "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
+  stop_api
+fi
+
+# ---- 2g. toolchain record edge cases ----------------------------------------
+echo "== toolchain record quoted form, missing/empty/invalid record and deploy override =="
+grep -qxF "PONYTAIL_SKILL_PATH=\"$PONYTAIL_VALUE\"" "$TOOLCHAIN_RECORD" \
+  && ok "toolchain record fixture uses the quoted form the image writes" \
+  || bad "toolchain record fixture is not quoted"
+
+ROOT_PT_MISSING="$FIX/vol-pt-missing"
+ENV_PT_MISSING="$FIX/run/pt-missing-env"
+STATUS_PT_MISSING="$FIX/run/pt-missing-status.json"
+LOG_PT_MISSING="$FIX/pt-missing.log"
+run_publish_env_with_record "$FIX/no-such-toolchain" "$ROOT_PT_MISSING" \
+  "$ENV_PT_MISSING" "$STATUS_PT_MISSING" "$LOG_PT_MISSING" \
+  "DEV_ENV_AGENT_GRILL=opencode" "DEV_ENV_PROVIDER_GRILL=opencode-go" "GH_TOKEN=$GH_VALUE"
+rc=$?
+[ "$rc" -eq 0 ] && ok "missing toolchain record still exits 0" \
+  || { bad "missing toolchain record exit $rc"; show_file_redacted "$LOG_PT_MISSING"; }
+expect_env_lines "missing toolchain record omits the skill path and publishes the rest" "$ENV_PT_MISSING" \
+  "DEV_ENV_AGENT_GRILL=opencode" \
+  "DEV_ENV_PROVIDER_GRILL=opencode-go" \
+  "DEV_ENV_PROVIDER=opencode-go" \
+  "GH_TOKEN=$GH_VALUE"
+
+PT_EMPTY_RECORD="$FIX/toolchain-empty.env"
+printf '%s\n' 'PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright"' 'PONYTAIL_SKILL_PATH=""' > "$PT_EMPTY_RECORD"
+ROOT_PT_EMPTY="$FIX/vol-pt-empty"
+ENV_PT_EMPTY="$FIX/run/pt-empty-env"
+STATUS_PT_EMPTY="$FIX/run/pt-empty-status.json"
+LOG_PT_EMPTY="$FIX/pt-empty.log"
+run_publish_env_with_record "$PT_EMPTY_RECORD" "$ROOT_PT_EMPTY" \
+  "$ENV_PT_EMPTY" "$STATUS_PT_EMPTY" "$LOG_PT_EMPTY" \
+  "GH_TOKEN=$GH_VALUE" "GEMINI_API_KEY=$GEMINI_VALUE"
+rc=$?
+[ "$rc" -eq 0 ] && ok "empty toolchain record value still exits 0" \
+  || { bad "empty toolchain record exit $rc"; show_file_redacted "$LOG_PT_EMPTY"; }
+expect_env_lines "empty toolchain record value omits the skill path and publishes the rest" "$ENV_PT_EMPTY" \
+  "GEMINI_API_KEY=$GEMINI_VALUE" \
+  "GH_TOKEN=$GH_VALUE"
+
+PT_BAD_RECORD="$FIX/toolchain-bad.env"
+printf '%s\n' 'PONYTAIL_SKILL_PATH="/bad#path"' > "$PT_BAD_RECORD"
+ROOT_PT_BAD="$FIX/vol-pt-bad"
+ENV_PT_BAD="$FIX/run/pt-bad-env"
+STATUS_PT_BAD="$FIX/run/pt-bad-status.json"
+LOG_PT_BAD="$FIX/pt-bad.log"
+run_publish_env_with_record "$PT_BAD_RECORD" "$ROOT_PT_BAD" \
+  "$ENV_PT_BAD" "$STATUS_PT_BAD" "$LOG_PT_BAD" \
+  "GH_TOKEN=$GH_VALUE"
+rc=$?
+[ "$rc" -eq 0 ] && grep -qF -- 'rejected PONYTAIL_SKILL_PATH' "$LOG_PT_BAD" 2>/dev/null \
+  && ok "invalid record skill path is rejected by line validation and exits 0" \
+  || { bad "invalid record skill path rc=$rc"; show_file_redacted "$LOG_PT_BAD"; }
+expect_env_lines "invalid record skill path is omitted and the rest is published" "$ENV_PT_BAD" \
+  "GH_TOKEN=$GH_VALUE"
+
+PT_DEPLOY_ENTRY="$FIX/ponytail-deploy-entrypoint.sh"
+printf '%s\n' '#!/bin/sh' 'AGENT_ENV_VARS="GH_TOKEN PONYTAIL_SKILL_PATH"' > "$PT_DEPLOY_ENTRY"
+ROOT_PT_DEPLOY="$FIX/vol-pt-deploy"
+ENV_PT_DEPLOY="$FIX/run/pt-deploy-env"
+STATUS_PT_DEPLOY="$FIX/run/pt-deploy-status.json"
+LOG_PT_DEPLOY="$FIX/pt-deploy.log"
+run_publish_env_with_record "$TOOLCHAIN_RECORD" "$ROOT_PT_DEPLOY" \
+  "$ENV_PT_DEPLOY" "$STATUS_PT_DEPLOY" "$LOG_PT_DEPLOY" \
+  --entrypoint "$PT_DEPLOY_ENTRY" \
+  GH_TOKEN="$GH_VALUE" PONYTAIL_SKILL_PATH='/deploy/SKILL.md'
+rc=$?
+[ "$rc" -eq 0 ] && ok "writer with deploy value of the same name exits 0" \
+  || { bad "deploy value writer exit $rc"; show_file_redacted "$LOG_PT_DEPLOY"; }
+expect_env_lines "toolchain record skill path wins over a deploy value with the same name" "$ENV_PT_DEPLOY" \
+  "GH_TOKEN=$GH_VALUE" \
+  "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
+
+ROOT_PT_DEPLOY_MISSING="$FIX/vol-pt-deploy-missing"
+ENV_PT_DEPLOY_MISSING="$FIX/run/pt-deploy-missing-env"
+STATUS_PT_DEPLOY_MISSING="$FIX/run/pt-deploy-missing-status.json"
+LOG_PT_DEPLOY_MISSING="$FIX/pt-deploy-missing.log"
+run_publish_env_with_record "$FIX/no-such-toolchain" "$ROOT_PT_DEPLOY_MISSING" \
+  "$ENV_PT_DEPLOY_MISSING" "$STATUS_PT_DEPLOY_MISSING" "$LOG_PT_DEPLOY_MISSING" \
+  --entrypoint "$PT_DEPLOY_ENTRY" \
+  GH_TOKEN="$GH_VALUE" PONYTAIL_SKILL_PATH='/deploy/SKILL.md'
+rc=$?
+[ "$rc" -eq 0 ] && ok "writer with deploy value and missing record exits 0" \
+  || { bad "deploy value missing record exit $rc"; show_file_redacted "$LOG_PT_DEPLOY_MISSING"; }
+expect_env_lines "missing record omits the skill path even when a deploy value has the same name" "$ENV_PT_DEPLOY_MISSING" \
+  "GH_TOKEN=$GH_VALUE"
+
 # ---- 3. corrupt database -----------------------------------------------------
 echo "== corrupt database: managed names omitted, unmanaged still written, exit 0 =="
 ROOT3="$FIX/vol3"
@@ -1863,11 +2064,19 @@ rc=$?
   || bad "corrupt DB session env mode is $(stat -c '%a' "$ENV3" 2>/dev/null)"
 for line in "GH_TOKEN=$GH_VALUE" "GEMINI_API_KEY=$GEMINI_VALUE" \
   "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_OAUTH_VALUE" \
-  "COPILOT_MODEL=$COPILOT_MODEL_VALUE" "PI_MODEL=$PI_VALUE"; do
+  "COPILOT_MODEL=$COPILOT_MODEL_VALUE" "PI_MODEL=$PI_VALUE" \
+  "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"; do
   grep -qxF -- "$line" "$ENV3" 2>/dev/null \
     && ok "corrupt DB writes unmanaged ${line%%=*}" \
     || bad "corrupt DB missing unmanaged ${line%%=*}"
 done
+expect_env_lines "corrupt DB session env carries only unmanaged values and the record skill path" "$ENV3" \
+  "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_OAUTH_VALUE" \
+  "COPILOT_MODEL=$COPILOT_MODEL_VALUE" \
+  "GEMINI_API_KEY=$GEMINI_VALUE" \
+  "GH_TOKEN=$GH_VALUE" \
+  "PI_MODEL=$PI_VALUE" \
+  "PONYTAIL_SKILL_PATH=$PONYTAIL_VALUE"
 ! grep -q '^DEV_ENV_' "$ENV3" 2>/dev/null \
   && ! grep -q '^OPENAI_API_KEY=' "$ENV3" \
   && ! grep -q '^ANTHROPIC_API_KEY=' "$ENV3" \

@@ -225,6 +225,7 @@ start_api() { # <root> <log> [env assignment...]
     --session-env-file "$CURRENT_ENV_FILE" \
     --session-env-state "$CURRENT_STATE_FILE" \
     --hc-refresh-lock-file "$CURRENT_LOCK_FILE" \
+    --read-token-mirror-file "$FIX/api-read-token" \
     --entrypoint "$DIR/entrypoint.sh" \
     --models-dev-url "$MODELS_URL" \
     --cli-timeout-ms 200 \
@@ -263,6 +264,7 @@ db_meta() { # <db> <key>
   "$NODE_BIN" -e '
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(process.argv[2]);
     db.close();
     if (row) process.stdout.write(String(row.value));

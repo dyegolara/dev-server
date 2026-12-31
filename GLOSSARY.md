@@ -76,6 +76,14 @@ _Avoid_: dashboard preset, preset name
 Everything the API stores in the root-only SQLite database at `/config/.dev-server/api/settings.db` in the volume: Slots, Provider keys, Warnings, the saved and published revisions, the publish problem, the import state, the hc refresh state, reason and revision, the hc restart revision, and the catalog cache.
 _Avoid_: config, dev-env
 
+**Admin token**:
+The full-access bearer token of the Settings API: `DEVSERVER_API_TOKEN` in the deploy env when set, otherwise generated on first boot and stored root-only at `/config/.dev-server/api/token`, readable over SSH with `sudo`. REST routes and `POST /mcp` need the admin token or the read token; `GET /mcp` and `DELETE /mcp` answer `405` before authentication. It never appears in the session env file, the logs or an API response, and it is never printed or copied into home files.
+_Avoid_: api token, master token
+
+**Read token**:
+The limited bearer token of the Settings API: `DEVSERVER_API_READ_TOKEN` in the deploy env when set, otherwise generated on first boot at `/config/.dev-server/api/read-token` (root-only) and mirrored on every start to `/run/dev-server/api-read-token`, readable by the dev user. It is accepted on the REST `GET` routes and the read-only MCP tools; with it the changing REST routes answer `403`, `tools/list` leaves out `update_settings`, and a call to it is refused. It prevents accidents only and is not a security boundary because the dev user has `sudo`; the client registration command may store it in the client's config in the volume, and equal resolved read and admin tokens refuse to start. It never appears in the logs.
+_Avoid_: read-only key, reader token
+
 **Warning**:
 A note that a saved value could not be checked.
 _Avoid_: error, problem
@@ -85,11 +93,11 @@ The older skillbook term for the binding of one stage on one dev-server to a pro
 _Avoid_: preset, allocation
 
 **Session env file**:
-The file PAM reads on every session open (`/run/dev-server/env`, root-owned 0600). The entrypoint writes it before sshd and the settings API rewrites it atomically after each settings or key change. It carries every unmanaged injected key the deploy env set plus the variables published from Settings. It lives outside the volume and dies with the container.
+The file PAM reads on every session open (`/run/dev-server/env`, root-owned 0600). The entrypoint writes it before sshd and the settings API rewrites it atomically after each settings or key change. It carries every unmanaged injected key the deploy env set, the image-owned values read from the toolchain record (such as `PONYTAIL_SKILL_PATH`) on every write, and the variables published from Settings. It lives outside the volume and dies with the container.
 _Avoid_: env drop-in, environment file
 
 **PONYTAIL_SKILL_PATH**:
-Login-profile export (the same mechanism as `PLAYWRIGHT_BROWSERS_PATH`) giving the absolute path to the image-owned ponytail `SKILL.md` under `/opt/ponytail`. The software-factory chain reads it; ponytail is not linked into agent skill directories and is not a Skill command.
+The absolute path to the image-owned ponytail `SKILL.md` under `/opt/ponytail`. The login profile exports it (the same mechanism as `PLAYWRIGHT_BROWSERS_PATH`), and the session env file also carries the image-owned value from the toolchain record, so SSH sessions, the hc core and agents started by hc inherit it. The software-factory chain reads it; ponytail is not linked into agent skill directories and is not a Skill command.
 _Avoid_: ponytail env var, chain skill path
 
 **Seed**:
