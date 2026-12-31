@@ -97,10 +97,10 @@ if [ -n "$chosen" ] && [ "$chosen" != "$OCCUPIED" ]; then
 else
   bad "lifecycle test did not move off the occupied port (occupied=$OCCUPIED chosen=${chosen:-none})"
 fi
-if grep -qF "port $OCCUPIED did not accept TCP on 127.0.0.1" <<<"$out"; then
-  ok "lifecycle test retried after the occupied first port did not accept TCP"
+if [ -n "$chosen" ] && grep -qF "attempt on port $OCCUPIED failed (prepare rc=0, start rc=0); retrying on port $chosen" <<<"$out"; then
+  ok "lifecycle test retried after the occupied first port and reported the failed attempt"
 else
-  bad "no retry message for the occupied first port $OCCUPIED"
+  bad "no retry message for the occupied first port $OCCUPIED -> ${chosen:-none}"
 fi
 
 echo

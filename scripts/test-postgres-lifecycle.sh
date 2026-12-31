@@ -63,7 +63,12 @@ mkdir -p "$HOME_FIX"
 postgres_identity DEV_USER_IDENTITY uid="$UID_NOW" gid="$GID_NOW" home="$HOME_FIX"
 
 # Test-only: force the first port candidate to exercise the retry path.
+# Ignore a malformed override instead of using it as a port.
 FIRST_PORT="${PG_TEST_FIRST_PORT:-}"
+if [[ ! "$FIRST_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$FIRST_PORT" -gt 65535 ]; then
+  FIRST_PORT=""
+fi
+# Test ports stay below 32768, outside Linux's default ephemeral range (32768-60999).
 free_port() { # [exclude-port]
   local p n
   if [ -n "$FIRST_PORT" ]; then
@@ -128,7 +133,7 @@ while :; do
   stop_cluster
   [ "$attempts" -lt 5 ] || break
   next_port="$(free_port "$PORT")" || break
-  echo "port $PORT did not accept TCP on 127.0.0.1; retrying on port $next_port"
+  echo "attempt on port $PORT failed (prepare rc=$prep_rc, start rc=$start_rc); retrying on port $next_port"
   PORT="$next_port"
 done
 [ "$prep_rc" -eq 0 ] && ok "prepare (test port $PORT) exits 0 on an initialized cluster" \
