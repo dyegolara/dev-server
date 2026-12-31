@@ -137,7 +137,7 @@ function baseEnvEntries({ entrypoint, env, managed, maxLine, log, toolchainFile 
   // Image-owned: only the toolchain record sets the skill path; a deploy value
   // with the same name is dropped even when the record is missing or empty.
   entries.delete(TOOLCHAIN_SKILL_VAR);
-  const recordPath = toolchainFile || env.DEV_SERVER_TOOLCHAIN || DEFAULTS.toolchainFile;
+  const recordPath = env.DEV_SERVER_TOOLCHAIN || toolchainFile || DEFAULTS.toolchainFile;
   const skillPath = readToolchainValue(recordPath);
   if (skillPath !== '') {
     appendEntries(entries, { [TOOLCHAIN_SKILL_VAR]: skillPath }, managed, false, maxLine, log);
