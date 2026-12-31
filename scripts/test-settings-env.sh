@@ -332,6 +332,37 @@ await check('first-boot import accepts per-stage vars, provider-only, agent-only
   }
 });
 
+await check('first-boot import advances an existing saved revision once instead of resetting it', () => {
+  const { db: changing } = freshDb('import-existing-revision');
+  try {
+    meta.writeMeta(changing, 'revision', '4');
+    const result = deployImport.importDeployEnv(changing, {
+      DEV_ENV_AGENT_GRILL: 'opencode',
+      OPENAI_API_KEY: KEY_A,
+    }, { log: () => {} });
+    assert.equal(result.imported, true);
+    assert.equal(result.revision, 5);
+    assert.equal(meta.readRevision(changing), 5);
+    assert.equal(settings.getSettings(changing).revision, 5);
+    assert.equal(meta.readMeta(changing, 'imported'), '1');
+  } finally {
+    changing.close();
+  }
+
+  const { db: empty } = freshDb('import-existing-revision-empty');
+  try {
+    meta.writeMeta(empty, 'revision', '4');
+    const result = deployImport.importDeployEnv(empty, {}, { log: () => {} });
+    assert.equal(result.imported, true);
+    assert.equal(result.written, 0);
+    assert.equal(result.revision, 4);
+    assert.equal(meta.readRevision(empty), 4);
+    assert.equal(meta.readMeta(empty, 'imported'), '1');
+  } finally {
+    empty.close();
+  }
+});
+
 await check('failed import transaction leaves no marker and the next call retries', () => {
   const { db } = freshDb('import-retry');
   try {
@@ -493,6 +524,51 @@ await check('import skips known-wrong slots by name and saves unverifiable value
     secretEquals('valid provider key still imported', vars['OPENAI_API_KEY'], secretKey);
     assert.equal(vars['DEV_ENV_AGENT_GRILL'], 'opencode');
     assert.equal(Object.hasOwn(vars, 'DEV_ENV_AGENT_DEV_FLOW'), false);
+  } finally {
+    db.close();
+  }
+});
+
+await check('import refusal skip log names variable and fixed reason without slot values', () => {
+  const { db } = freshDb('import-refusal-log');
+  try {
+    const logs = [];
+    const markers = {
+      DEV_ENV_MODEL_GRILL: 'marker-model-grill',
+      DEV_ENV_EFFORT_GRILL: 'marker-effort-grill',
+      DEV_ENV_MODES_GRILL: 'marker-mode-grill',
+      DEV_ENV_MODEL_DEV_FLOW: 'marker-model-dev-flow',
+      DEV_ENV_EFFORT_DEV_FLOW: 'marker-effort-dev-flow',
+      DEV_ENV_MODES_DEV_FLOW: 'marker-mode-dev-flow',
+      DEV_ENV_MODEL_IMPLEMENT_SPEC: 'marker-model-implement-spec',
+      DEV_ENV_MODES_IMPLEMENT_SPEC: 'marker-mode-implement-spec',
+    };
+    const result = deployImport.importDeployEnv(db, {
+      DEV_ENV_AGENT_GRILL: 'opencode',
+      DEV_ENV_PROVIDER_GRILL: 'anthropic',
+      ...markers,
+      DEV_ENV_AGENT_DEV_FLOW: 'claude-code',
+      DEV_ENV_PROVIDER_DEV_FLOW: 'anthropic',
+      DEV_ENV_AGENT_IMPLEMENT_SPEC: 'opencode',
+      DEV_ENV_PROVIDER_IMPLEMENT_SPEC: 'opencode-go',
+    }, { log: (message) => logs.push(String(message)) });
+    assert.equal(result.imported, true);
+    assert.equal(result.written, 0);
+    assert.deepEqual(logs, [
+      'ignored deploy env slot GRILL primary (DEV_ENV_PROVIDER_GRILL): provider is not supported by agent',
+      'ignored deploy env slot DEV_FLOW primary (DEV_ENV_EFFORT_DEV_FLOW): effort is not supported',
+      'ignored deploy env slot IMPLEMENT_SPEC primary (DEV_ENV_MODES_IMPLEMENT_SPEC): modes are not supported',
+    ]);
+    const logText = logs.join('\n');
+    for (const marker of Object.values(markers)) {
+      assert.equal(logText.includes(marker), false, `skip log leaked slot value ${marker}`);
+    }
+    assert.equal(
+      logText.includes('provider anthropic is not supported by agent opencode'),
+      false,
+      'skip log leaked the provider refusal message'
+    );
+    assert.equal(settings.getSettings(db).stages.IMPLEMENT_SPEC.primary, null);
   } finally {
     db.close();
   }

@@ -3,13 +3,14 @@
 // Empty values publish nothing; provider key values stay out of logs and API
 // responses.
 import {
-  MODE_DELIVERY_MODEL_ID,
+  FAST_MODE,
   SLOT_POSITIONS,
   STAGES,
   canonicalEffortForAgent,
   deliverSlotModes,
   modeDeliveryKind,
   nonEmptyString,
+  stripFastSuffix,
 } from './catalog.mjs';
 import { rowToSlot, slotKey } from './slot-store.mjs';
 import {
@@ -99,13 +100,13 @@ export function slotFromPublishedEnv(values, { stage, position } = {}) {
     ? []
     : rawModes.split(',').map((mode) => mode.trim()).filter((mode) => mode !== '');
 
+  const fastBase = model === null ? null : stripFastSuffix(model);
   if (
-    model !== null
-    && model.endsWith('-fast')
-    && modeDeliveryKind(agent, provider, 'fast') === MODE_DELIVERY_MODEL_ID
+    fastBase !== null
+    && modeDeliveryKind(agent, provider, FAST_MODE.mode) === FAST_MODE.delivery
   ) {
-    model = model.slice(0, -'-fast'.length);
-    if (!modes.includes('fast')) modes = ['fast', ...modes];
+    model = fastBase;
+    if (!modes.includes(FAST_MODE.mode)) modes = [FAST_MODE.mode, ...modes];
   }
 
   return { agent, provider, model, effort, modes };

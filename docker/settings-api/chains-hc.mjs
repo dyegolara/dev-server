@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { applyRuntimeOptions, resolveRuntimeOptions } from './runtime.mjs';
 
 export const DEFAULT_HC_TIMEOUT_MS = 5000;
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -28,9 +29,9 @@ function stringEnv(env) {
   return out;
 }
 
-export function hcDevIdentity(env = process.env) {
+export function hcDevIdentity(env = process.env, options = resolveRuntimeOptions(env)) {
   const source = env && typeof env === 'object' ? env : {};
-  const volumeRoot = source.DEVSERVER_HOME || DEFAULT_DEV_HOME;
+  const volumeRoot = options.volumeRoot || DEFAULT_DEV_HOME;
   const user = source.DEVSERVER_USER || DEFAULT_DEV_USER;
   const uid = parseDevId(source.DEVSERVER_UID, DEFAULT_DEV_UID);
   const gid = parseDevId(source.DEVSERVER_GID, uid);
@@ -154,23 +155,29 @@ export async function readTerminalText(hc, address) {
 
 export function createHcClient({
   env = process.env,
+  options,
   procRoot = '/proc',
-  testHarness = false,
-  hcBinary = null,
-  timeoutMs = DEFAULT_HC_TIMEOUT_MS,
+  testHarness,
+  hcBinary,
+  timeoutMs,
   spawnImpl = spawn,
   procNetUnixPath,
 } = {}) {
   const sourceEnv = env && typeof env === 'object' ? env : {};
-  const identity = hcDevIdentity(sourceEnv);
+  const opts = applyRuntimeOptions(options ?? resolveRuntimeOptions(sourceEnv), {
+    testHarness,
+    hcBinary,
+  });
+  const identity = hcDevIdentity(sourceEnv, opts);
   const netUnixPath = procNetUnixPath ?? path.join(procRoot, 'net', 'unix');
   const callTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
     ? timeoutMs
-    : DEFAULT_HC_TIMEOUT_MS;
+    : opts.chainsHcTimeoutMs;
+  const harness = Boolean(opts.testHarness);
 
   function resolveCall() {
-    if (testHarness) {
-      const binary = hcBinary || sourceEnv.DEV_ENV_SYNC_HC || '';
+    if (harness) {
+      const binary = opts.hcBinary || '';
       if (binary === '') return { error: { ok: false, kind: 'missing' } };
       return hcInvocation({
         identity,

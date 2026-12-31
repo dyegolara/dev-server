@@ -7,6 +7,7 @@ import {
   AGENT_DEFS,
   PROVIDERS,
   SLOT_POSITIONS,
+  agentEffortCap,
   canonicalEffortForAgent,
   deliverSlotModes,
   getAgentDefinition,
@@ -15,6 +16,7 @@ import {
 import { buildPresetFromEnv, readStageEnvs } from './chains-env.mjs';
 import { readTerminalText } from './chains-hc.mjs';
 import { hasStageStartLine, normalizeStage, stripTerminalAnsi } from './chains-state.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
 
 export const LAUNCH_SCRIPT_RE = /skillbook-chain-[^/]*\/launch\.sh$/;
 
@@ -173,7 +175,7 @@ function slotMatchesPins(slot, pins) {
     if (!modelMatches(pins.model, slot, deliveredModel)) return false;
   }
   const def = getAgentDefinition(pins.agent);
-  const supportsEffort = Boolean(def && Array.isArray(def.efforts) && def.efforts.length > 0);
+  const supportsEffort = agentEffortCap(def) !== null;
   if (pins.effort !== null) {
     if (slot.effort === null) return false;
     if (
@@ -479,11 +481,13 @@ export async function resolveSlotPreset({
   spec,
   stage,
   env = process.env,
-  testHarness = false,
+  options,
+  testHarness,
 } = {}) {
   if (!terminal || terminal.state === 'finished') {
     return { slot: null, preset: null };
   }
+  const opts = options ?? resolveRuntimeOptions(env);
   let loaded = false;
   let text = null;
   const readText = async () => {
@@ -508,7 +512,8 @@ export async function resolveSlotPreset({
       procRoot,
       pids: plan.envPids,
       env,
-      testHarness,
+      options: opts,
+      testHarness: testHarness ?? Boolean(opts.testHarness),
     });
     envs = result.envs;
   }

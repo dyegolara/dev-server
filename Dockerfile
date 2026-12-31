@@ -56,12 +56,12 @@ LABEL org.opencontainers.image.version="${DEVSERVER_VERSION}"
 # ---- Base system + ssh + utilities ----
 RUN apt-get update && apt-get install -y --no-install-recommends \
       openssh-server sudo git curl ca-certificates rsync wget less procps \
-      python3 python3-pip python3-venv xz-utils unzip jq ripgrep fd-find \
+      python3 python3-pip python3-venv xz-utils unzip jq ripgrep fd-find tmux \
       build-essential \
     && rm -rf /var/lib/apt/lists/* \
     # fd-find installs the binary as fdfind; agents (and pi) call it fd
     && ln -sfn /usr/bin/fdfind /usr/local/bin/fd \
-    && command -v rg >/dev/null && command -v fd >/dev/null \
+    && command -v rg >/dev/null && command -v fd >/dev/null && command -v tmux >/dev/null \
     && command -v gcc >/dev/null && command -v g++ >/dev/null && command -v make >/dev/null \
     && python3 -c 'import venv' \
     # pam_loginuid cannot set the audit loginuid inside containers when the
@@ -355,6 +355,7 @@ COPY docker/hc-volume.sh /usr/local/lib/dev-server/hc-volume.sh
 COPY docker/dev-profile.sh /usr/local/lib/dev-server/dev-profile.sh
 COPY docker/dev-env-legacy.sh /usr/local/lib/dev-server/dev-env-legacy.sh
 COPY docker/hc-refresh-lock.sh /usr/local/lib/dev-server/hc-refresh-lock.sh
+COPY docker/hc-upgrade-hold.sh /usr/local/lib/dev-server/hc-upgrade-hold.sh
 COPY docker/hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh
 COPY docker/dev-env-hc-refresh.sh /usr/local/lib/dev-server/dev-env-hc-refresh.sh
 COPY docker/seam-clearing.sh /usr/local/lib/dev-server/seam-clearing.sh
@@ -379,6 +380,7 @@ RUN chmod +x /usr/local/bin/doctor /usr/local/bin/preview /usr/local/bin/dev-ser
     && bash -n /usr/local/lib/dev-server/dev-profile.sh \
     && bash -n /usr/local/lib/dev-server/dev-env-legacy.sh \
     && bash -n /usr/local/lib/dev-server/hc-refresh-lock.sh \
+    && bash -n /usr/local/lib/dev-server/hc-upgrade-hold.sh \
     && bash -n /usr/local/lib/dev-server/hc-core-snapshot.sh \
     && bash -n /usr/local/lib/dev-server/dev-env-hc-refresh.sh \
     && bash -n /usr/local/lib/dev-server/seam-clearing.sh \

@@ -4,7 +4,8 @@
 Snapshot build: `build` writes agents.json from hc live gets, Kepler sessions,
 `docker top` process ancestry and ownership, merging sources into the contract
 row schema and counting live agents and shells. Live-read helpers (`ls-addresses`,
-`gets-map`), process ancestry (`top-pids`) and the Herdr layout document
+`gets-map`, `live-refresh-plan`, `live-refresh-merge`), process ancestry
+(`top-pids`) and the Herdr layout document
 (`layout-doc`) are shared from here.
 
 Views: `line` prints the snapshot summary, `txt` writes agents.txt, `kepler-csv`
@@ -33,6 +34,7 @@ import sys
 from pathlib import Path
 from typing import Any, NoReturn
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (  # noqa: E402
     COUNT_SHELLS,
@@ -508,6 +510,122 @@ def load_live_gets(var: str) -> dict[str, dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     return json.loads(raw) if raw.strip() else {}
+
+
+def ls_entries(raw: str) -> list[dict[str, str]]:
+    """Terminal entries from an hc ls --json body; unparsable is a live-list error."""
+    try:
+        d = json.loads(raw)
+    except json.JSONDecodeError:
+        raise LiveListError("hc ls printed unparsable output") from None
+    terms = d.get("terminals") if isinstance(d, dict) else d
+    if not isinstance(terms, list):
+        raise LiveListError("hc ls printed unparsable output")
+    out: list[dict[str, str]] = []
+    for x in terms:
+        if isinstance(x, dict):
+            a = x.get("address")
+            if a:
+                out.append({"address": str(a), "name": str(x.get("name") or "")})
+        elif x:
+            out.append({"address": str(x), "name": ""})
+    return out
+
+
+def _load_old_live(path: str) -> dict[str, dict[str, Any]]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return {}
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def live_refresh_plan(
+    old_path: str, ls_path: str, need_path: str, wanted_name: str = ""
+) -> None:
+    """Write "index<TAB>address" lines for addresses needing an hc get.
+
+    An address is fetched only when it is new since the last read or holds the
+    wanted name.
+    """
+    old = _load_old_live(old_path)
+    entries = ls_entries(Path(ls_path).read_text(encoding="utf-8"))
+    lines: list[str] = []
+    for i, entry in enumerate(entries, start=1):
+        addr = entry["address"]
+        old_t = old.get(addr)
+        old_name = old_t.get("name") if isinstance(old_t, dict) else ""
+        if not isinstance(old_name, str):
+            old_name = ""
+        ls_name = entry.get("name") or ""
+        need = addr not in old
+        if wanted_name and (ls_name == wanted_name or old_name == wanted_name):
+            need = True
+        if need:
+            lines.append(f"{i}\t{addr}\n")
+    Path(need_path).write_text("".join(lines), encoding="utf-8")
+
+
+def live_refresh_merge(
+    old_path: str,
+    ls_path: str,
+    need_path: str,
+    get_dir: str,
+    out_path: str,
+    mode: str,
+) -> None:
+    """Merge fetched bodies onto the old live map in hc ls order."""
+    read = parse_live_read_mode(mode)
+    old = _load_old_live(old_path)
+    entries = ls_entries(Path(ls_path).read_text(encoding="utf-8"))
+    needed: dict[str, int] = {}
+    try:
+        need_lines = Path(need_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        need_lines = []
+    for line in need_lines:
+        if not line.strip():
+            continue
+        idx, addr = line.split("\t", 1)
+        needed[addr] = int(idx)
+    strict = read.strict
+    skip_finished = read.skip_finished
+    gets: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        addr = entry["address"]
+        if addr in needed:
+            body_path = Path(get_dir) / str(needed[addr])
+            if not body_path.exists():
+                if skip_finished:
+                    continue
+                if strict:
+                    raise LiveListError(f"hc get {addr} failed")
+                gets[addr] = {}
+                continue
+            raw = body_path.read_text(encoding="utf-8")
+            try:
+                t = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                t = None
+            if not isinstance(t, dict):
+                if strict:
+                    raise LiveListError(f"hc get {addr} printed unparsable output")
+                t = {}
+            if skip_finished and t.get("state") == "finished":
+                continue
+            gets[addr] = t
+        else:
+            old_t = old.get(addr)
+            if isinstance(old_t, dict):
+                gets[addr] = old_t
+    Path(out_path).write_text(json.dumps(gets), encoding="utf-8")
 
 
 def _pid_int(value: Any) -> int | None:
@@ -1006,6 +1124,19 @@ def main() -> None:
                         print(a)
             else:
                 print(json.dumps(gets_map(sys.argv[2], mode)))
+        except (LiveReadModeError, LiveListError) as e:
+            sys.exit(str(e))
+    elif cmd == "live-refresh-plan":
+        wanted = sys.argv[5] if len(sys.argv) > 5 else ""
+        try:
+            live_refresh_plan(sys.argv[2], sys.argv[3], sys.argv[4], wanted)
+        except LiveListError as e:
+            sys.exit(str(e))
+    elif cmd == "live-refresh-merge":
+        try:
+            live_refresh_merge(
+                sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+            )
         except (LiveReadModeError, LiveListError) as e:
             sys.exit(str(e))
     elif cmd == "layout-doc":

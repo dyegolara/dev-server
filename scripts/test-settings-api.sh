@@ -192,8 +192,9 @@ if start_api "$ROOT1" "$LOG1"; then
     || bad "GET /v1/status code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
   cp "$HTTP_BODY" "$FIX/status-fresh.json"
   jq -e '.version == "2.0.0" and .ok == true and .savedRevision == 0
-         and .publishedRevision == 0 and .hcRefresh.state == "applied"
-         and .hcRefresh.reason == null' "$FIX/status-fresh.json" >/dev/null 2>&1 \
+         and .publishedRevision == 0 and .hcRefresh.state != "applied"
+         and (.hcRefresh.state == "pending" or ((.hcRefresh.reason // "") | length > 0))' \
+    "$FIX/status-fresh.json" >/dev/null 2>&1 \
     && ok "fresh status shape" \
     || bad "fresh status shape: $(cat "$FIX/status-fresh.json")"
 
@@ -301,8 +302,11 @@ import { pathToFileURL } from 'node:url';
 
 const [dir] = process.argv.slice(2);
 const server = await import(pathToFileURL(path.join(dir, 'docker/settings-api/server.mjs')).href);
-assert.equal(server.DEFAULT_HOST, '0.0.0.0');
-assert.equal(server.DEFAULT_PORT, 7322);
+const runtime = await import(pathToFileURL(path.join(dir, 'docker/settings-api/runtime.mjs')).href);
+assert.equal(runtime.DEFAULTS.host, '0.0.0.0');
+assert.equal(runtime.DEFAULTS.port, 7322);
+assert.equal(Object.hasOwn(server, 'DEFAULT_HOST'), false);
+assert.equal(Object.hasOwn(server, 'DEFAULT_PORT'), false);
 assert.deepEqual(server.parseListenOptions([]), { host: '0.0.0.0', port: 7322 });
 assert.deepEqual(server.parseListenOptions(['--host', '127.0.0.1', '--port', '0']), { host: '127.0.0.1', port: 0 });
 assert.deepEqual(server.parseListenOptions(['--port', '17400']), { host: '0.0.0.0', port: 17400 });
@@ -493,6 +497,11 @@ if start_api "$ROOT3" "$LOG5" "DEVSERVER_API_TOKEN=$DEPLOY_TOKEN"; then
     && jq -e --arg p "$CORRUPT_DB" '.version == "2.0.0" and .ok == false and (.problem | contains($p))' "$FIX/status-corrupt.json" >/dev/null 2>&1 \
     && ok "corrupt DB API answers authenticated 200 status with ok:false and problem" \
     || bad "corrupt status response code=$HTTP_CODE body=$(redact "$(cat "$FIX/status-corrupt.json" 2>/dev/null)")"
+  [ ! -e "$ROOT3/session-env" ] \
+    && [ -f "$ROOT3/settings-api-status.json" ] \
+    && jq -e --arg p "$CORRUPT_DB" '.ok == false and (.problem | contains($p))' "$ROOT3/settings-api-status.json" >/dev/null 2>&1 \
+    && ok "corrupt DB API writes the status file only, not the session env" \
+    || bad "corrupt DB API wrote a session env or missed the status file"
   do_request GET /v1/settings "$DEPLOY_TOKEN"
   cp "$HTTP_BODY" "$FIX/settings-corrupt.json"
   [ "$HTTP_CODE" = 503 ] \
@@ -660,7 +669,9 @@ bash -n "$DIR/docker/settings-api-supervisor.sh" \
 for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-token.mjs \
   version.mjs atomic-write.mjs sanitize.mjs validation.mjs settings.mjs \
   deploy-import.mjs published-env.mjs catalog.mjs catalog-parsers.mjs \
-  catalog-validation.mjs catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
+  catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
+  catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
+  catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
   keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" || bad "module $f missing or invalid"

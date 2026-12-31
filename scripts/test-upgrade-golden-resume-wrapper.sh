@@ -55,9 +55,19 @@ set -u
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
+# The guard's own N/N path is what this golden covers; hide the upgrade hold
+# from the guard only, then restore the same hold for the upgrade.
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="\$(mktemp)"
+cp "\$hold" "\$saved" 2>/dev/null || true
+rm -f "\$hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
-DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+rc=0
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || rc=\$?
+if [ -s "\$saved" ]; then mkdir -p "$FIX/vol/.dev-server"; cp "\$saved" "\$hold"; fi
+rm -f "\$saved"
+exit \$rc
 EOS
 chmod +x "$FIX/deploy-guard-51.sh"
 

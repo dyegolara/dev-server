@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any, TypedDict
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (
     RECORD_ADDRESS,
@@ -29,17 +30,14 @@ from upgrade_hc_shared import (
     effective_argv,
     is_print_job,
     is_shell_name,
-    labels_from_terminal,
-    labels_match,
-    launch_argv,
     launch_argv_plan,
     launch_block_reason,
+    match_row_to_live,
     parse_resume,
     prepare_hc_run_argv,
     resume_row_as_agent,
     resume_wrapper_argv,
     row_specificity,
-    select_live_terminal,
     terminal_argv,
     terminal_cwd,
 )
@@ -161,59 +159,9 @@ def foreground_matches_row(term: dict[str, Any], row: dict[str, Any]) -> bool:
     return (parse_resume(argv) or "") == (row_session or "")
 
 
-def _shell_live_match(
-    want_cwd: str,
-    want_argv: list[str],
-    want_labels: dict[str, str],
-    t: dict[str, Any],
-    argv: list[str],
-    cwd: str,
-) -> bool:
-    name = (t.get("foreground") or {}).get("name") or basename_cmd(argv)
-    if not is_shell_name(name):
-        return False
-    if want_argv and argv != want_argv:
-        return False
-    if not labels_match(want_labels, labels_from_terminal(t)):
-        return False
-    return True
-
-
 def match_live_address(row: dict[str, Any], live_gets: dict[str, dict[str, Any]]) -> str | None:
     record = parse_record_row(row)
-    want_labels = record[RECORD_LABELS]
-    want_cwd = record[RECORD_CWD]
-    want_argv = record[RECORD_ARGV]
-    normalized = resume_row_as_agent(record)
-    want_session = normalized.get(RECORD_SESSION_ID)
-    want_agent = normalized.get(RECORD_AGENT)
-
-    if want_agent == RECORD_SHELL:
-        for addr, t in live_gets.items():
-            argv = terminal_argv(t)
-            cwd = terminal_cwd(t)
-            if cwd != want_cwd:
-                continue
-            if _shell_live_match(want_cwd, want_argv, want_labels, t, argv, cwd):
-                return addr
-        return None
-
-    try:
-        launched = launch_argv(normalized)
-    except LaunchArgvError:
-        launched = None
-    return select_live_terminal(
-        live_gets,
-        matches=lambda argv, t: (
-            terminal_cwd(t) == want_cwd
-            and effective_agent_name(argv) == want_agent
-            # A session id identifies the row without labels, as in revive_match.
-            and (bool(want_session) or labels_match(want_labels, labels_from_terminal(t)))
-        ),
-        resume_id=want_session,
-        exact_argv=want_argv,
-        launched_argv=launched,
-    )
+    return match_row_to_live(live_gets, resume_row_as_agent(record))
 
 
 def plan_rows(rows: list[dict[str, Any]], live_gets: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

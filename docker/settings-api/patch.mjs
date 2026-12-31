@@ -6,11 +6,10 @@ import {
   canonicalEffortForAgent,
   getAgentDefinition,
 } from './catalog.mjs';
-import { applyCatalogCacheOps, cliProviderKey, loadCatalog } from './catalog-lists.mjs';
-import {
-  readRevision,
-  writeMeta,
-} from './meta.mjs';
+import { applyCatalogCacheOps } from './catalog-cache.mjs';
+import { createCatalogSession } from './catalog-lists.mjs';
+import { cliProviderKey } from './catalog-provider.mjs';
+import { bumpRevision, readRevision } from './meta.mjs';
 import { withTransaction } from './schema.mjs';
 import {
   insertWarnings,
@@ -19,9 +18,10 @@ import {
   upsertSlot,
 } from './slot-store.mjs';
 import { getSettings, slotEnvName } from './settings.mjs';
-import { publishFailureResponse } from './publish-env.mjs';
+import { publishFailureResponse } from './http.mjs';
 import { validateSlotAgainstCatalog, validateSlotEnvEncoding } from './slot-validation.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 const STAGE_SET = new Set(STAGES);
 const POSITION_SET = new Set(SLOT_POSITIONS);
@@ -55,11 +55,11 @@ function readExistingSlot(db, stage, position) {
   return row ? rowToSlot(row) : null;
 }
 
-function validateSlotEncoding(slot, { stage, position, path, env }) {
+function assertSlotEncoding(slot, { stage, position, path, maxLine }) {
   const failures = validateSlotEnvEncoding(slot, {
     stage,
     position,
-    maxLine: resolveMaxLine(env),
+    maxLine,
   });
   if (failures.length > 0) {
     const { field, reason } = failures[0];
@@ -104,7 +104,7 @@ function parseSlotPatch(slotValue, path) {
   return patch;
 }
 
-function planChanges(db, body, env) {
+function planChanges(db, body, maxLine) {
   if (!isPlainObject(body)) throw invalid('body', 'body must be a JSON object');
   for (const key of Object.keys(body)) {
     if (!TOP_LEVEL_FIELDS.has(key)) throw invalid(key, `unknown field: ${key}`);
@@ -199,7 +199,7 @@ function planChanges(db, body, env) {
         const rawReason = validateSessionEnvValue(
           slotEnvName('EFFORT', stage, position),
           rawEffort,
-          resolveMaxLine(env)
+          maxLine
         );
         if (rawReason) {
           throw invalid(
@@ -222,7 +222,7 @@ function planChanges(db, body, env) {
     }
 
     const slot = { agent, provider, model, effort, modes };
-    validateSlotEncoding(slot, { stage, position, path, env });
+    assertSlotEncoding(slot, { stage, position, path, maxLine });
     planned.push({ stage, position, path, old, slot });
   }
   return planned;
@@ -253,7 +253,7 @@ function evaluateSlots(catalog, planned, { allowRefresh }) {
 
 // Transaction boundary for one PATCH: every slot/warning write, deferred
 // catalog cache write and the revision bump commit together, or roll back.
-export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
+function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } = {}) {
   if (mutations.length === 0) return;
   withTransaction(db, () => {
     const currentRevision = readRevision(db);
@@ -274,7 +274,7 @@ export function commitPatch(db, mutations, { expectedRevision, cacheOps = [] } =
       insertWarnings(db, stage, position, warnings);
     }
     applyCatalogCacheOps(db, cacheOps);
-    writeMeta(db, 'revision', String(currentRevision + 1));
+    bumpRevision(db);
   });
 }
 
@@ -305,11 +305,13 @@ export function patchSettings(options = {}) {
 async function runPatchSettings({
   db,
   env = process.env,
+  options,
   body,
   now,
   fetchFn,
   postCommitHook,
 } = {}) {
+  const opts = options ?? resolveRuntimeOptions(env);
   try {
     const currentRevision = readRevision(db);
     const revisionSent = isPlainObject(body) && Object.hasOwn(body, 'revision');
@@ -322,43 +324,33 @@ async function runPatchSettings({
       }
     }
 
-    const planned = planChanges(db, body, env);
+    const planned = planChanges(db, body, opts.maxLine);
     if (planned.length === 0) {
       return { status: 200, body: getSettings(db) };
     }
 
-    // Validate against a deferred catalog cache: nothing persists unless the
-    // whole request commits. The shared CLI attempts map keeps each agent
-    // command to at most one invocation per PATCH, even on failure/empty.
-    const cacheOps = [];
-    const cliAttempts = {};
-    const cliResolvedProviders = new Set();
-    let catalog = await loadCatalog({
-      db,
+    // One catalog session per PATCH owns the deferred cache and shared CLI
+    // state: nothing persists unless the whole request commits, and each
+    // agent command runs at most once per request, even on failure/empty.
+    const catalogSession = createCatalogSession(db);
+    let catalog = await catalogSession.loadCatalog({
       env,
+      options: opts,
       now,
       fetchFn,
-      deferCache: true,
-      cacheOps,
-      cliAttempts,
-      cliResolvedProviders,
     });
     let evaluation = evaluateSlots(catalog, planned, { allowRefresh: true });
     if (evaluation.refresh) {
       const allTargetsAttempted = evaluation.refreshTargets.every((target) =>
-        cliResolvedProviders.has(cliProviderKey(target.agent, target.provider))
+        catalogSession.cliResolvedProviders.has(cliProviderKey(target.agent, target.provider))
       );
       if (!allTargetsAttempted) {
-        catalog = await loadCatalog({
-          db,
+        catalog = await catalogSession.loadCatalog({
           env,
+          options: opts,
           refresh: true,
           now,
           fetchFn,
-          deferCache: true,
-          cacheOps,
-          cliAttempts,
-          cliResolvedProviders,
         });
       }
       evaluation = evaluateSlots(catalog, planned, { allowRefresh: false });
@@ -369,7 +361,7 @@ async function runPatchSettings({
     }));
     commitPatch(db, mutations, {
       expectedRevision: revisionSent ? currentRevision : undefined,
-      cacheOps,
+      cacheOps: catalogSession.cacheOps,
     });
     if (typeof postCommitHook === 'function') {
       const publish = await postCommitHook({ db, revision: readRevision(db), action: 'patch' });
