@@ -146,6 +146,12 @@ case "\${1:-}" in
       cat)
         case "\${inner[1]:-}" in
           /etc/dev-server-version) printf '%s\n' "\$VERSION" ;;
+          /run/dev-server/settings-api-status.json)
+            if [ -f "\$FIX/fixtures/settings-api-status.json" ]; then
+              cat "\$FIX/fixtures/settings-api-status.json"
+            else
+              printf '%s\n' '{"ok":true,"savedRevision":0,"publishedRevision":0,"hcRefresh":{"state":"applied","reason":null}}'
+            fi ;;
         esac
         exit 0 ;;
       pgrep)
@@ -165,11 +171,43 @@ case "\${1:-}" in
         *StartedAt*) printf '%s\n' "\$STARTED_AT" ;;
         *Mounts*) printf '%s\n' "\$FIX/vol" ;;
         *Config.Env*) printf '%s\n' 'PATH=/usr/bin' 'DEVSERVER_USER=dev' 'HOME=/config' ;;
-        '{{.Id}}') printf '%s\n' "\$INSPECT_ID" ;;
+        '{{.Id}}')
+          if [ -f "\$FIX/fixtures/fake-container-dynamic" ]; then
+            if [ -f "\$FIX/fixtures/fake-container-id" ]; then
+              cat "\$FIX/fixtures/fake-container-id"
+            else
+              echo "Error response from daemon: No such container" >&2
+              exit 1
+            fi
+          elif [ -f "\$FIX/fixtures/fake-container-id" ]; then
+            cat "\$FIX/fixtures/fake-container-id"
+          else
+            printf '%s\n' "\$INSPECT_ID"
+          fi ;;
       esac
       exit 0
     fi
     printf '{"Mounts":[{"Destination":"/config","Source":"%s"}]}\n' "\$FIX/vol"
+    exit 0 ;;
+  rm)
+    if [ -f "\$FIX/fixtures/fake-container-dynamic" ]; then
+      rm -f "\$FIX/fixtures/fake-container-id"
+    fi
+    exit 0 ;;
+  run)
+    if [ -f "\$FIX/fixtures/fake-container-dynamic" ]; then
+      name="" prev=""
+      for a in "\$@"; do
+        [ "\$prev" = "--name" ] && name="\$a"
+        prev="\$a"
+      done
+      if [ "\$name" = "dev-box" ]; then
+        seq="\$(cat "\$FIX/fixtures/fake-container-id-seq" 2>/dev/null || echo 0)"
+        seq=\$((seq + 1))
+        printf '%s' "\$seq" >"\$FIX/fixtures/fake-container-id-seq"
+        printf 'cid-%s' "\$seq" >"\$FIX/fixtures/fake-container-id"
+      fi
+    fi
     exit 0 ;;
   ps)
     if [ "\${2:-}" = --format ]; then

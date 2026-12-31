@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.5.1
+
+During an upgrade, only the upgrade script relaunches terminals. It takes a
+hold in the persistent volume with its own run owner and a 30-minute lifetime
+before the old container is removed, and the resume watcher stands aside while
+a valid hold exists. The hold is renewed by progress, before each `hc` launch
+and each Kepler reconnect, never by heartbeat; a failed renewal is logged once
+per streak and does not change the run result. A run that loses its hold stops
+launching and writing, waits a bounded time for the watcher and exits with the
+final check's result. A valid hold owned by another run stops the upgrade with
+exit 10 before anything changes.
+
+Upgrade revive adopts a live terminal that is already the same session by
+folder, program, and resume id or argv (plus the live name for named rows),
+using a fresh live list before each launch so a terminal created between
+launches is never launched twice. Adopted and relaunched terminals get every
+snapshot label and the layout document points at their live address; a label
+that cannot be restored fails with exit 41. After the revive final check the
+resume record is rewritten from the strict live list, keeping rows for missing
+sessions, and before the first launch after a recreate every row is rekeyed to
+an address the new core cannot hand out. When a recreate changes the core, the
+upgrade prints the `hc machine rm` and `hc machine add` commands for the
+operator to run.
+
+The `hc` refresh is tied to a container start instead of a stored revision:
+the entrypoint clears the stored `hc` refresh and restart revisions on every
+container start, and the settings API verifies or refreshes the core before
+reporting `applied`. The upgrade waits for boot and for the refresh before
+reviving terminals, so relaunched terminals receive the published session
+environment, and exits 41 if the core still does not match. The saved settings
+and the `GET /v1/chains` response are unchanged.
+
 ## 2.5.0
 
 `tmux` from the distribution packages is now part of the image's base

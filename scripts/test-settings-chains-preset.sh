@@ -27,6 +27,7 @@ chains_test_isolate_env
 
 mkdir -p "$FIX/home" "$FIX/cleanbin" "$FIX/hc/bin" "$FIX/hc/get" "$FIX/hc/read" \
   "$FIX/hc/read_fail" "$FIX/proc" "$FIX/repos" "$FIX/worktrees" "$FIX/volume/run"
+printf '{"hcRefreshRevision":0}\n' > "$FIX/volume/run/dev-env-state.json"
 export HOME="$FIX/home"
 printf '2.3.0\n' > "$FIX/version"
 NODE_BIN="$(command -v node)"
@@ -192,9 +193,11 @@ db.close();
 NODE
 
 seed_db() { # <seed-json>
-  local seed="$1"
+  local seed="$1" revision
   "$NODE_BIN" "$FIX/seed-db.mjs" "$FIX/volume/.dev-server/api/settings.db" "$seed" \
     >/dev/null 2>&1 || bad "seed-db failed for $(basename "$seed")"
+  revision="$(jq -r '.revision // 1' "$seed")"
+  printf '{"hcRefreshRevision":%s}\n' "$revision" > "$FIX/volume/run/dev-env-state.json"
 }
 
 cat > "$FIX/seed-initial.json" <<'JSON'

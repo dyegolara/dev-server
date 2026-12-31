@@ -26,6 +26,9 @@ mkdir -p "$BIN" "$FIX/fixtures/hc/get" "$FIX/vol" "$FIX/bk" "$FIX/revive-bin"
 cat >"$FIX/revive-bin/sleep" <<EOS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$FIX/fixtures/sleep.log"
+if [ -f "$FIX/fixtures/on-each-sleep.sh" ]; then
+  bash "$FIX/fixtures/on-each-sleep.sh"
+fi
 if [ -f "$FIX/fixtures/on-sleep.sh" ]; then
   bash "$FIX/fixtures/on-sleep.sh"
   rm -f "$FIX/fixtures/on-sleep.sh"
@@ -50,7 +53,7 @@ if [ "$1" = env ]; then
   shift
   exec env -i PATH="$PATH" "$@"
 fi
-if [ "$1" = "mkdir" ] || [ "$1" = "sqlite3" ] || [ "$1" = "test" ] || [ "$1" = "tail" ] || [ "$1" = "readlink" ] || [ "$1" = "cat" ] || [ "$1" = "cp" ] || [ "$1" = "systemctl" ] || [ "$1" = docker ]; then
+if [ "$1" = "mkdir" ] || [ "$1" = "sqlite3" ] || [ "$1" = "test" ] || [ "$1" = "tail" ] || [ "$1" = "readlink" ] || [ "$1" = "cat" ] || [ "$1" = "cp" ] || [ "$1" = "systemctl" ] || [ "$1" = "bash" ] || [ "$1" = docker ]; then
   "$@"
 else
   exit 1
@@ -113,6 +116,14 @@ case "${1:-}" in
       export HC_RESUME_CORE_RUNNING=0
     fi
     if [ "${inner[0]:-}" = bash ] && [ "${inner[1]:-}" = -s ]; then
+      if [ "${inner[2]:-}" = -- ]; then
+        h_action="${inner[3]:-}"; h_file="${inner[4]:-}"
+        h_own="${inner[5]:-}"; h_ttl="${inner[6]:-}"
+        case "$h_file" in
+          /config/.dev-server/*) h_file="$FIX/vol/.dev-server/${h_file#/config/.dev-server/}" ;;
+        esac
+        exec bash -s -- "$h_action" "$h_file" "$h_own" "$h_ttl"
+      fi
       cat >/dev/null
       exit 0
     fi
@@ -171,7 +182,19 @@ case "${1:-}" in
         ;;
       bash) FIX="$FIX" PATH="$FIX/bin:$PATH" "${inner[@]}"; exit $? ;;
       ps) echo "sshd -D" ;;
-      cat) cat "${inner[2]}" 2>/dev/null || true ;;
+      cat)
+        path="${inner[1]:-}"
+        case "$path" in
+          /run/dev-server/settings-api-status.json)
+            if [ -f "$FIX/fixtures/settings-api-status.json" ]; then
+              cat "$FIX/fixtures/settings-api-status.json"
+            else
+              exit 1
+            fi
+            ;;
+          *) cat "$path" 2>/dev/null || true ;;
+        esac
+        ;;
       pgrep)
         [ -f "$FIX/fixtures/kepler-process-check-fails" ] && exit 2
         [ -f "$FIX/fixtures/kepler-running" ] && exit 0
@@ -289,6 +312,19 @@ case "${1:-}" in
     fi
     if [ -f "$FIX/fixtures/started_at_future_during_build" ]; then
       printf '%s' '2099-01-01T00:00:00.000000000Z' >"$FIX/fixtures/started_at"
+    fi
+    if [ -f "$FIX/fixtures/expire_upgrade_hold_during_build" ]; then
+      mkdir -p "$FIX/vol/.dev-server"
+      printf '%s %s\n' "$(( $(date +%s) - 10 ))" old-owner >"$FIX/vol/.dev-server/hc-upgrade-hold"
+    fi
+    exit 0
+    ;;
+  rm)
+    if [ -f "$FIX/vol/.dev-server/hc-upgrade-hold" ]; then
+      printf '%s %s\n' "$(cat "$FIX/vol/.dev-server/hc-upgrade-hold")" "$(date +%s)" \
+        >"$FIX/fixtures/hold-at-remove"
+    else
+      printf 'missing\n' >"$FIX/fixtures/hold-at-remove"
     fi
     exit 0
     ;;
@@ -575,6 +611,9 @@ init_fixtures() {
   : >"$FIX/fixtures/docker.log"
   : >"$FIX/fixtures/systemctl.log"
   : >"$FIX/fixtures/sleep.log"
+  printf '%s\n' '{"ok":true,"savedRevision":0,"publishedRevision":0,"hcRefresh":{"state":"applied","reason":null}}' \
+    >"$FIX/fixtures/settings-api-status.json"
+  rm -f "$FIX/fixtures/refresh-run-state" "$FIX/fixtures/on-each-sleep.sh"
   rm -f "$FIX/fixtures/enable_tmp_handoffs" "$FIX/fixtures/tmp_handoffs.txt" "$FIX/fixtures/hc/block_run" "$FIX/fixtures/hc/name_taken" "$FIX/fixtures/hc/run_fails_in" "$FIX/fixtures/hc/run_exits_in" "$FIX/fixtures/hc/run_no_address_in" "$FIX/fixtures/hc/run_bad_address_in" "$FIX/fixtures/hc/core_down_after_run" "$FIX/fixtures/git_worktree" "$FIX/fixtures/kepler-sessions.json" \
     "$FIX/fixtures/container.env" \
     "$FIX/fixtures/kepler-running" "$FIX/fixtures/kepler-models-identical" "$FIX/fixtures/sqlite.log" \
@@ -586,7 +625,7 @@ init_fixtures() {
     "$FIX/fixtures/reset_sqlite_log_on_build" \
     "$FIX/fixtures/docker_inspect_fails" "$FIX/fixtures/hc/core_down" \
     "$FIX/fixtures/hc/run_addr_from_ls" "$FIX/fixtures/hc/labels_as_list" \
-    "$FIX/fixtures/hc/flip_status_after_get" \
+    "$FIX/fixtures/hc/flip_status_after_get" "$FIX/fixtures/hc/run_hook" "$FIX/fixtures/hc/run_hook.done" \
     "$FIX/fixtures/kepler-no-port" "$FIX/fixtures/kepler-port-check-fails" "$FIX/fixtures/kepler-process-check-fails" \
     "$FIX/fixtures/kepler-answer-once" "$FIX/fixtures/kepler-answered" \
     "$FIX/fixtures/agent_starts_during_build" "$FIX/fixtures/on-sleep.sh" \
@@ -595,7 +634,8 @@ init_fixtures() {
     "$FIX/fixtures/unreadable_during_build" "$FIX/fixtures/inspect_fails_during_build" \
     "$FIX/fixtures/started_at_future_during_build" "$FIX/fixtures/clear_hc_on_recreate" \
     "$FIX/fixtures/missing_cwd" \
-    "$FIX/fixtures/prev-toolchain" "$FIX/fixtures/prev-version"
+    "$FIX/fixtures/prev-toolchain" "$FIX/fixtures/prev-version" \
+    "$FIX/fixtures/expire_upgrade_hold_during_build" "$FIX/fixtures/hold-at-remove"
   printf '%s\n' 'PID ARGS' '4100099 claude --resume sess-abc-1' >"$FIX/fixtures/docker-top.txt"
   printf '%s' '2020-01-01T00:00:00.000000000Z' >"$FIX/fixtures/started_at"
   map_pid 4100099 99
@@ -856,7 +896,9 @@ snap_ids="$(jq -r '[.agents[] | "\(.address)=\(.resume_id)"] | sort | join(" ")'
 rid_live="$(for a in t3 t4 t5 t6; do jq -c --arg a "$a" '{($a): .}' "$FIX/fixtures/hc/get/$a.json"; done | jq -sc 'add')"
 printf '%s' "$rid_live" >"$FIX/rid-live.json"
 revive_ids="$(jq -nc '{agents:[("sid6","sid5","sid4","sid3") as $s
-    | {cwd:"/config/rid",resume_id:$s,argv:["claude"],labels:{},source:"hc",mode:"tui"}]}' \
+    | {cwd:"/config/rid",resume_id:$s,
+       argv:(if $s == "sid6" then ["grok","--resume","sid6"] else ["claude"] end),
+       labels:{},source:"hc",mode:"tui"}]}' \
   | UPGRADE_LIVE_GETS_FILE="$FIX/rid-live.json" python3 "$DIR/scripts/lib/upgrade_revive.py" assign-labels \
   | jq -r '[.agents[] | "\(.live_address)=\(.resume_id)"] | sort | join(" ")')"
 watcher_ids="$(
@@ -960,6 +1002,550 @@ echo "== herdr.tab round-trip =="
 # t1's labels from the snapshot come back on the relaunch, not freshly generated ones.
 grep -qxF 'run --bg --label herdr.space=sp11111111111111111111111111111111 --label herdr.tab=tb11111111 --name claude --cwd /config/wt -- claude --resume sess-abc-1' \
   "$FIX/fixtures/hc/calls.log" && ok "herdr.tab on hc run" || bad "tab labels calls=$(grep '^run ' "$FIX/fixtures/hc/calls.log" | tr '\n' '|')"
+
+echo "== slow watcher: first launch after the 45 s wait creates no terminal twice =="
+# The deploy clears hc and runs the guard's post-recreate wait/N/N. The boot
+# watcher is slow: its first tick (and first launch) comes only after that wait,
+# while the upgrade revive is launching. The upgrade hold must keep it out.
+init_fixtures
+: >"$FIX/fixtures/hc/run.log"
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+rm -f "$FIX/fixtures/hc/get/"*.json
+jq -n '{address:"t1",cwd:"/config/wt",name:"agent-one",labels:{"herdr.space":"spSlow","herdr.tab":"tbSlow1"},
+  status:{state:"idle"},
+  foreground:{name:"claude",cwd:"/config/wt",argv:["claude","--resume","sess-slow-1"]}}' \
+  >"$FIX/fixtures/hc/get/t1.json"
+jq -n '{address:"t2",cwd:"/config/wt",name:null,labels:{"herdr.space":"spSlow","herdr.tab":"tbSlow2"},
+  status:{state:"idle"},
+  foreground:{name:"claude",cwd:"/config/wt",argv:["claude","--resume","sess-slow-2"]}}' \
+  >"$FIX/fixtures/hc/get/t2.json"
+jq -n '{terminals:[{address:"t1"},{address:"t2"}]}' >"$FIX/fixtures/hc/ls.json"
+mkdir -p "$FIX/vol/.dev-server"
+jq -nc '{rows:[
+  {address:"t1",agent:"claude",session_id:"sess-slow-1",cwd:"/config/wt",
+   argv:["claude","--resume","sess-slow-1"],labels:{"herdr.space":"spSlow","herdr.tab":"tbSlow1"},name:"agent-one"},
+  {address:"t2",agent:"claude",session_id:"sess-slow-2",cwd:"/config/wt",
+   argv:["claude","--resume","sess-slow-2"],labels:{"herdr.space":"spSlow","herdr.tab":"tbSlow2"}}
+]}' >"$FIX/vol/.dev-server/hc-resume-record.json"
+cat >"$FIX/slow-watcher-deploy.sh" <<EOS
+#!/usr/bin/env bash
+set -u
+. "$DIR/scripts/lib/deploy-snapshot-guard.sh"
+DEVSERVER_USER=dev
+deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
+echo recreated >>"$FIX/deploy.record"
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+UPGRADE_SECOND_LOOK=1
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+EOS
+chmod +x "$FIX/slow-watcher-deploy.sh"
+cat >"$FIX/fixtures/hc/run_hook" <<EOS
+#!/usr/bin/env bash
+HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \\
+HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \\
+HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
+HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
+HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
+EOS
+chmod +x "$FIX/fixtures/hc/run_hook"
+rm -f "$FIX/fixtures/hc/run_hook.done" "$FIX/watcher-tick.log"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/slow-watcher-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+bk="$FIX/bk/dev-box-preupgrade-teststamp"
+runs="$(wc -l <"$FIX/fixtures/hc/run.log" | tr -d ' ')"
+live="$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json")"
+[ "$rc" -eq 0 ] && [ "$runs" -eq 2 ] && [ "$live" -eq 2 ] \
+  && [ ! -s "$bk/revive-errors.jsonl" ] \
+  && ! grep -qx 45 "$FIX/fixtures/sleep.log" \
+  && ! printf '%s\n' "$out" | grep -qE 'MISSING:|name_taken' \
+  && ok "slow watcher: first launch after the 45 s wait creates no terminal twice" \
+  || bad "slow watcher rc=$rc runs=$runs live=$live errors=$(cat "$bk/revive-errors.jsonl" 2>/dev/null) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+rm -f "$FIX/fixtures/hc/run_hook" "$FIX/fixtures/hc/run_hook.done"
+
+echo "== upgrade hold exists in the volume before deploy and is released on exit =="
+init_fixtures
+cat >"$FIX/hold-probe-deploy.sh" <<EOS
+#!/usr/bin/env bash
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+if [ -f "\$hold" ]; then
+  hold_line="\$(cat "\$hold")"
+  printf 'present %s %s\n' "\$hold_line" "\$(date +%s)" >"$FIX/hold-probe"
+else
+  printf 'missing\n' >"$FIX/hold-probe"
+fi
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+EOS
+chmod +x "$FIX/hold-probe-deploy.sh"
+rm -f "$FIX/hold-probe"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-probe-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+read -r hold_seen hold_expiry hold_owner hold_now <"$FIX/hold-probe" 2>/dev/null || hold_seen=missing
+[ "$rc" -eq 0 ] && [ "$hold_seen" = present ] \
+  && [ "$hold_expiry" -gt "$hold_now" ] && [ "$hold_expiry" -le $((hold_now + 1800)) ] \
+  && [[ "$hold_owner" =~ ^[A-Za-z0-9._-]+$ ]] \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade hold exists in the volume before deploy and is released on exit" \
+  || bad "hold probe rc=$rc seen=[$hold_seen] expiry=[${hold_expiry:-}] now=[${hold_now:-}] hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+
+echo "== upgrade hold is released on a failed revive and own N/N stays 40 =="
+init_fixtures
+touch "$FIX/fixtures/hc/block_run"
+cat >"$FIX/hold-fail-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/hold-fail-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-fail-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 40 ] && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade hold is released on a failed revive and own N/N stays 40" \
+  || bad "failed revive rc=$rc hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+
+echo "== upgrade hold is released when deploy fails before the recreate =="
+init_fixtures
+cat >"$FIX/hold-refuse-deploy.sh" <<EOS
+#!/usr/bin/env bash
+[ -f "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo present >"$FIX/hold-before-refuse"
+exit 1
+EOS
+chmod +x "$FIX/hold-refuse-deploy.sh"
+rm -f "$FIX/hold-before-refuse"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-refuse-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 20 ] && [ -f "$FIX/hold-before-refuse" ] \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade hold is released when deploy fails before the recreate" \
+  || bad "refused deploy rc=$rc hold_seen=$([ -f "$FIX/hold-before-refuse" ] && echo yes || echo no) hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+
+echo "== upgrade hold is released when the script is signalled =="
+init_fixtures
+cat >"$FIX/hold-signal-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+echo recreated >>"$FIX/deploy.record"
+kill -TERM "\$PPID"
+/bin/sleep 0.2
+exit 0
+EOS
+chmod +x "$FIX/hold-signal-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-signal-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 143 ] && grep -q recreated "$FIX/deploy.record" \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade hold is released when the script is signalled" \
+  || bad "signalled upgrade rc=$rc recreated=$(grep -c recreated "$FIX/deploy.record" 2>/dev/null || true) hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+
+echo "== a killed upgrade leaves a hold that expires within 30 minutes =="
+init_fixtures
+cat >"$FIX/hold-kill-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+echo recreated >>"$FIX/deploy.record"
+kill -KILL "\$PPID"
+/bin/sleep 0.2
+exit 0
+EOS
+chmod +x "$FIX/hold-kill-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-kill-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+hold_file="$FIX/vol/.dev-server/hc-upgrade-hold"
+hold_ok=0
+if [ -f "$hold_file" ]; then
+  read -r expiry hold_owner <"$hold_file"
+  now="$(date +%s)"
+  [ "$expiry" -gt "$now" ] && [ "$expiry" -le $((now + 1800)) ] \
+    && [[ "$hold_owner" =~ ^[A-Za-z0-9._-]+$ ]] && hold_ok=1
+fi
+[ "$rc" -ne 0 ] && grep -q recreated "$FIX/deploy.record" && [ "$hold_ok" -eq 1 ] \
+  && ok "a killed upgrade leaves a hold that expires within 30 minutes" \
+  || bad "killed upgrade rc=$rc recreated=$(grep -c recreated "$FIX/deploy.record" 2>/dev/null || true) hold_left=$([ -f "$hold_file" ] && cat "$hold_file" || echo none) now=$(date +%s)"
+rm -f "$hold_file"
+rmdir "$FIX/vol/.dev-server" 2>/dev/null || true
+
+echo "== upgrade renews the hold while the revive works =="
+init_fixtures
+mkdir -p "$FIX/vol/.dev-server"
+sp_default='sp11111111111111111111111111111111'
+jq -nc --arg sp "$sp_default" '{rows:[{address:"t1",agent:"claude",session_id:"sess-abc-1",
+  cwd:"/config/wt",argv:["claude","--resume","sess-abc-1"],
+  labels:{"herdr.space":$sp,"herdr.tab":"tb11111111"},name:"claude"}]}' \
+  >"$FIX/vol/.dev-server/hc-resume-record.json"
+cat >"$FIX/hold-renew-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/hold-renew-deploy.sh"
+cat >"$FIX/fixtures/hc/run_hook" <<EOS
+#!/usr/bin/env bash
+HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \\
+HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \\
+HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
+HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
+HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
+EOS
+chmod +x "$FIX/fixtures/hc/run_hook"
+rm -f "$FIX/fixtures/hc/run_hook.done" "$FIX/watcher-tick.log"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-renew-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(wc -l <"$FIX/fixtures/hc/run.log" | tr -d ' ')"
+live="$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json")"
+[ "$rc" -eq 0 ] && [ "$runs" -eq 1 ] && [ "$live" -eq 1 ] \
+  && [ ! -s "$FIX/bk/dev-box-preupgrade-teststamp/revive-errors.jsonl" ] \
+  && ok "upgrade renews the hold while the revive works" \
+  || bad "renew rc=$rc runs=$runs live=$live errors=$(cat "$FIX/bk/dev-box-preupgrade-teststamp/revive-errors.jsonl" 2>/dev/null) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -5 | tr '\n' '|')"
+rm -f "$FIX/fixtures/hc/run_hook" "$FIX/fixtures/hc/run_hook.done"
+
+echo "== more than 200 snapshot rows keep the same live count =="
+init_fixtures
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+rm -f "$FIX/fixtures/hc/get/"*.json
+python3 - "$FIX/fixtures/hc" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+terms = []
+for i in range(1, 206):
+    addr = "m%d" % i
+    body = {
+        "address": addr,
+        "cwd": "/config/many",
+        "name": None,
+        "labels": {"herdr.space": "spMany", "herdr.tab": "tb%032d" % i},
+        "foreground": {"name": "bash", "cwd": "/config/many", "argv": ["bash"]},
+    }
+    with open(os.path.join(root, "get", addr + ".json"), "w", encoding="utf-8") as f:
+        json.dump(body, f)
+    terms.append({"address": addr})
+with open(os.path.join(root, "ls.json"), "w", encoding="utf-8") as f:
+    json.dump({"terminals": terms}, f)
+PY
+cat >"$FIX/hold-many-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/hold-many-deploy.sh"
+before_live="$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json")"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/hold-many-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+after_live="$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json")"
+runs="$(grep -c '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+[ "$before_live" -eq 205 ] && [ "$after_live" -eq 205 ] && [ "$rc" -eq 0 ] \
+  && [ "$runs" -eq 205 ] \
+  && [ ! -s "$FIX/bk/dev-box-preupgrade-teststamp/revive-errors.jsonl" ] \
+  && ok "more than 200 snapshot rows keep the same live count" \
+  || bad "many rows before=$before_live after=$after_live rc=$rc runs=$runs errors=$(cat "$FIX/bk/dev-box-preupgrade-teststamp/revive-errors.jsonl" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+rm -f "$FIX/vol/.dev-server/hc-upgrade-hold"
+
+# write_resume_record_rows <row-json>...: pre-upgrade hc-resume-record.json rows.
+write_resume_record_rows() {
+  local rows='[]'
+  while [ "$#" -gt 0 ]; do
+    rows="$(jq -c --argjson r "$1" '. + [$r]' <<<"$rows")"
+    shift
+  done
+  mkdir -p "$FIX/vol/.dev-server"
+  jq -nc --argjson rows "$rows" '{rows:$rows}' >"$FIX/vol/.dev-server/hc-resume-record.json"
+  cp "$FIX/vol/.dev-server/hc-resume-record.json" "$FIX/record-before.json"
+}
+
+record_rows_rekeyed_same() {
+  local before="$FIX/record-before.json" now="$FIX/vol/.dev-server/hc-resume-record.json"
+  [ -f "$before" ] && [ -f "$now" ] \
+    && [ "$(jq -S '[.rows[] | del(.address)]' "$before" 2>/dev/null)" = "$(jq -S '[.rows[] | del(.address)]' "$now" 2>/dev/null)" ] \
+    && [ "$(jq '.rows | length' "$before" 2>/dev/null)" = "$(jq '.rows | length' "$now" 2>/dev/null)" ] \
+    && jq -e '(.rows | length) == 0 or ([.rows[].address] | all(startswith("preupgrade-")))' "$now" >/dev/null 2>&1
+}
+
+old_record_t1() {
+  jq -nc '{address:"t1",agent:"claude",session_id:"sess-abc-1",cwd:"/config/wt",
+    argv:["claude","--resume","sess-abc-1"],
+    labels:{"herdr.space":"sp11111111111111111111111111111111","herdr.tab":"tb11111111"},
+    name:"claude"}'
+}
+
+stale_record_row() {
+  jq -nc '{address:"t-old",agent:"claude",session_id:"sess-stale",cwd:"/config/wt",
+    argv:["claude","--resume","sess-stale"],
+    labels:{"herdr.space":"spOld","herdr.tab":"tbOld"}}'
+}
+
+resume_record_tick() {
+  HC_RESUME_RECORD_FILE="$FIX/vol/.dev-server/hc-resume-record.json" \
+  HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" HC_RESUME_CORE_RUNNING=1 \
+  HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \
+  HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \
+  HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \
+    bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >>"$FIX/watcher-tick.log" 2>&1
+}
+
+echo "== resume record follows the revive: stale row gone before hold release, not brought back =="
+init_fixtures
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+write_resume_record_rows "$(old_record_t1)" "$(stale_record_row)"
+cat >"$FIX/record-deploy.sh" <<EOS
+#!/usr/bin/env bash
+rm -rf "$FIX/proc"
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/record-deploy.sh"
+: >"$FIX/fixtures/hc/run.log"
+: >"$FIX/watcher-tick.log"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+record_file="$FIX/vol/.dev-server/hc-resume-record.json"
+[ "$rc" -eq 0 ] && [ -f "$record_file" ] \
+  && jq -e '
+    (.rows | length) == 1
+    and .rows[0].address == "t-run-1"
+    and .rows[0].agent == "claude"
+    and .rows[0].session_id == "sess-abc-1"
+    and .rows[0].argv == ["claude","--resume","sess-abc-1"]
+    and .rows[0].labels["herdr.space"] == "sp11111111111111111111111111111111"
+    and .rows[0].labels["herdr.tab"] == "tb11111111"
+    and ([.rows[].session_id] | index("sess-stale") | not)
+  ' "$record_file" >/dev/null 2>&1 \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade rewrites the resume record from the live revived terminal and drops stale rows" \
+  || bad "record rewrite rc=$rc record=$(cat "$record_file" 2>/dev/null) hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -5 | tr '\n' '|')"
+: >"$FIX/fixtures/hc/run.log"
+: >"$FIX/fixtures/hc/calls.log"
+resume_record_tick
+resume_record_tick
+[ ! -s "$FIX/fixtures/hc/run.log" ] \
+  && jq -e '([.rows[].session_id] | index("sess-stale") | not) and (.rows | length) == 1' "$record_file" >/dev/null 2>&1 \
+  && ok "stale resume-record rows do not come back on the first or next watcher tick" \
+  || bad "stale tick runs=$(cat "$FIX/fixtures/hc/run.log" 2>/dev/null | tr '\n' '|') record=$(cat "$record_file" 2>/dev/null) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null)"
+
+echo "== a session the final N/N reports missing keeps its record row =="
+init_fixtures
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+jq -n '{address:"t2",cwd:"/config/wt2",name:"two",
+  labels:{"herdr.space":"sp22222222222222222222222222222222","herdr.tab":"tb22222222"},
+  status:{state:"idle"},
+  foreground:{name:"claude",cwd:"/config/wt2",argv:["claude","--resume","sess-two"]}}' \
+  >"$FIX/fixtures/hc/get/t2.json"
+jq -n '{terminals:[{address:"t1"},{address:"t2"}]}' >"$FIX/fixtures/hc/ls.json"
+old_record_t2() {
+  jq -nc '{address:"t2",agent:"claude",session_id:"sess-two",cwd:"/config/wt2",
+    argv:["claude","--resume","sess-two"],
+    labels:{"herdr.space":"sp22222222222222222222222222222222","herdr.tab":"tb22222222"},
+    name:"two"}'
+}
+write_resume_record_rows "$(old_record_t1)" "$(old_record_t2)" "$(stale_record_row)"
+cat >"$FIX/record-missing-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+printf '%s' '/config/wt2' >"$FIX/fixtures/hc/run_fails_in"
+exit 0
+EOS
+chmod +x "$FIX/record-missing-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-missing-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+record_file="$FIX/vol/.dev-server/hc-resume-record.json"
+[ "$rc" -eq 40 ] && [ -f "$record_file" ] \
+  && jq -e '
+    (.rows | length) == 2
+    and ([.rows[] | select(.session_id == "sess-abc-1")] | length) == 1
+    and ([.rows[] | select(.session_id == "sess-abc-1")][0].address) == "t-run-1"
+    and ([.rows[] | select(.session_id == "sess-two")] | length) == 1
+    and ([.rows[] | select(.session_id == "sess-two")][0]
+         | (.address | startswith("preupgrade-")) and .address != "t2"
+           and .agent == "claude" and .cwd == "/config/wt2"
+           and .argv == ["claude","--resume","sess-two"] and .name == "two"
+           and .labels["herdr.space"] == "sp22222222222222222222222222222222"
+           and .labels["herdr.tab"] == "tb22222222")
+    and ([.rows[].session_id] | index("sess-stale") | not)
+  ' "$record_file" >/dev/null 2>&1 \
+  && ok "missing N/N session keeps its record row; live one follows and stale row is dropped" \
+  || bad "missing row rc=$rc record=$(cat "$record_file" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
+
+echo "== rekey: a missing session at a reused address is relaunched, nothing typed into the other terminal =="
+init_fixtures
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+write_resume_record_rows "$(old_record_t1)" "$(stale_record_row)"
+cat >"$FIX/record-reuse-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[{address:"t1"}]}' >"$FIX/fixtures/hc/ls.json"
+jq -n '{address:"t1",cwd:"/config/wt",name:null,labels:{},
+  foreground:{name:"bash",cwd:"/config/wt",argv:["bash"]}}' \
+  >"$FIX/fixtures/hc/get/t1.json"
+printf '%s' '/config/wt' >"$FIX/fixtures/hc/run_fails_in"
+exit 0
+EOS
+chmod +x "$FIX/record-reuse-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-reuse-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+record_file="$FIX/vol/.dev-server/hc-resume-record.json"
+rekey_ok=0
+jq -e '(.rows | length) == 1 and .rows[0].session_id == "sess-abc-1"
+  and .rows[0].address != "t1" and .rows[0].address != ""' "$record_file" >/dev/null 2>&1 && rekey_ok=1
+rm -f "$FIX/fixtures/hc/run_fails_in"
+: >"$FIX/fixtures/hc/run.log"
+: >"$FIX/fixtures/hc/send.log"
+resume_record_tick
+runs="$(grep -c . "$FIX/fixtures/hc/run.log" 2>/dev/null || true)"
+new_row="$(jq -c '.rows[] | select(.session_id == "sess-abc-1")' "$record_file" 2>/dev/null)"
+[ "$rc" -eq 40 ] && [ "$rekey_ok" -eq 1 ] && [ "$runs" -eq 1 ] \
+  && [ ! -s "$FIX/fixtures/hc/send.log" ] \
+  && [ "$(jq -r '.foreground.argv | join(" ")' "$FIX/fixtures/hc/get/t-run-1.json" 2>/dev/null)" = "claude --resume sess-abc-1" ] \
+  && [ "$(jq -r '.address' <<<"$new_row" 2>/dev/null)" = "t-run-1" ] \
+  && ok "watcher relaunches a missing session at a reused old address and types nothing into the other terminal" \
+  || bad "rekey reuse rc=$rc rekey=$rekey_ok runs=$runs send=$(cat "$FIX/fixtures/hc/send.log" 2>/dev/null | tr '\n' '|') row=$new_row record=$(cat "$record_file" 2>/dev/null) watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null)"
+
+echo "== core never comes up after recreate: the record keeps every row =="
+init_fixtures
+write_resume_record_rows "$(old_record_t1)" "$(stale_record_row)"
+cat >"$FIX/record-core-down-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+touch "$FIX/fixtures/hc/core_down"
+exit 0
+EOS
+chmod +x "$FIX/record-core-down-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-core-down-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 40 ] && record_rows_rekeyed_same \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "core that never comes up keeps every record row, only rekeyed" \
+  || bad "core down rc=$rc record=$(cat "$FIX/vol/.dev-server/hc-resume-record.json" 2>/dev/null) hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+rm -f "$FIX/fixtures/hc/core_down"
+
+echo "== live list unreadable after recreate: the record keeps every row =="
+init_fixtures
+write_resume_record_rows "$(old_record_t1)" "$(stale_record_row)"
+cat >"$FIX/record-ls-fails-deploy.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+touch "$FIX/fixtures/hc/ls_fails"
+exit 0
+EOS
+chmod +x "$FIX/record-ls-fails-deploy.sh"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-ls-fails-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 40 ] && record_rows_rekeyed_same \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && printf '%s\n' "$out" | grep -q 'resume record not rewritten: hc ls failed' \
+  && ok "unreadable live list keeps every record row and logs the reason" \
+  || bad "ls fails rc=$rc record=$(cat "$FIX/vol/.dev-server/hc-resume-record.json" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+rm -f "$FIX/fixtures/hc/ls_fails"
+
+echo "== script killed during the revive: the record keeps every row =="
+init_fixtures
+write_resume_record_rows "$(old_record_t1)" "$(stale_record_row)"
+cat >"$FIX/record-kill-deploy.sh" <<EOS
+#!/usr/bin/env bash
+echo "\$PPID" >"$FIX/upgrade.pid"
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/record-kill-deploy.sh"
+cat >"$FIX/fixtures/hc/run_hook" <<EOS
+#!/usr/bin/env bash
+kill -KILL "\$(cat "$FIX/upgrade.pid")" 2>/dev/null || true
+EOS
+chmod +x "$FIX/fixtures/hc/run_hook"
+rm -f "$FIX/fixtures/hc/run_hook.done"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-kill-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -ne 0 ] && [ -f "$FIX/fixtures/hc/run_hook.done" ] \
+  && record_rows_rekeyed_same \
+  && ok "killed revive keeps every record row, only rekeyed" \
+  || bad "killed revive rc=$rc hook=$([ -f "$FIX/fixtures/hc/run_hook.done" ] && echo ran || echo missing) record=$(cat "$FIX/vol/.dev-server/hc-resume-record.json" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+rm -f "$FIX/fixtures/hc/run_hook" "$FIX/fixtures/hc/run_hook.done" \
+  "$FIX/vol/.dev-server/hc-upgrade-hold"
+
+echo "== killed halfway: launches reuse old addresses; watcher brings back every remaining session once =="
+init_fixtures
+printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+jq -n '{address:"t2",cwd:"/config/wt2",name:"two",
+  labels:{"herdr.space":"sp22222222222222222222222222222222","herdr.tab":"tb22222222"},
+  status:{state:"idle"},
+  foreground:{name:"claude",cwd:"/config/wt2",argv:["claude","--resume","sess-two"]}}' \
+  >"$FIX/fixtures/hc/get/t2.json"
+jq -n '{address:"t3",cwd:"/config/wt3",name:"three",
+  labels:{"herdr.space":"sp33333333333333333333333333333333","herdr.tab":"tb33333333"},
+  status:{state:"idle"},
+  foreground:{name:"claude",cwd:"/config/wt3",argv:["claude","--resume","sess-three"]}}' \
+  >"$FIX/fixtures/hc/get/t3.json"
+jq -n '{terminals:[{address:"t1"},{address:"t2"},{address:"t3"}]}' \
+  >"$FIX/fixtures/hc/ls.json"
+old_record_t3() {
+  jq -nc '{address:"t3",agent:"claude",session_id:"sess-three",cwd:"/config/wt3",
+    argv:["claude","--resume","sess-three"],
+    labels:{"herdr.space":"sp33333333333333333333333333333333","herdr.tab":"tb33333333"},
+    name:"three"}'
+}
+write_resume_record_rows "$(old_record_t1)" "$(old_record_t2)" "$(old_record_t3)"
+chmod 600 "$FIX/vol/.dev-server/hc-resume-record.json"
+cat >"$FIX/record-kill-reuse-deploy.sh" <<EOS
+#!/usr/bin/env bash
+echo "\$PPID" >"$FIX/upgrade.pid"
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+printf '%s\n%s\n' 't2' 't3' >"$FIX/fixtures/hc/run_addrs"
+exit 0
+EOS
+chmod +x "$FIX/record-kill-reuse-deploy.sh"
+mv "$BIN/hc" "$BIN/hc.impl"
+cat >"$BIN/hc" <<EOS
+#!/usr/bin/env bash
+if [ "\${1:-}" = run ] && [ "\${2:-}" != --help ]; then
+  n=0
+  [ -f "$FIX/hc-run-wrapper.count" ] && n=\$(cat "$FIX/hc-run-wrapper.count")
+  n=\$((n + 1))
+  printf '%s' "\$n" >"$FIX/hc-run-wrapper.count"
+  if [ "\$n" -eq 2 ]; then
+    kill -KILL "\$(cat "$FIX/upgrade.pid")" 2>/dev/null || true
+    exit 137
+  fi
+fi
+exec "$BIN/hc.impl" "\$@"
+EOS
+chmod +x "$BIN/hc"
+: >"$FIX/watcher-tick.log"
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-kill-reuse-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+mv "$BIN/hc.impl" "$BIN/hc" 2>/dev/null || true
+record_file="$FIX/vol/.dev-server/hc-resume-record.json"
+rekey_ok=0
+jq -e '(.rows | length) == 3
+  and ([.rows[].address] | unique | length) == 3
+  and ([.rows[] | select(.address == "t1" or .address == "t2" or .address == "t3")] | length) == 0
+  and ([.rows[].session_id] | sort) == ["sess-abc-1","sess-three","sess-two"]' \
+  "$record_file" >/dev/null 2>&1 && rekey_ok=1
+[ "$rc" -ne 0 ] && [ "$rekey_ok" -eq 1 ] \
+  && record_rows_rekeyed_same \
+  && [ "$(stat -c '%a' "$record_file" 2>/dev/null)" = 600 ] \
+  && [ "$(cat "$FIX/fixtures/hc/run.log" 2>/dev/null | head -n1)" = "t2" ] \
+  && ok "killed after a launch at an old address of a row not yet launched; all rows rekeyed" \
+  || bad "kill reuse pre rc=$rc rekey=$rekey_ok mode=$(stat -c '%a' "$record_file" 2>/dev/null) record=$(cat "$record_file" 2>/dev/null) runs=$(tr '\n' '|' <"$FIX/fixtures/hc/run.log" 2>/dev/null) out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
+printf '%s %s\n' "$(( $(date +%s) - 10 ))" old-owner >"$FIX/vol/.dev-server/hc-upgrade-hold"
+rm -f "$FIX/fixtures/hc/run_addrs"
+: >"$FIX/fixtures/hc/send.log"
+resume_record_tick
+runs="$(grep -c . "$FIX/fixtures/hc/run.log" 2>/dev/null || true)"
+live_n="$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json" 2>/dev/null)"
+argv_sorted="$(
+  for a in $(jq -r '.terminals[].address' "$FIX/fixtures/hc/ls.json" 2>/dev/null); do
+    jq -r '.foreground.argv | join(" ")' "$FIX/fixtures/hc/get/$a.json" 2>/dev/null
+  done | sort | tr '\n' '|'
+)"
+[ "$runs" -eq 3 ] && [ "$live_n" -eq 3 ] \
+  && [ "$argv_sorted" = "claude --resume sess-abc-1|claude --resume sess-three|claude --resume sess-two|" ] \
+  && [ ! -s "$FIX/fixtures/hc/send.log" ] \
+  && ok "after the hold expires the watcher brings back every remaining session once" \
+  || bad "kill reuse tick runs=$runs live=$live_n argv=$argv_sorted record=$(cat "$record_file" 2>/dev/null) send=$(cat "$FIX/fixtures/hc/send.log" 2>/dev/null | tr '\n' '|') watcher=$(tr '\n' '|' <"$FIX/watcher-tick.log" 2>/dev/null)"
+: >"$FIX/fixtures/hc/run.log"
+resume_record_tick
+[ "$(grep -c . "$FIX/fixtures/hc/run.log" 2>/dev/null || true)" -eq 0 ] \
+  && [ "$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json" 2>/dev/null)" -eq 3 ] \
+  && ok "next watcher tick launches nothing twice" \
+  || bad "kill reuse second tick runs=$(cat "$FIX/fixtures/hc/run.log" 2>/dev/null | tr '\n' '|') live=$(jq '.terminals | length' "$FIX/fixtures/hc/ls.json" 2>/dev/null)"
+rm -f "$FIX/fixtures/hc/run_addrs" "$FIX/vol/.dev-server/hc-upgrade-hold" "$FIX/hc-run-wrapper.count"
 
 upgrade_instance_docker_child_result() {
   bash "$DIR/scripts/test-upgrade-docker.sh" </dev/null 2>&1
@@ -1248,11 +1834,17 @@ write_watcher_tick_deploy() {
   cat >"$FIX/watcher-tick-deploy.sh" <<EOS
 #!/usr/bin/env bash
 "$FIX/clear-hc.sh" || exit 1
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/watcher-hold.saved"
+rm -f "\$saved"
+[ ! -e "\$hold" ] || mv "\$hold" "\$saved"
+restore_hold() { [ ! -e "\$saved" ] || mv "\$saved" "\$hold"; }
+trap restore_hold EXIT
 HC_RESUME_RECORD_FILE="$FIX/watcher-record.json" HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" \\
   HC_RESUME_CORE_RUNNING=1 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
   HC_RESUME_WATCHER_LIB="$DIR/docker/hc-resume-record.sh" \\
-  bash "$DIR/docker/hc-resume-watcher.sh" --once >"$FIX/watcher-tick.log" 2>&1
+  bash "$DIR/docker/hc-resume-watcher.sh" --once --hold-file "$FIX/vol/.dev-server/hc-upgrade-hold" >"$FIX/watcher-tick.log" 2>&1
 EOS
   chmod +x "$FIX/watcher-tick-deploy.sh"
 }
@@ -1417,7 +2009,7 @@ echo "== exact resume id cwd and labels count as back =="
 agent='{"cwd":"/wt","argv":["claude","--resume","s1"],"labels":{"herdr.space":"sp1"},"mode":"tui","source":"hc","resume_id":"s1","name":"claude"}'
 snap_json="$(jq -nc --argjson a "$agent" '{agents:[$a]}')"
 live_gets="$(jq -nc '
-  {"t-live":{"foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},
+  {"t-live":{"name":"claude","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},
    "cwd":"/wt","labels":{"herdr.space":"sp1"}}}')"
 rc=0
 out="$(verify_nn "$snap_json" "$live_gets" 2>&1)" || rc=$?
@@ -2199,6 +2791,7 @@ rm -f "$M/inst/box-c/runs.log"
 echo "== herdr check decides repo-space rows through the shared predicate =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -2812,7 +3405,7 @@ echo "== both N/N checks exclude chain-stage rows =="
 chain_nn_snap="$(jq -nc --argjson chain "$chain_row" '{agents:[$chain,
   {address:"t2",cwd:"/wt",name:"claude",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
    argv:["claude","--resume","s1"],resume_id:"s1",mode:"tui",source:"hc"}]}')"
-chain_nn_live="$(jq -nc '{"t8":{cwd:"/wt",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
+chain_nn_live="$(jq -nc '{"t8":{name:"claude",cwd:"/wt",labels:{"herdr.space":"sp1","herdr.tab":"tb2"},
   foreground:{cwd:"/wt",argv:["claude","--resume","s1"],name:"claude"}}}')"
 rc_up=0; out_up="$(verify_nn "$chain_nn_snap" "$chain_nn_live" 2>&1)" || rc_up=$?
 rc_dep=0; out_dep="$(UPGRADE_DEPLOY_VERIFY=1 verify_nn "$chain_nn_snap" "$chain_nn_live" 2>&1)" || rc_dep=$?
@@ -3059,6 +3652,7 @@ dep_out="$(
 )" || rc_dep=$?
 [ "$rc" -eq 0 ] && [ "$rc_dep" -eq 0 ] \
   && grep -q '^rm -f dev-box' "$FIX/fixtures/docker.log" \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
   && ! echo "$dep_out" | grep -q 'busy, nothing changed' \
   && ok "deploy.sh without the upgrade second-look flag still removes and recreates" \
   || bad "standalone deploy rc=$rc_dep snapshot_rc=$rc rm=$(grep -c '^rm -f dev-box' "$FIX/fixtures/docker.log" || true) out=$(echo "$dep_out" | tail -8)"
@@ -3085,6 +3679,85 @@ revive_label="$(awk '/^DEPLOY RAN/{p=1} p && /^label /{c++} END{print c+0}' "$FI
   && echo "$out" | grep -q 'hc revive skipped: hc core still down after boot wait' \
   && ok "upgrade revive does not start a down hc core" \
   || bad "revive core-down deploy=$(cat "$FIX/deploy.record" 2>/dev/null) run=${revive_run:-0} label=${revive_label:-0} out=$out"
+
+echo "== revive waits for the hc refresh before its first launch =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"pending","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+cat >"$FIX/fixtures/hc/run_hook" <<EOS
+#!/usr/bin/env bash
+jq -r '.hcRefresh.state' "$FIX/fixtures/settings-api-status.json" >"$FIX/fixtures/refresh-run-state"
+EOS
+chmod +x "$FIX/fixtures/hc/run_hook"
+cat >"$FIX/fixtures/on-sleep.sh" <<EOS
+#!/usr/bin/env bash
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"applied","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+EOS
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=4 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+run_state="$(cat "$FIX/fixtures/refresh-run-state" 2>/dev/null || true)"
+[ "$rc" -eq 0 ] && grep -qx '2' "$FIX/fixtures/sleep.log" \
+  && [ "$run_state" = applied ] \
+  && ! printf '%s\n' "$out" | grep -q 'hc refresh not applied' \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "revive waits for the hc refresh before its first launch" \
+  || bad "refresh wait rc=$rc sleep=$(tr '\n' '|' <"$FIX/fixtures/sleep.log") run_state=$run_state out=$(printf '%s\n' "$out" | tail -5 | tr '\n' '|')"
+
+echo "== refresh that never applies: bound passes, revive launches, exit 41 names the problem =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"problem","reason":"hc core not running or environment mismatch after refresh"}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=0 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+[ "$rc" -eq 41 ] && [ "$runs" -ge 1 ] \
+  && printf '%s\n' "$out" | grep -q 'hc refresh not applied' \
+  && printf '%s\n' "$out" | grep -q 'state=problem' \
+  && printf '%s\n' "$out" | grep -q 'hc core not running or environment mismatch after refresh' \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "refresh that never applies logs state and reason, launches after the bound, exits 41 and releases the hold" \
+  || bad "refresh never applied rc=$rc runs=$runs hold=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo left || echo gone) out=$(printf '%s\n' "$out" | tail -8 | tr '\n' '|')"
+
+echo "== core brought up by the refresh wait still revives =="
+init_fixtures
+cat >"$FIX/clear-hc.sh" <<EOS
+#!/usr/bin/env bash
+jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+touch "$FIX/fixtures/hc/core_down"
+exit 0
+EOS
+chmod +x "$FIX/clear-hc.sh"
+printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"pending","reason":null}}' \
+  >"$FIX/fixtures/settings-api-status.json"
+cat >"$FIX/fixtures/on-each-sleep.sh" <<EOS
+#!/usr/bin/env bash
+count="\$(wc -l <"$FIX/fixtures/sleep.log")"
+if [ "\$count" -ge 31 ]; then
+  printf '%s\n' '{"ok":true,"savedRevision":1,"publishedRevision":1,"hcRefresh":{"state":"applied","reason":null}}' \
+    >"$FIX/fixtures/settings-api-status.json"
+  rm -f "$FIX/fixtures/hc/core_down"
+fi
+EOS
+rc=0
+out="$(UPGRADE_REFRESH_WAIT_SEC=4 UPGRADE_DEPLOY_CMD="$FIX/clear-hc.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+runs="$(grep -c '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+[ "$rc" -eq 0 ] && [ "$runs" -ge 1 ] \
+  && ! printf '%s\n' "$out" | grep -q 'hc revive skipped' \
+  && ok "core brought up by the refresh wait still revives" \
+  || bad "late core rc=$rc runs=$runs skip=$(printf '%s\n' "$out" | grep -c 'hc revive skipped' || true) out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
 
 echo "== empty volume path stops tmp copy before deploy =="
 init_fixtures
@@ -4232,6 +4905,7 @@ mkdir -p "$FIX/reason-lib"
 cat >"$FIX/reason-lib/upgrade_revive.py" <<'EOS'
 #!/usr/bin/env python3
 import importlib.util, os, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("real_revive", os.environ["REAL_REVIVE_PY"])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -4272,6 +4946,7 @@ mkdir -p "$FIX/raw-stderr-lib"
 cat >"$FIX/raw-stderr-lib/upgrade_revive.py" <<'EOS'
 #!/usr/bin/env python3
 import importlib.util, os, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("real_revive", os.environ["REAL_REVIVE_PY"])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -4639,6 +5314,7 @@ done
 echo "== hc attach value-taking options are tied to hc attach --help =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -4678,6 +5354,7 @@ PY
 echo "== attach deps and expected argv share one target resolution =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -4745,6 +5422,7 @@ PY
 echo "== match_snapshot_rows returns only the matched addresses =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -4760,10 +5438,10 @@ rows = [
      "labels": {"herdr.space": "spW", "herdr.tab": "tbM"}},
 ]
 live = {
-    "t-run-1": {"cwd": "/wt",
+    "t-run-1": {"name": "claude", "cwd": "/wt",
                 "foreground": {"argv": ["claude", "--resume", "s1"], "cwd": "/wt", "name": "claude"},
                 "labels": {"herdr.space": "spW", "herdr.tab": "tbW"}},
-    "t-run-2": {"cwd": "/wt",
+    "t-run-2": {"name": "attB", "cwd": "/wt",
                 "foreground": {"argv": ["hc", "attach", "t-run-1"], "cwd": "/wt", "name": "hc"},
                 "labels": {"herdr.space": "spW", "herdr.tab": "tbA"}},
 }
@@ -4841,6 +5519,7 @@ UPGRADE_LIVE_GETS_FILE="$FIX/contract-live.json" \
 contract_keys="$(jq -r 'keys_unsorted | sort | join(",")' "$FIX/contract-plan.json" 2>/dev/null || true)"
 contract_roundtrip="$(python3 - "$FIX/contract-plan.json" "$DIR/scripts/lib" 2>/dev/null <<'PY' || true
 import json, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[2])
 from upgrade_revive import AttachPlan
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -4860,7 +5539,7 @@ plan_snap="$(jq -nc '{agents:[
   {address:"t29",cwd:"/wt",name:"attC",labels:{"herdr.space":"spW","herdr.tab":"tbC"},argv:["hc","attach","held"],mode:"other",source:"hc"}
 ]}')"
 printf '%s' "$plan_snap" >"$FIX/plan-snap.json"
-printf '%s' '{"t1":{"cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}}}' \
+printf '%s' '{"t1":{"name":"claude","cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}}}' \
   >"$FIX/plan-live1.json"
 plan_json="$(UPGRADE_LIVE_GETS_FILE="$FIX/plan-live1.json" \
   python3 "$DIR/scripts/lib/upgrade_revive.py" attach-plan <"$FIX/plan-snap.json" 2>/dev/null)" || plan_json=""
@@ -4874,7 +5553,7 @@ plan_rewrite() {
 }
 t27_row="$(jq -c '.agents[] | select(.address=="t27")' <<<"$plan_snap")"
 t27_out="$(plan_rewrite "$t27_row")" || true
-printf '%s' '{"t1":{"cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}},"t2":{"cwd":"/wt","foreground":{"argv":["hc","attach","t1"],"cwd":"/wt","name":"hc"},"labels":{"herdr.space":"spW","herdr.tab":"tbA"}}}' \
+printf '%s' '{"t1":{"name":"claude","cwd":"/wt","foreground":{"argv":["claude","--resume","s1"],"cwd":"/wt","name":"claude"},"labels":{"herdr.space":"spW","herdr.tab":"tbW"}},"t2":{"name":"attB","cwd":"/wt","foreground":{"argv":["hc","attach","t1"],"cwd":"/wt","name":"hc"},"labels":{"herdr.space":"spW","herdr.tab":"tbA"}}}' \
   >"$FIX/plan-live2.json"
 python3 "$DIR/scripts/lib/upgrade_revive.py" attach-sync "$FIX/plan.json" "$FIX/plan-live2.json" 2>/dev/null || true
 t28_row="$(jq -c '.agents[] | select(.address=="t28")' <<<"$plan_snap")"
@@ -4925,6 +5604,7 @@ non_attach_out="$(printf '%s' "$non_attach_row" | UPGRADE_ATTACH_PLAN="$FIX/miss
 echo "== attach plan records a pending index once and saves it =="
 pending_ok="$(python3 - "$FIX/pending-plan.json" "$DIR/scripts/lib" 2>&1 <<'PY' || true
 import json, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[2])
 from upgrade_revive import AttachPlan
 
@@ -5021,14 +5701,14 @@ snap_json="$(jq -nc '{agents:[
   {address:"t27",cwd:"/wt",name:"attacher",labels:{"herdr.space":"spW","herdr.tab":"tbA"},argv:["hc","attach","t26"],mode:"other",source:"hc"}
 ]}')"
 live_wrong="$(jq -nc '{
-  "t8":{cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
-  "t26":{cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
-  "t9":{cwd:"/wt",foreground:{argv:["hc","attach","t26"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
+  "t8":{name:"claude",cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
+  "t26":{name:"grok",cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
+  "t9":{name:"attacher",cwd:"/wt",foreground:{argv:["hc","attach","t26"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
 }')"
 live_right="$(jq -nc '{
-  "t8":{cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
-  "t26":{cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
-  "t9":{cwd:"/wt",foreground:{argv:["hc","attach","t8"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
+  "t8":{name:"claude",cwd:"/wt",foreground:{argv:["claude","--resume","s1"],cwd:"/wt",name:"claude"},labels:{"herdr.space":"spW","herdr.tab":"tbW"}},
+  "t26":{name:"grok",cwd:"/other",foreground:{argv:["grok","--resume","s2"],cwd:"/other",name:"grok"},labels:{"herdr.space":"spO","herdr.tab":"tbO"}},
+  "t9":{name:"attacher",cwd:"/wt",foreground:{argv:["hc","attach","t8"],cwd:"/wt",name:"hc"},labels:{"herdr.space":"spW","herdr.tab":"tbA"}}
 }')"
 rc_wrong=0
 out_wrong="$(verify_nn "$snap_json" "$live_wrong" 2>&1)" || rc_wrong=$?
@@ -5253,9 +5933,19 @@ set -u
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
+# Test the guard's own post-recreate N/N path, which the hold otherwise skips.
+# Hide the hold only from the guard, then restore it for the upgrade.
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/guard-hold.saved"
+cp "\$hold" "\$saved" 2>/dev/null || true
+rm -f "\$hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
-DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+rc=0
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || rc=\$?
+if [ -s "\$saved" ]; then mkdir -p "$FIX/vol/.dev-server"; cp "\$saved" "\$hold"; fi
+rm -f "\$saved"
+exit \$rc
 EOS
 chmod +x "$FIX/deploy-guard-51.sh"
 
@@ -5515,9 +6205,19 @@ set -u
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
 DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
+# Test the guard's own post-recreate N/N path, which the hold otherwise skips.
+# Hide the hold only from the guard, then restore it for the upgrade.
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/guard-hold.saved"
+cp "\$hold" "\$saved" 2>/dev/null || true
+rm -f "\$hold"
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[{address:"s1"},{address:"c1"}]}' >"$FIX/fixtures/hc/ls.json"
-DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
+rc=0
+DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || rc=\$?
+if [ -s "\$saved" ]; then mkdir -p "$FIX/vol/.dev-server"; cp "\$saved" "\$hold"; fi
+rm -f "\$saved"
+exit \$rc
 EOS
 chmod +x "$FIX/deploy-guard-half.sh"
 : >"$FIX/fixtures/hc/calls.log"
@@ -5704,6 +6404,8 @@ cat >"$FIX/deploy-wrap-back.sh" <<EOS
 . "$DIR/scripts/lib/hc-fixtures.sh"
 hc_wrapper_get_body t9 /config/wt claude sess-wrap-r '{"herdr.space":"spW","herdr.tab":"tbW"}' \
   >"\$FIX/fixtures/hc/get/t9.json"
+jq '.name = "claude"' "\$FIX/fixtures/hc/get/t9.json" >"\$FIX/fixtures/hc/get/t9.tmp" \
+  && mv "\$FIX/fixtures/hc/get/t9.tmp" "\$FIX/fixtures/hc/get/t9.json"
 jq -n '{terminals:[{address:"t9"}]}' >"\$FIX/fixtures/hc/ls.json"
 EOS
 chmod +x "$FIX/deploy-wrap-back.sh"
@@ -7731,6 +8433,7 @@ out="$(real_deploy_upgrade "$FIX/plans/guard-20.json")" || rc=$?
   && ! grep -Eq '^(rm)|^run -d ' "$FIX/fixtures/docker.log" \
   && grep -q '^update --cpus 20 dev-box' "$FIX/fixtures/docker.log" \
   && [ -s "$FIX/fixtures/systemctl.log" ] \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
   && grep -q 'refusing recreate without a fresh upgrade snapshot' "$FIX/bk/dev-box-preupgrade-teststamp/deploy.log" \
   && ok "other guard refusals after the second snapshot still exit 20" \
   || bad "guard refusal 20 rc=$rc log=$(grep -E '^(build|rm|update|run) ' "$FIX/fixtures/docker.log" | tr '\n' '|') out=$(echo "$out" | tail -12)"
@@ -7819,6 +8522,27 @@ backups="$(grep -cF "sqlite3 -readonly $FIX/vol/.kepler-server/data/app.db .back
   && grep -q '^rm -f dev-box' "$FIX/fixtures/docker.log" \
   && ok "absolute VOLUME_PATH still copies the handoff and backs up app.db after the build" \
   || bad "abs vol rc=$rc hf=$([ -f "$hf" ] && cat "$hf" || echo missing) backups=$backups log=$(grep -E '^(build|cp|rm|run|update) ' "$FIX/fixtures/docker.log" | tr '\n' '|') out=$(echo "$out" | tail -12)"
+
+echo "== upgrade hold is renewed after a slow build, before the old container is removed =="
+init_fixtures
+mkdir -p "$FIX/plans"
+approved_plan_from_dry "$FIX/plans/hold-renew-during-deploy.json"
+write_real_deploy_files
+touch "$FIX/fixtures/expire_upgrade_hold_during_build"
+: >"$FIX/fixtures/docker.log"
+rm -f "$FIX/fixtures/hold-at-remove"
+rc=0
+out="$(real_deploy_upgrade "$FIX/plans/hold-renew-during-deploy.json")" || rc=$?
+hold_at_remove="$(cat "$FIX/fixtures/hold-at-remove" 2>/dev/null || true)"
+read -r rem_expiry rem_owner rem_now <<<"$hold_at_remove"
+[ "$rc" -eq 0 ] && grep -q '^build ' "$FIX/fixtures/docker.log" \
+  && grep -q '^rm -f dev-box' "$FIX/fixtures/docker.log" \
+  && [ "$hold_at_remove" != missing ] && [ -n "$rem_expiry" ] \
+  && [[ "$rem_owner" =~ ^[A-Za-z0-9._-]+$ ]] \
+  && [ "$rem_expiry" -gt "$rem_now" ] && [ "$rem_expiry" -le $((rem_now + 1800)) ] \
+  && [ ! -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] \
+  && ok "upgrade hold is renewed after a slow build, before the old container is removed" \
+  || bad "slow build hold rc=$rc at_remove=[$hold_at_remove] now=$(date +%s) hold_left=$([ -e "$FIX/vol/.dev-server/hc-upgrade-hold" ] && echo yes || echo no) out=$(printf '%s\n' "$out" | tail -6 | tr '\n' '|')"
 
 mkdir -p "$FIX/plans"
 echo "== only approved losses (hc terminal and Kepler session) exits 0 and lists each =="

@@ -32,6 +32,13 @@ exec "$@"
 EOS
 chmod +x "$BIN/sudo"
 
+cat >"$BIN/sleep" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FIX/sleep.log"
+exit 0
+EOS
+chmod +x "$BIN/sleep"
+
 write_hc() {
   cat >"$BIN/hc" <<'EOF'
 #!/usr/bin/env bash
@@ -287,9 +294,9 @@ echo "$out" | grep -q 'deploy: unrevivable:' && [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC
 echo "== same cwd and argv with different labels is not back =="
 snap="$FIX/bk/label-mismatch"
 mkdir -p "$snap"
-jq -nc --arg c test-c '{container:$c,agents:[{name:"grok",labels:{"herdr.space":"sp1"},cwd:"/wt",argv:["grok","--resume","s1"],mode:"tui",source:"hc"}]}' \
+jq -nc --arg c test-c '{container:$c,agents:[{name:null,labels:{"herdr.space":"sp1"},cwd:"/wt",argv:["bash"],mode:"shell",source:"hc_shell"}]}' \
   >"$snap/agents.json"
-jq -nc '{address:"t1",name:"grok",labels:{"herdr.space":"spOther"},foreground:{name:"grok",argv:["grok","--resume","s1"],cwd:"/wt"}}' \
+jq -nc '{address:"t1",name:null,labels:{"herdr.space":"spOther"},foreground:{name:"bash",argv:["bash"],cwd:"/wt"}}' \
   >"$FIX/fixtures/hc/get/t1.json"
 printf '%s\n' '{"terminals":[{"address":"t1"}]}' >"$FIX/fixtures/hc/ls.json"
 rc=0
@@ -426,6 +433,45 @@ out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev deploy_snapshot_post_verify test-c d
 echo "$out" | grep -q 'deploy: missing:' && [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
   && ! echo "$out" | grep -q SyntaxError \
   && ok "post-recreate mismatch names each missing entry" || bad "rc=$rc out=$out"
+
+echo "== valid upgrade hold makes post-recreate wait and N/N no-ops =="
+mkdir -p "$FIX/.dev-server"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" other-owner >"$FIX/.dev-server/hc-upgrade-hold"
+: >"$FIX/sleep.log"
+: >"$FIX/hc-calls.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  UPGRADE_SECOND_LOOK=1 deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && [ -z "$out" ] && [ ! -s "$FIX/sleep.log" ] && [ ! -s "$FIX/hc-calls.log" ] \
+  && ok "valid hold on the upgrade path: post-recreate wait and N/N add nothing" \
+  || bad "hold post verify rc=$rc out=$out sleeps=$(cat "$FIX/sleep.log" 2>/dev/null | tr '\n' '|') hc=$(cat "$FIX/hc-calls.log" 2>/dev/null | tr '\n' '|')"
+
+echo "== residual valid hold on a plain deploy does not skip post-recreate wait and N/N =="
+: >"$FIX/sleep.log"
+: >"$FIX/hc-calls.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
+  && echo "$out" | grep -q 'deploy: missing:' \
+  && grep -qx 45 "$FIX/sleep.log" \
+  && [ -s "$FIX/hc-calls.log" ] \
+  && ok "plain deploy with residual valid hold still waits and runs N/N" \
+  || bad "plain hold post verify rc=$rc out=$out sleeps=$(tr '\n' '|' <"$FIX/sleep.log" 2>/dev/null) hc=$(tr '\n' '|' <"$FIX/hc-calls.log" 2>/dev/null)"
+
+echo "== an expired upgrade hold does not skip post-recreate N/N =="
+printf '%s %s\n' "$(( $(date +%s) - 10 ))" owner-old >"$FIX/.dev-server/hc-upgrade-hold"
+: >"$FIX/sleep.log"
+rc=0
+out="$(PATH="$BIN:$PATH" DEVSERVER_USER=dev DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 \
+  deploy_snapshot_post_verify test-c dev "$DIR" "$snap" 2>&1)" || rc=$?
+[ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_MISMATCH" ] \
+  && echo "$out" | grep -q 'deploy: missing:' \
+  && grep -qx 45 "$FIX/sleep.log" \
+  && ok "expired hold: post-recreate wait and N/N still run" \
+  || bad "expired hold rc=$rc out=$out sleeps=$(tr '\n' '|' <"$FIX/sleep.log" 2>/dev/null)"
+rm -f "$FIX/.dev-server/hc-upgrade-hold"
+rmdir "$FIX/.dev-server" 2>/dev/null || true
 
 echo "== where label does not fail N/N =="
 snap="$FIX/bk/where"
@@ -991,7 +1037,7 @@ printf '%s\n' CONTAINER_NAME=test-c DEVSERVER_USER=dev DEVSERVER_UID=2100 DEVSER
 { cat "$E2E/plain.env"; echo DEVSERVER_ACK_UNREVIVABLE=test-c; } >"$E2E/acked.env"
 run_deploy() {
   env -u DEVSERVER_ACK_UNREVIVABLE -u DEVSERVER_KILL_SESSIONS -u DEVSERVER_DEPLOY_SNAPSHOT \
-    -u DEVSERVER_APPROVED_PLAN \
+    -u DEVSERVER_APPROVED_PLAN -u DEVSERVER_UPGRADE_HOLD_OWNER \
     -u DEVSERVER_USER -u DEVSERVER_UID -u DEVSERVER_GID -u UPGRADE_NO_SUDO -u UPGRADE_CWD_OK_JSON \
     PATH="$EBIN:$PATH" TMPDIR="$E2E/tmp" UPGRADE_HOST_PROC="$E2E/proc" DEPLOY_DIR="$E2E/remote" \
     DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=0 $E2E_EXACTS "$@"
@@ -1013,6 +1059,16 @@ remote_cmd="$(grep -- 'bash -s -- ' "$E2E/ssh.log" | sed 's/^user@host bash -s -
 remote_ack="$(eval "set -- $remote_cmd"; printf '%s' "${9:-}")"
 [ "$rc" -eq 0 ] && [ "$remote_ack" = test-c ] \
   && ok "ack reaches the remote host" || bad "rc=$rc ack=$remote_ack ssh=$(cat "$E2E/ssh.log") out=$(echo "$out" | tail -3)"
+
+echo "== upgrade hold owner reaches the remote host as positional 12 =="
+: >"$E2E/ssh.log"
+rc=0
+out="$(run_deploy DEVSERVER_UPGRADE_HOLD_OWNER=run-owner "$DIR/scripts/deploy.sh" "$E2E/plain.env" user@host 2>&1)" || rc=$?
+remote_cmd="$(grep -- 'bash -s -- ' "$E2E/ssh.log" | sed 's/^user@host bash -s -- //')"
+remote_owner="$(eval "set -- $remote_cmd"; printf '%s' "${12:-}")"
+[ "$rc" -eq 0 ] && [ "$remote_owner" = run-owner ] \
+  && ok "upgrade hold owner reaches the remote host as positional 12" \
+  || bad "remote hold owner rc=$rc owner=$remote_owner ssh=$(cat "$E2E/ssh.log") out=$(echo "$out" | tail -3)"
 
 echo "== deploy.sh --snapshot copies the handoff =="
 touch "$E2E/handoff"

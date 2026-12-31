@@ -25,6 +25,11 @@ consumers=(
   test-rollback-doc.sh
   test-upgrade-instance.sh
   test-upgrade-docker.sh
+  test-upgrade-attach-refresh.sh
+  test-upgrade-adopt-live-session.sh
+  test-upgrade-hold.sh
+  test-upgrade-labels-layout.sh
+  test-upgrade-machine-commands.sh
 )
 # Prefix of the version arm. The stub file holds the real arm; this check
 # excludes itself so the search string here is not a second definition.

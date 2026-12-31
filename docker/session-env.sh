@@ -63,6 +63,22 @@ session_env_state_hc_restart_revision() {
   session_env_state_field hcRestartRevision
 }
 
+# Drops the per-container refresh proof at container start while keeping any
+# unrelated state fields. A malformed file is removed instead.
+session_env_clear_hc_revisions() {
+  local tmp
+  [ -e "$SESSION_ENV_STATE" ] || return 0
+  tmp="${SESSION_ENV_STATE}.tmp.$$"
+  if jq 'del(.hcRefreshRevision, .hcRestartRevision)' "$SESSION_ENV_STATE" >"$tmp" 2>/dev/null; then
+    chmod 0600 "$tmp" 2>/dev/null || true
+    session_env_own_root_if_root "$tmp"
+    mv -f "$tmp" "$SESSION_ENV_STATE"
+  else
+    rm -f "$tmp"
+    rm -f "$SESSION_ENV_STATE"
+  fi
+}
+
 session_env_persist_state() {
   # session_env_persist_state [--hc-refresh N] [--hc-restart N|null]
   # Empty flag means leave that field unchanged. At least one flag is required.

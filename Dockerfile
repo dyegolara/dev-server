@@ -355,6 +355,7 @@ COPY docker/hc-volume.sh /usr/local/lib/dev-server/hc-volume.sh
 COPY docker/dev-profile.sh /usr/local/lib/dev-server/dev-profile.sh
 COPY docker/dev-env-legacy.sh /usr/local/lib/dev-server/dev-env-legacy.sh
 COPY docker/hc-refresh-lock.sh /usr/local/lib/dev-server/hc-refresh-lock.sh
+COPY docker/hc-upgrade-hold.sh /usr/local/lib/dev-server/hc-upgrade-hold.sh
 COPY docker/hc-core-snapshot.sh /usr/local/lib/dev-server/hc-core-snapshot.sh
 COPY docker/dev-env-hc-refresh.sh /usr/local/lib/dev-server/dev-env-hc-refresh.sh
 COPY docker/seam-clearing.sh /usr/local/lib/dev-server/seam-clearing.sh
@@ -378,6 +379,7 @@ RUN chmod +x /usr/local/bin/doctor /usr/local/bin/preview /usr/local/bin/dev-ser
     && bash -n /usr/local/lib/dev-server/dev-profile.sh \
     && bash -n /usr/local/lib/dev-server/dev-env-legacy.sh \
     && bash -n /usr/local/lib/dev-server/hc-refresh-lock.sh \
+    && bash -n /usr/local/lib/dev-server/hc-upgrade-hold.sh \
     && bash -n /usr/local/lib/dev-server/hc-core-snapshot.sh \
     && bash -n /usr/local/lib/dev-server/dev-env-hc-refresh.sh \
     && bash -n /usr/local/lib/dev-server/seam-clearing.sh \

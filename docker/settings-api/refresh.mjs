@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import {
   hcRefreshNeeded,
   readHcRefreshRevision,
-  readHcRestartRevision,
   readPublishedRevision,
 } from './meta.mjs';
 import { beginHcRefreshAttempt, recordHcRefreshOutcome } from './refresh-state.mjs';
@@ -68,16 +67,20 @@ function childEnvironment(env, { sessionEnvFile, stateFile, lockFile }) {
 
 // Starts the locked shell driver in its own process group so a timeout can end
 // only processes this attempt started.
-function startDriver({ driverPath, target, restartDone, timeoutMs, env }) {
+function startDriver({ driverPath, target, restartDone, verifyFirst, timeoutMs, env }) {
   let abortFn = () => {};
   const promise = new Promise((resolve) => {
     let child;
     try {
-      child = spawn('/bin/bash', [driverPath, String(target), restartDone ? String(target) : ''], {
-        detached: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env,
-      });
+      child = spawn(
+        '/bin/bash',
+        [driverPath, String(target), restartDone ? String(target) : '', verifyFirst ? '1' : ''],
+        {
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env,
+        }
+      );
     } catch (err) {
       resolve({ spawnError: err, stdout: '', stderr: '', timedOut: false, aborted: false });
       return;
@@ -187,7 +190,7 @@ export function createHcRefresher({
   function needsRefresh() {
     if (stopped) return false;
     try {
-      return hcRefreshNeeded(db);
+      return hcRefreshNeeded(db, { stateFile });
     } catch {
       return false;
     }
@@ -314,20 +317,20 @@ export function createHcRefresher({
     let target;
     try {
       target = readPublishedRevision(db);
-      if (target === readHcRefreshRevision(db)) return;
+      if (!hcRefreshNeeded(db, { stateFile })) return;
       ensurePendingForTarget();
     } catch (err) {
       safeLog(`hc refresh cannot read state: ${sanitizeReason(err)}`);
       return;
     }
     const stateRestart = readStateRestartRevision(stateFile);
-    const dbRestart = readHcRestartRevision(db);
-    const restartDone = dbRestart === target || stateRestart === target;
+    const restartDone = stateRestart === target;
+    const verifyFirst = !restartDone && readHcRefreshRevision(db) === target;
     const env = childEnvironment(childBaseEnv, { sessionEnvFile, stateFile, lockFile });
     const startEnvHash = fileDigest(sessionEnvFile);
     running = true;
     safeLog(`hc refresh start for revision ${target}`);
-    const attempt = startDriver({ driverPath, target, restartDone, timeoutMs, env });
+    const attempt = startDriver({ driverPath, target, restartDone, verifyFirst, timeoutMs, env });
     activeAttempt = attempt;
     attempt.promise
       .then((outcome) => {

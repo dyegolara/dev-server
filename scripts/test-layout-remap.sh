@@ -73,7 +73,7 @@ echo "== layout-map and remap drop a chain-stage row, even with a fresh chain st
 chain_snap="$(jq -nc '{agents:[
   {address:"t1",cwd:"/w/c",name:"chain-501-babysit-pr",labels:{"herdr.space":"spC","herdr.tab":"tbC2"},
    argv:["bash","/opt/skillbook-chain-501/launch.sh"],source:"hc_shell",mode:"shell"},
-  {address:"t2",cwd:"/w/c",name:"claude",labels:{"herdr.space":"spC","herdr.tab":"tbC1"},
+  {address:"t2",cwd:"/w/c",name:null,labels:{"herdr.space":"spC","herdr.tab":"tbC1"},
    argv:["claude","--resume","sc"],resume_id:"sc",source:"hc",mode:"tui"}
 ]}')"
 jq -nc '{
@@ -184,7 +184,7 @@ same "$got" '{"spaces":[{"id":"sp1","name":"","folder":"/w","tabs":[{"id":"tb1",
   && ok "a dead root pane becomes an empty row under its surviving float" || bad "root block with float: $got"
 
 echo "== malformed entries and a corrupt herdr-layout.json are tolerated =="
-got="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import document_tab_of as f
+got="$(python3 -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import document_tab_of as f
 print(f({"spaces": ["x", {"id": "sp1", "tabs": [3, {"id": "tb1", "root": {"type": "block", "content": {"terminal": "t1"}}}]}]}, "t1"))' \
   "$DIR/scripts/lib" 2>&1)"
 [ "$got" = "('sp1', 'tb1')" ] && ok "a space or tab that is not an object is skipped" || bad "malformed: $got"
@@ -235,7 +235,7 @@ echo "== no document: the remap returns it unchanged =="
 echo "== post-check: panes not on a live terminal of their space =="
 # mismatches <doc-json> <live-labels-json>: layout_space_mismatches, compact.
 mismatches() {
-  python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import layout_space_mismatches as m
+  python3 -c 'import json, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import layout_space_mismatches as m
 print(json.dumps(m(json.loads(sys.argv[2]), json.loads(sys.argv[3]))))' "$DIR/scripts/lib" "$1" "$2" | jq -c .
 }
 doc="$(jq -nc "{spaces:[$(space sp1 /w "[$(tab tb1 "[$(pane p1 t1),$(pane p2 t2)]" | jq -c '.root.floating=[{id:"f1",content:{terminal:"t3"}}]')]")]}")"
@@ -248,7 +248,7 @@ got="$(mismatches "$doc" '{"t1":{"herdr.space":"sp1"},"t2":{}}')"
 [ "$(mismatches null '{}')" = '[]' ] && ok "no document: no mismatch" || bad "null document mismatches"
 
 echo "== document RPC and the null-document rule =="
-got="$(python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import read_doc, write_doc, written_doc
+got="$(python3 -c 'import json, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import read_doc, write_doc, written_doc
 sent = []
 def rpc(method, params):
     sent.append([method, params])
@@ -261,7 +261,7 @@ want='[["doc.get",{"name":"herdr-app"}],["doc.get",{"name":"herdr-app"}],["doc.s
 [ "$got" = "$want" ] && ok "doc.get/doc.set name herdr-app; a null value is a document never written" || bad "rpc/null: $got"
 
 # write_doc takes only the version from its read; read_doc also needs a value.
-got="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import DocRpcError, read_doc, write_doc
+got="$(python3 -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from upgrade_layout_doc import DocRpcError, read_doc, write_doc
 for call, get in ((lambda r: write_doc(r, {}), {"value": None}), (lambda r: write_doc(r, {}), {"version": 4}), (read_doc, {"version": 4})):
     try:
         print(call(lambda method, params: get if method == "doc.get" else {"version": 5}))

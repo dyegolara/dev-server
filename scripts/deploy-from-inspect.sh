@@ -14,6 +14,10 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # never from a line in the env file.
 readonly ACK_UNREVIVABLE="${DEVSERVER_ACK_UNREVIVABLE:-}"
 readonly SNAPSHOT_DIR_IN="${DEVSERVER_DEPLOY_SNAPSHOT:-}"
+# Same rule as deploy.sh: only upgrade-instance.sh sets this; the env file
+# cannot turn the snapshot guard's post-recreate N/N on or off.
+readonly UPGRADE_SECOND_LOOK_IN="${DEVSERVER_UPGRADE_SECOND_LOOK:-}"
+unset DEVSERVER_UPGRADE_SECOND_LOOK
 : "${DEPLOY_DIR:?deploy-from-inspect.sh: set DEPLOY_DIR; the saved inspect is written there}"
 
 set -a; . "$ENV_FILE"; set +a
@@ -21,6 +25,8 @@ set -a; . "$ENV_FILE"; set +a
 : "${DEVSERVER_USER:?missing in $ENV_FILE}"
 export DEVSERVER_ACK_UNREVIVABLE="$ACK_UNREVIVABLE"
 export DEVSERVER_DEPLOY_SNAPSHOT="$SNAPSHOT_DIR_IN"
+UPGRADE_SECOND_LOOK="$UPGRADE_SECOND_LOOK_IN"
+export UPGRADE_SECOND_LOOK
 
 # shellcheck disable=SC1091
 . "$DIR/scripts/lib/deploy-snapshot-guard.sh"
