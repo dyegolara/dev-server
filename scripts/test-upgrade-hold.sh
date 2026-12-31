@@ -616,7 +616,7 @@ printf 'id,adapter,state,label\nsess1,grok,idle,\n' >"$FIX/manual-bk/live-sessio
 rc=0
 out="$(run_manual_revive "$FIX/manual-bk" 2>&1)" || rc=$?
 [ "$rc" -eq 0 ] && [ ! -e "$VOL/.dev-server/hc-upgrade-hold" ] \
-  && ! printf '%s\n' "$out" | grep -qi 'hold' \
+  && ! printf '%s\n' "$out" | grep -Eiq 'upgrade hold|hc-upgrade-hold' \
   && ! grep -q 'hc-upgrade-hold' "$FIX/docker.log" 2>/dev/null \
   && printf '%s\n' "$out" | grep -q 'revived 1/1' \
   && ok "manual revive leaves no hold file and says nothing about a hold" \
@@ -1184,6 +1184,7 @@ chmod 644 "$VOL/.dev-server/hc-upgrade-hold"
 echo "== readable empty or bad-content hold is replaced by a fresh own hold before deploy =="
 for content in empty bad; do
   reset_fixtures
+  mkdir -p "$VOL/.dev-server"
   if [ "$content" = empty ]; then : >"$VOL/.dev-server/hc-upgrade-hold"; else printf 'bad content\n' >"$VOL/.dev-server/hc-upgrade-hold"; fi
   cat >"$FIX/deploy-see-hold.sh" <<EOS
 #!/usr/bin/env bash

@@ -53,7 +53,7 @@ if [ "$1" = env ]; then
   shift
   exec env -i PATH="$PATH" "$@"
 fi
-if [ "$1" = "mkdir" ] || [ "$1" = "sqlite3" ] || [ "$1" = "test" ] || [ "$1" = "tail" ] || [ "$1" = "readlink" ] || [ "$1" = "cat" ] || [ "$1" = "cp" ] || [ "$1" = "systemctl" ] || [ "$1" = docker ]; then
+if [ "$1" = "mkdir" ] || [ "$1" = "sqlite3" ] || [ "$1" = "test" ] || [ "$1" = "tail" ] || [ "$1" = "readlink" ] || [ "$1" = "cat" ] || [ "$1" = "cp" ] || [ "$1" = "systemctl" ] || [ "$1" = "bash" ] || [ "$1" = docker ]; then
   "$@"
 else
   exit 1
@@ -116,6 +116,14 @@ case "${1:-}" in
       export HC_RESUME_CORE_RUNNING=0
     fi
     if [ "${inner[0]:-}" = bash ] && [ "${inner[1]:-}" = -s ]; then
+      if [ "${inner[2]:-}" = -- ]; then
+        h_action="${inner[3]:-}"; h_file="${inner[4]:-}"
+        h_own="${inner[5]:-}"; h_ttl="${inner[6]:-}"
+        case "$h_file" in
+          /config/.dev-server/*) h_file="$FIX/vol/.dev-server/${h_file#/config/.dev-server/}" ;;
+        esac
+        exec bash -s -- "$h_action" "$h_file" "$h_own" "$h_ttl"
+      fi
       cat >/dev/null
       exit 0
     fi
@@ -1027,6 +1035,7 @@ DEVSERVER_USER=dev
 deploy_snapshot_pre_recreate dev-box "$DIR" "\${DEVSERVER_DEPLOY_SNAPSHOT:-}" 0 || exit \$?
 echo recreated >>"$FIX/deploy.record"
 jq -n '{terminals:[]}' >"$FIX/fixtures/hc/ls.json"
+UPGRADE_SECOND_LOOK=1
 DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC=45 deploy_snapshot_post_verify dev-box dev "$DIR" "\$DEVSERVER_DEPLOY_SNAPSHOT" || exit \$?
 EOS
 chmod +x "$FIX/slow-watcher-deploy.sh"
@@ -1825,6 +1834,12 @@ write_watcher_tick_deploy() {
   cat >"$FIX/watcher-tick-deploy.sh" <<EOS
 #!/usr/bin/env bash
 "$FIX/clear-hc.sh" || exit 1
+hold="$FIX/vol/.dev-server/hc-upgrade-hold"
+saved="$FIX/watcher-hold.saved"
+rm -f "\$saved"
+[ ! -e "\$hold" ] || mv "\$hold" "\$saved"
+restore_hold() { [ ! -e "\$saved" ] || mv "\$saved" "\$hold"; }
+trap restore_hold EXIT
 HC_RESUME_RECORD_FILE="$FIX/watcher-record.json" HC_RESUME_HC="$BIN/hc" HC_RESUME_HOME="$FIX" \\
   HC_RESUME_CORE_RUNNING=1 HC_RESUME_OUTLIVE=0 HC_REFRESH_LOCK_FILE="$FIX/hc-refresh-v2.lock" \\
   HC_RESUME_REFRESH_LOCK_LIB="$DIR/docker/hc-refresh-lock.sh" \\
@@ -2776,6 +2791,7 @@ rm -f "$M/inst/box-c/runs.log"
 echo "== herdr check decides repo-space rows through the shared predicate =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -4889,6 +4905,7 @@ mkdir -p "$FIX/reason-lib"
 cat >"$FIX/reason-lib/upgrade_revive.py" <<'EOS'
 #!/usr/bin/env python3
 import importlib.util, os, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("real_revive", os.environ["REAL_REVIVE_PY"])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -4929,6 +4946,7 @@ mkdir -p "$FIX/raw-stderr-lib"
 cat >"$FIX/raw-stderr-lib/upgrade_revive.py" <<'EOS'
 #!/usr/bin/env python3
 import importlib.util, os, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("real_revive", os.environ["REAL_REVIVE_PY"])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -5296,6 +5314,7 @@ done
 echo "== hc attach value-taking options are tied to hc attach --help =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -5335,6 +5354,7 @@ PY
 echo "== attach deps and expected argv share one target resolution =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -5402,6 +5422,7 @@ PY
 echo "== match_snapshot_rows returns only the matched addresses =="
 got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
 import sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import upgrade_revive as r
 
@@ -5498,6 +5519,7 @@ UPGRADE_LIVE_GETS_FILE="$FIX/contract-live.json" \
 contract_keys="$(jq -r 'keys_unsorted | sort | join(",")' "$FIX/contract-plan.json" 2>/dev/null || true)"
 contract_roundtrip="$(python3 - "$FIX/contract-plan.json" "$DIR/scripts/lib" 2>/dev/null <<'PY' || true
 import json, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[2])
 from upgrade_revive import AttachPlan
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -5582,6 +5604,7 @@ non_attach_out="$(printf '%s' "$non_attach_row" | UPGRADE_ATTACH_PLAN="$FIX/miss
 echo "== attach plan records a pending index once and saves it =="
 pending_ok="$(python3 - "$FIX/pending-plan.json" "$DIR/scripts/lib" 2>&1 <<'PY' || true
 import json, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[2])
 from upgrade_revive import AttachPlan
 
