@@ -1119,6 +1119,17 @@ touch "$FIX/hc-ls-fail"
 if start_server "$ROOT_C" "$LOG_C" \
   DEVSERVER_API_TOKEN="$ADMIN_MARKER" \
   DEVSERVER_API_READ_TOKEN="$READ_MARKER"; then
+  # Let the background hc refresh settle so REST and MCP see the hc failure.
+  settle=0
+  for _ in $(seq 1 100); do
+    http_request GET /v1/status "$READ_MARKER" ""
+    state="$(jq -r '.hcRefresh.state // empty' "$HTTP_BODY" 2>/dev/null)"
+    if [ -n "$state" ] && [ "$state" != "pending" ]; then settle=1; break; fi
+    sleep 0.05
+  done
+  [ "$settle" -eq 1 ] \
+    && ok "hc refresh state settled before chains-down comparison" \
+    || bad "hc refresh state did not settle: $(cat "$HTTP_BODY" 2>/dev/null)"
   http_request GET /v1/chains "$READ_MARKER" ""
   [ "$HTTP_CODE" = 503 ] && cp "$HTTP_BODY" "$FIX/rest-chains-down.json" \
     && ok "GET /v1/chains answers 503 while hc is unavailable" \
