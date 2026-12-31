@@ -971,6 +971,7 @@ db_query() { # <db-path> <sql>
   node -e '
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const rows = db.prepare(process.argv[2]).all();
     console.log(JSON.stringify(rows));
     db.close();
