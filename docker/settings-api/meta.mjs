@@ -1,6 +1,7 @@
 // Meta rows: revisions, markers and the hc refresh state.
 import { sanitizeReason } from './sanitize.mjs';
 import { withTransaction } from './schema.mjs';
+import { readStateRefreshRevision } from './dev-env-state.mjs';
 
 const HC_REFRESH_STATES = ['applied', 'pending', 'problem'];
 
@@ -22,6 +23,12 @@ function parseRevision(value) {
 
 export function readRevision(db) {
   return parseRevision(readMeta(db, 'revision', '0'));
+}
+
+export function bumpRevision(db) {
+  const next = readRevision(db) + 1;
+  writeMeta(db, 'revision', String(next));
+  return next;
 }
 
 export function readPublishedRevision(db) {
@@ -86,4 +93,34 @@ export function updateHcRefreshMeta(
     }
     return { changed, statusChanged };
   });
+}
+
+// Read path: a published revision that is not yet verified reads as pending
+// even while the persisted state still says applied.
+export function readHcRefreshStatus(db) {
+  const hcRefresh = readHcRefresh(db);
+  if (hcRefresh.state === 'applied' && readPublishedRevision(db) < readRevision(db)) {
+    return { state: 'pending', reason: null };
+  }
+  return hcRefresh;
+}
+
+// A stored applied revision belongs to the container that verified it: the
+// database lives in the volume while the state file lives in /run. Revision 0
+// is verified like any other revision before it counts as applied.
+export function hcRefreshApplied(db, revision, { stateFile } = {}) {
+  if (readHcRefreshRevision(db) !== revision) return false;
+  if (!stateFile) return false;
+  return readStateRefreshRevision(stateFile) === revision;
+}
+
+// A published revision still needs its hc refresh; a publish failure keeps its
+// problem state until a later publish clears it. A database revision with no
+// matching container state file also needs verification.
+export function hcRefreshNeeded(db, { stateFile } = {}) {
+  if (readMeta(db, 'publish_problem', '') !== '') return false;
+  const publishedRevision = readPublishedRevision(db);
+  if (readHcRefreshRevision(db) !== publishedRevision) return true;
+  if (!stateFile) return true;
+  return readStateRefreshRevision(stateFile) !== publishedRevision;
 }

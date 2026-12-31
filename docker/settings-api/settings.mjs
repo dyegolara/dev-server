@@ -10,8 +10,6 @@ import {
 import { readRevision } from './meta.mjs';
 import { rowToSlot } from './slot-store.mjs';
 
-export { STAGES, SLOT_POSITIONS, PROVIDERS };
-
 export const SLOT_POSITION_PREFIX = Object.freeze({
   primary: '',
   fallback_1: 'FALLBACK_1_',

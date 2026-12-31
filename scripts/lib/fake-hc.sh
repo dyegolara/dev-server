@@ -195,6 +195,10 @@ case "\${1:-}" in
     if [ "\${2:-}" = --help ]; then echo '--outlive-parent'; exit 0; fi
     [ -f "\$FIXTURE_DIR/block_run" ] && exit 1
     shift
+    if [ -f "\$FIXTURE_DIR/run_hook" ] && [ ! -f "\$FIXTURE_DIR/run_hook.done" ]; then
+      : >"\$FIXTURE_DIR/run_hook.done"
+      bash "\$FIXTURE_DIR/run_hook" || true
+    fi
     labels=() cwd=/config name= argv=()
     while [ \$# -gt 0 ]; do
       case "\$1" in

@@ -1,9 +1,10 @@
 // Provider keys: write-only storage, validation and commit seam.
-import { readRevision, writeMeta } from './meta.mjs';
-import { publishFailureResponse } from './publish-env.mjs';
+import { bumpRevision } from './meta.mjs';
+import { publishFailureResponse } from './http.mjs';
 import { withTransaction } from './schema.mjs';
 import { PROVIDER_KEY_VARS, getSettings } from './settings.mjs';
-import { resolveMaxLine, validateSessionEnvValue } from './validation.mjs';
+import { resolveRuntimeOptions } from './runtime.mjs';
+import { validateSessionEnvValue } from './validation.mjs';
 
 export function providerKeyVariable(provider) {
   if (typeof provider !== 'string' || !Object.hasOwn(PROVIDER_KEY_VARS, provider)) return null;
@@ -22,10 +23,6 @@ export function parseKeyPath(pathname) {
   } catch {
     return { ok: false, status: 400 };
   }
-}
-
-function bumpRevision(db) {
-  writeMeta(db, 'revision', String(readRevision(db) + 1));
 }
 
 function setKey(db, provider, key) {
@@ -51,7 +48,17 @@ function deleteKey(db, provider) {
   return true;
 }
 
-export async function handleKeyRequest({ db, method, pathname, body, postCommitHook, env = process.env }) {
+export async function handleKeyRequest({
+  db,
+  method,
+  pathname,
+  body,
+  postCommitHook,
+  env = process.env,
+  options,
+  maxLine,
+}) {
+  const opts = options ?? resolveRuntimeOptions(env, maxLine !== undefined ? { maxLine } : {});
   const target = parseKeyPath(pathname);
   if (!target.ok) {
     return {
@@ -79,7 +86,7 @@ export async function handleKeyRequest({ db, method, pathname, body, postCommitH
         body: { error: 'key must be a non-empty string', field: 'key' },
       };
     }
-    const reason = validateSessionEnvValue(variable, key, resolveMaxLine(env));
+    const reason = validateSessionEnvValue(variable, key, opts.maxLine);
     if (reason) {
       return { status: 422, body: { error: `key ${reason}`, field: 'key' } };
     }

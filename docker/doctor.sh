@@ -939,7 +939,7 @@ else
 fi
 
 # ---- full run -------------------------------------------------------------
-for t in git gh node npm bun opencode claude copilot pi python3 rg fd psql pg_isready preview agent-browser maestro java vercel wrangler pnpm gcc g++ make; do
+for t in git gh node npm bun opencode claude copilot pi python3 rg fd tmux psql pg_isready preview agent-browser maestro java vercel wrangler pnpm gcc g++ make; do
   check "$t" command -v "$t"
 done
 check "python3 venv module" python3 -c "import venv"

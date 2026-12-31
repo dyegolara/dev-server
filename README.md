@@ -51,7 +51,7 @@ covers repository files; keep the same rule in every public message.
 
 - **Key-only sshd** (password auth disabled), TCP forwarding enabled.
 - Parameterized user (`DEVSERVER_USER`, `DEVSERVER_UID`/`GID`, home = `/config` inside the volume).
-- Toolchain baked into the image: `node` + `npm`, `bun`, `opencode`, `claude-code`, `copilot` (GitHub CLI), `pi`, `gh`, `git`, `python3`/`pip`/`venv`, `rg`/`fd`, `java` (JRE 17), `agent-browser`, `maestro`, `vercel`, `wrangler`, `pnpm` (corepack), and `build-essential` (`gcc`, `g++`, `make`). Downloads that publish checksums (node, gh) are sha256-verified at build time by a shared `verify-sha256` helper; every versioned tool resolves latest-in-major at build start and asserts its frozen version, so a build can't silently ship a drifting toolchain — and a routine rebuild never smuggles a new major.
+- Toolchain baked into the image: `node` + `npm`, `bun`, `opencode`, `claude-code`, `copilot` (GitHub CLI), `pi`, `gh`, `git`, `python3`/`pip`/`venv`, `rg`/`fd`, `tmux`, `java` (JRE 17), `agent-browser`, `maestro`, `vercel`, `wrangler`, `pnpm` (corepack), and `build-essential` (`gcc`, `g++`, `make`). Downloads that publish checksums (node, gh) are sha256-verified at build time by a shared `verify-sha256` helper; every versioned tool resolves latest-in-major at build start and asserts its frozen version, so a build can't silently ship a drifting toolchain — and a routine rebuild never smuggles a new major.
 - **Browser stack baked in** (see [Browsers & Playwright](#browsers--playwright)): pinned Playwright with its Chromium browsers under `/opt/ms-playwright`, Debian's `chromium`, and Playwright's full system dependency set — UI work verifies headless with zero setup.
 - **Agent browser and Maestro** (see [Agent browser and Maestro](#agent-browser-and-maestro)): `agent-browser` drives the baked Chromium one command at a time; Maestro runs mobile and web UI flows on the bundled Java 17. No Android emulator or iOS simulator is baked: mobile flows need a reachable device or Maestro Cloud. Both are documented as baked skills for agents.
 - **Local Postgres** (see [Local Postgres](#local-postgres)): server, client and contrib in the image; the cluster is initialized in the volume on first boot and stays **stopped** until a project starts it, so projects and their tests run with no Docker, no compose file and no setup.
@@ -688,8 +688,17 @@ failed refresh never blocks the API or a later save. It has a timeout
 (`SETTINGS_API_HC_TIMEOUT_MS`, default 15000 ms) and retries with backoff
 (`SETTINGS_API_HC_RETRY_MS`, base 2000 ms, capped 30000 ms). Its state
 (`applied`, `pending`, `problem` with a non-secret reason) is in
-`/v1/status` and `/run/dev-server/settings-api-status.json`. A restarted API
-process is supervised without closing SSH sessions. `doctor` reports
+`/v1/status` and `/run/dev-server/settings-api-status.json`. The applied
+proof belongs to one container start: the entrypoint clears the stored
+`hcRefreshRevision` and `hcRestartRevision` in
+`/run/dev-server/dev-env-state.json` at every start, so a new container or a
+plain `docker restart` verifies the running core against the session env file
+and refreshes it once under the refresh lock when the core is absent or its
+environment does not match; `/v1/status` stays `pending` or `problem` until
+then, while an API
+process restart in the same container with a matching core restarts nothing.
+A restarted API process is supervised without closing SSH sessions. `doctor`
+reports
 `OK settings database healthy`, `INFO settings revisions: saved N, published M`,
 and `hc refresh applied` (`OK`), `INFO hc refresh pending`, or
 `WARN hc refresh problem: <reason>`; a failed publish or status-file write is
@@ -835,13 +844,53 @@ exit 10; after the wait it takes the snapshot and prints the `plan:` line
 before the unrevivable gate and the deploy, while a wait abort prints no
 `plan:` line.
 
+During an upgrade, the script is the only program that relaunches terminals.
+It writes an upgrade hold into the volume (`/config/.dev-server/hc-upgrade-hold`,
+one line `<expiry> <owner>`, default 30 minutes) before `deploy.sh` removes the
+old container, and `deploy.sh` writes or renews it again right before removal.
+While a valid hold exists, the boot-time hc resume watcher stands aside: no
+`hc run`, typed command, `hc label`, record write or layout write. The upgrade
+does not rely on a fixed 45 s wait after the recreate, and the deploy guard
+skips its post-recreate wait and N/N; the upgrade's own N/N is the verdict.
+Only the upgrade path takes a hold, so a plain `deploy.sh` or restart still
+lets the watcher relaunch. An expired, empty or unreadable hold counts as no
+hold and the watcher logs `hc-resume-watcher: ignoring upgrade hold: <state>`
+once per state change. The hold is separate from the refresh lock and does
+not block the hc refresh.
+
+After the recreate the upgrade waits for boot, then with a bound
+(`UPGRADE_REFRESH_WAIT_SEC`, default 90 s) until the settings API reports the
+hc refresh `applied` for this container: a new container verifies its core
+against the session env file and refreshes once under the refresh lock before
+`/v1/status` says `applied`. If the bound passes, it logs the state and reason
+and goes on; the run still exits 41 if the refresh is not `applied` at the
+final check.
+
+The hold carries the id of the upgrade run. An unexpired hold of another run
+stops the upgrade with exit 10 (`busy, nothing changed`) and changes nothing.
+Only that conflict and a failed read of an existing regular hold refuse the
+upgrade before the container is removed; a failed first hold write is not a
+refusal: `deploy.sh` writes the hold again before removal, and after the
+recreate the first renewal reads that hold and renews it as the run's own
+instead of taking it again. After the recreate a run renews only its own
+unexpired hold, by progress (before each hc launch and each Kepler reconnect),
+never by a heartbeat; a
+hung or killed script loses the hold after at most 30 minutes and the watcher
+takes over. A failed renewal while the hold is still valid and its own is
+logged once with its reason and does not change the run or its exit code. A
+lost hold is final: the run launches and writes nothing more to hc or Kepler,
+waits with a bound (`UPGRADE_HOLD_LOST_WAIT_SEC`, default 600 s) for the
+watcher, and exits with the real result of its final check (0, 40 or 41). The
+script removes only its own hold, on every exit path.
+
 Exit codes (the table is in ADR-0021): **2** unknown flag, an empty
 `--approved-plan` value, or a refused approved plan (missing, unreadable,
 empty, malformed, another format version, another container, or together
 with `--dry-run` or `SNAPSHOT_ONLY=1`); **10** the busy check timed out on a real upgrade (hc
-agents, chain stages or Kepler sessions still busy) or the pre-recreate or
-approved-plan second busy check found the container busy (`busy, nothing
-changed`); **11** the snapshot step failed, a second snapshot or plan failed,
+agents, chain stages or Kepler sessions still busy), the pre-recreate or
+approved-plan second busy check found the container busy, or an unexpired
+upgrade hold belongs to another run (`another upgrade holds it`, `busy,
+nothing changed`); **11** the snapshot step failed, a second snapshot or plan failed,
 or a `/tmp` copy failed after the approved plan's build, or in a dry run the
 container cannot be inspected or the plan cannot be built (no `plan:` line);
 **12** plan ready, the instance is busy now: an hc agent, chain stage or
@@ -860,7 +909,9 @@ prompts, or `--continue` rows beside another row of the same agent in the
 same cwd) without `DEVSERVER_ACK_UNREVIVABLE=<container-name>`; **40** N/N
 mismatch or missing kepler-server `revived N/M` verdict after revive (with
 an approved plan only approved losses are excluded, printed on `approved
-losses: ...`); **41** Herdr layout failure on the upgraded instance. A dry
+losses: ...`); **41** Herdr layout or snapshot label check failed on the
+upgraded instance, or the hc refresh was still not `applied` at the final
+check (state and reason named). A dry
 run prints the plan before any of 12, 41, 30 or 0; the result order is 11,
 12, 41, 30, 0. A `deploy.sh` exit of **51** is not a failed deploy: the
 container was recreated, and `upgrade-instance.sh` runs its own revive and
@@ -903,6 +954,22 @@ excluded items print on their own `approved losses: ...` line with kind,
 id, agent, name and folder, with 0 and with 40, and the line is left out
 when there are none; a copied handoff file is not a loss. Without the flag,
 the ack and the count stay as before.
+
+After a recreate the instance has a new hc core id, so a host that had it in
+`hc machine` refuses to talk to it. On every exit after a recreate (success,
+failure or a signal), `upgrade-instance.sh` prints two commands and does not
+run them. Run them on the host that holds the old hc machine entry:
+
+```bash
+hc machine rm <machine-name>
+hc machine add <user>@<host>:<port> --name <machine-name>
+```
+
+The script fills in the linux user and, when the env file gives
+`DEVSERVER_PORT`, the SSH port; replace `<machine-name>` with the name shown by
+`hc machine ls` and `<host>` with the host ssh uses to reach the server (an ssh
+config `Host` alias can replace `user@host:port` as the add target). A run that
+did not recreate the container prints neither command.
 
 Herdr worktrees must receive `herdr.space` and `herdr.tab` at
 `hc run` time so they nest under repo spaces in the app. `upgrade-instance.sh`
@@ -965,6 +1032,40 @@ on that tick (still starting, or hc gave no address) keeps its pane on its
 old address, unless that address now shows another terminal; then the pane
 goes. It logs the rewrite, or why it failed, with the `hc-resume-watcher:`
 prefix.
+
+Before each launch the upgrade reads a current live list (one `hc ls --json`
+plus `hc get` only for addresses new since the last read or the wanted name)
+and adopts a live terminal that is already the same session instead of
+launching it again: counted once, its missing labels restored, no revive
+error. After a `name_taken` failure it reads the holder the same way; a holder
+that is not the same session stays missing with a reason naming what it runs.
+Same session means the same folder and the same program: the resume id when
+the row has one, else the snapshot argv or the argv the revive launches. A
+named row also requires the live name, and then `herdr.tab` and `herdr.space`
+are not part of the identity (hc names are unique among live terminals); an
+unnamed row without a resume id keeps the Herdr label match. A name alone
+never proves a session: a live bare shell with the row's name stays missing
+(exit 40). The revive, final N/N, approved-plan count, layout address map and
+manual revive use this one rule, one live terminal per row.
+
+Every snapshot label of a restored terminal (`herdr.space`, `herdr.tab`,
+`where`, `title` and any other) is restored at launch and checked at the end,
+adopted rows included, and the layout document points at the live terminal. A
+label missing or holding another value prints `revive error: terminal <addr>
+... label <key>=<value> ...` and exits 41; a missing session still exits 40
+first. `herdr.seen` is the app's read state: it is restored when present but
+never fails the check.
+
+The volume resume record (`/config/.dev-server/hc-resume-record.json`) follows
+the revive. A new core reuses old address numbers, so after the recreate and
+before the first launch, under the hold, every record row gets a unique
+`preupgrade-` address (only the address changes). After the revive and final
+N/N, from a clean live list, the record is rewritten from the live terminals:
+rows for terminals not in the snapshot or closed before the upgrade are gone,
+and a row whose session the final N/N reports missing keeps its old row. An
+earlier end leaves the record as it was (rekeyed after a recreate); a rewrite
+failure logs `resume record not rewritten: <reason>` without changing the exit
+code. A run that lost its hold leaves the record to the watcher.
 
 Whoever runs a plain `deploy.sh` update parks live multiplexer sessions first,
 with that multiplexer's own command. Recreating the container kills the
@@ -1112,15 +1213,17 @@ The image rollback does not roll back the volume: repos, worktrees, agent
 sessions, the Settings database (`/config/.dev-server/api/settings.db`,
 including provider keys) and any data written by the newer image stay as they
 are. Take a volume backup before going back if the newer version changed state.
-`revive-sessions.sh` waits for the hc core, then waits the same snapshot window
-as the deploy guard (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s) before
-reading live terminals and restoring the snapshot's hc terminals from
-`agents.json` with the upgrade revive rules: a resume-id row (wrapper or direct)
+For the manual way back, `revive-sessions.sh` waits for the hc core, then
+waits the snapshot window (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s)
+before reading live terminals and restoring the snapshot's hc terminals from
+`agents.json` with the upgrade revive rules (the upgrade path does not use
+this fixed wait: its hold keeps the watcher aside, and it waits for boot and
+the bounded hc refresh first): a resume-id row (wrapper or direct)
 keeps its id, an idle agent row launches without its prompt and a row without an
 id gets `--continue`, with the snapshot labels and layout document rewritten to
 the new addresses. Unrevivable rows are not launched and are reported in
 `MISSING:` lines; the revive exits non-zero when an expected hc terminal is
-missing. It also starts kepler-server when needed and reconnects the Kepler
+missing, and exits 41 when a snapshot label is not restored. It also starts kepler-server when needed and reconnects the Kepler
 sessions from `live-sessions.csv`, printing `revived N/M`. With a backup
 directory that has no `agents.json`, it still reconnects the Kepler sessions,
 reports on stderr that hc terminals are not restored, and exits non-zero. Do

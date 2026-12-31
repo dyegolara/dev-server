@@ -152,6 +152,19 @@ mismatch clears the record, so the next cycle restarts; the settings API
 refresh driver (ADR-0022) keeps the record for the revision, so a revision
 restarts the core at most once and later cycles only verify again.
 
+An applied refresh belongs to one container start. The state file lives under
+`/run`, so `hcRefreshRevision` and `hcRestartRevision` prove only the current
+container start; the settings database's stored restart revision is not
+trusted across containers. The entrypoint clears both fields once per
+container start before the boot writer and the settings API supervisor,
+keeping unrelated state fields. A new container, and a plain `docker restart`
+that keeps `/run`, therefore verify the running core against the session env
+file and run `hc server restart --fresh` once under the lock when there is no
+core or its environment does not match; `/v1/status` reports `pending` or
+`problem`, never `applied`, until verification passes. An API process restart
+inside the same container with a matching core keeps the proof and restarts
+nothing. One core restart per revision and container still holds.
+
 The sync still succeeds when the file was written. `doctor` stays `WARN`
 while the core's `DEV_ENV_*` values differ from the file. `doctor` reports `MISSING` when the running core's
 environment carries any `DEVSERVER_*` name.

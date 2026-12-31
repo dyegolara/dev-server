@@ -100,7 +100,7 @@ echo "== watcher plans from the committed golden rows =="
 jq -ncS --slurpfile a "$GOLD/agent-row.json" --slurpfile s "$GOLD/shell-row.json" \
   '[$a[0],$s[0]]' >"$FIX/rows.json"
 jq -nc '
-  {t9:{address:"t9",cwd:"/config/wt",
+  {t9:{address:"t9",name:"wt-agent",cwd:"/config/wt",
        labels:{"herdr.space":"spLive","herdr.tab":"tbLive"},
        foreground:{name:"grok",cwd:"/config/wt",
          argv:["grok","--resume","sess-golden-1"]}}}' >"$FIX/live-gets.json"

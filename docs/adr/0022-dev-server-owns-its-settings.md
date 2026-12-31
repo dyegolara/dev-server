@@ -82,7 +82,12 @@ pull; a dev-server is a complete product on its own.
    is refused. A mode value is a single mode name; comma-composed values are
    refused. Warnings are persisted in the database and returned beside the
    settings. Any value the session env file cannot carry (line break, `#`,
-   trailing backslash, or an overlong line) is refused with `422`.
+   trailing backslash, or an overlong line) is refused with `422`. The refusal
+   rule applies to writes; when `GET /v1/options` loads the model lists,
+   stored slots are validated again and only their warnings are rewritten. A
+   stored slot that a loaded list proves wrong gains a warning and is never
+   refused, changed or deleted; the recompute does not change the revision
+   and publishes nothing.
 
 5. **This repository owns its catalog.** Stages (`GRILL`, `DEV_FLOW`,
    `IMPLEMENT_SPEC`, `CODE_REVIEW_LOOP`, `CREATE_PR`, `BABYSIT_PR`), slot
@@ -170,7 +175,22 @@ pull; a dev-server is a complete product on its own.
    reports `OK settings database healthy` plus
    `MISSING session env publish: <problem>`. A later successful publish clears
    the problem and restores the normal status. The supervisor restarts the API
-   process if it dies without affecting SSH.
+   process if it dies without affecting SSH. The applied proof belongs to one
+   container start: the database lives in the volume, so its stored applied
+   and restart revisions prove nothing in a new container, and the refresh
+   driver decides from the container state file
+   `/run/dev-server/dev-env-state.json` (`hcRefreshRevision`,
+   `hcRestartRevision`) instead of the database restart revision. On a new
+   container with a stored applied revision (revision 0 included) it verifies
+   the running core against the session env file and runs
+   `hc server restart --fresh` once under the refresh lock when there is no
+   core or its environment does not match. Until that verification passes, `/v1/status` reports `pending` or
+   `problem`, never `applied`. The entrypoint clears both stored revisions
+   once per container start before the boot writer and the API supervisor,
+   keeping unrelated state fields, so a plain `docker restart` (which keeps
+   `/run`) also verifies and refreshes again; an API process restart in the
+   same container with a matching core keeps the proof and restarts nothing.
+   One core restart per revision and container stays the rule.
 
 10. **A corrupt database is never replaced.** An unreadable or invalid
     settings database is left untouched: it is never deleted, replaced,

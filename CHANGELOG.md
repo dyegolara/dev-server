@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.6
+## 2.6.1
 
 The session env file now publishes `PONYTAIL_SKILL_PATH`, the image-owned path
 to the ponytail `SKILL.md` read from the toolchain record, so SSH sessions, the
@@ -9,6 +9,70 @@ started them. The Settings API continues to serve chain state at
 `GET /v1/chains`. `doctor` checks the variable in a login shell, a non-login
 shell with the published session environment, and the environment of a
 running hc core.
+
+## 2.5.1
+
+During an upgrade, only the upgrade script relaunches terminals. It takes a
+hold in the persistent volume with its own run owner and a 30-minute lifetime
+before the old container is removed, and the resume watcher stands aside while
+a valid hold exists. The hold is renewed by progress, before each `hc` launch
+and each Kepler reconnect, never by heartbeat; a failed renewal is logged once
+per streak and does not change the run result. A run that loses its hold stops
+launching and writing, waits a bounded time for the watcher and exits with the
+final check's result. A valid hold owned by another run stops the upgrade with
+exit 10 before anything changes.
+
+Upgrade revive adopts a live terminal that is already the same session by
+folder, program, and resume id or argv (plus the live name for named rows),
+using a fresh live list before each launch so a terminal created between
+launches is never launched twice. Adopted and relaunched terminals get every
+snapshot label and the layout document points at their live address; a label
+that cannot be restored fails with exit 41. After the revive final check the
+resume record is rewritten from the strict live list, keeping rows for missing
+sessions, and before the first launch after a recreate every row is rekeyed to
+an address the new core cannot hand out. When a recreate changes the core, the
+upgrade prints the `hc machine rm` and `hc machine add` commands for the
+operator to run.
+
+The `hc` refresh is tied to a container start instead of a stored revision:
+the entrypoint clears the stored `hc` refresh and restart revisions on every
+container start, and the settings API verifies or refreshes the core before
+reporting `applied`. The upgrade waits for boot and for the refresh before
+reviving terminals, so relaunched terminals receive the published session
+environment, and exits 41 if the core still does not match. The saved settings
+and the `GET /v1/chains` response are unchanged.
+
+## 2.5.0
+
+`tmux` from the distribution packages is now part of the image's base
+utilities, on `PATH` for every user. The build fails if the binary is missing,
+and `doctor` checks it with the other base tools. No tmux configuration,
+plugin, wrapper, default session or service is added; `hc` and how chains
+choose a host are unchanged, as is the `GET /v1/chains` response.
+
+## 2.4.8
+
+`GET /v1/options` now recomputes the stored Warnings for every saved Slot
+from the loaded model lists — fresh, cached or `refresh=true` — with the same
+validation policy PATCH uses. Warnings a loaded list verifies, such as "model
+could not be verified" and "effort support is not known" from the first-boot
+import, disappear; a saved value the list proves wrong gains a Warning naming
+the problem, and still-true Warnings stay. `GET /v1/settings` then serves the
+recomputed Warnings. Slot values, the saved revision, session env publication,
+refresh scheduling and the `GET /v1/chains` response are unchanged.
+
+## 2.4.5
+
+Among a Chain's ended Stages, the chains snapshot served at `GET /v1/chains`
+now reports the current Stage as the latest started, not the latest finished.
+A `failed` Stage is therefore reported with its failure marker and place in
+the newest-first list instead of being hidden behind an older Stage whose
+terminal closed later.
+
+First-boot deploy-env import advances an existing saved revision by one when it
+imports values instead of resetting it. On a corrupt database the settings API
+writes only the status file, while the boot writer still writes unmanaged
+deploy values so SSH can start.
 
 ## 2.4.1
 

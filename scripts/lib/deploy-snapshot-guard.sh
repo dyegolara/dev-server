@@ -401,13 +401,45 @@ deploy_snapshot_pre_recreate() {
   return 0
 }
 
+# Write or renew the upgrade hold in the pre-recreate step, after the build and
+# last busy check. A plain deploy.sh never takes a hold, so this does not run.
+deploy_snapshot_renew_upgrade_hold() {
+  local c="$1" build="$2" rc=0
+  local -x UPGRADE_NO_SUDO=1
+  # shellcheck disable=SC1090
+  . "$(_deploy_snapshot_agent_lib "$build")"
+  upgrade_upgrade_hold_take "$c" || rc=$?
+  if [ "$rc" -eq "$DEPLOY_SNAPSHOT_RC_BUSY" ]; then
+    echo "deploy: another upgrade holds it"
+    echo "deploy: busy, nothing changed"
+    return "$DEPLOY_SNAPSHOT_RC_BUSY"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    case "${UPGRADE_HOLD_WRITE_ERROR:-}" in
+      cannot\ read\ hold:*)
+        echo "deploy: ${UPGRADE_HOLD_WRITE_ERROR}"
+        echo "deploy: busy, nothing changed"
+        return "$DEPLOY_SNAPSHOT_RC_BUSY" ;;
+    esac
+    echo "deploy: cannot write upgrade hold: ${UPGRADE_HOLD_WRITE_ERROR:-unknown error}" >&2
+    return 1
+  fi
+  return 0
+}
+
 deploy_snapshot_post_verify() {
   local c="$1" u="$2" build="$3" snap_dir="$4"
   local live
   local -x UPGRADE_NO_SUDO=1
-  [ -f "$snap_dir/agents.json" ] || return 0
   # shellcheck disable=SC1090
   . "$(_deploy_snapshot_agent_lib "$build")"
+  # Only the upgrade path owns every relaunch until its own N/N: under its
+  # valid hold this guard's post-recreate wait and N/N add nothing. A plain
+  # deploy.sh with a residual hold keeps today's behavior.
+  if [ "${UPGRADE_SECOND_LOOK:-}" = 1 ] && upgrade_upgrade_hold_active "$c"; then
+    return 0
+  fi
+  [ -f "$snap_dir/agents.json" ] || return 0
   upgrade_wait_boot "$c" "$u" || true
   sleep "${DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC:-45}"
   live="$(mktemp)"

@@ -196,6 +196,10 @@ _Avoid_: inventory
 A snapshot entry or file the revive cannot bring back on its own: a print job, a live chain stage (`bash <...>/skillbook-chain-*/launch.sh`), a missing cwd, a `/tmp` handoff or argv path, a bare agent process, an agent row whose prompt cannot be told apart from its options, or a row without an id that would use `--continue` beside another row of the same agent in the same cwd. Each one blocks the recreate until the operator types `DEVSERVER_ACK_UNREVIVABLE=<container-name>` or an approved plan lists it with a stable id; an item with no stable id is `approvable: false` and can never be approved. A live chain stage is never revived even after the ack, and N/N does not require it back.
 _Avoid_: orphan
 
+**Same-session identity rule**:
+The rule for matching a snapshot row to a live terminal: same folder and same program — the resume id when the row has one, else the snapshot argv or the argv the revive launches (exact snapshot argv before the launched form). A row with its own name also requires that live name, and then `herdr.tab` and `herdr.space` are not part of the identity because hc names are unique among live terminals; an unnamed row without a resume id keeps the Herdr label match (`herdr.space`, `herdr.tab`, only the keys the row carries). A name alone never proves a session, and one live terminal backs at most one row. The revive, final N/N, approved-plan count, layout address map, watcher and manual revive share this rule (ADR-0021 addendum 2026-12-30 §2).
+_Avoid_: name match, same-session match
+
 **Revive**:
 Bringing the upgrade snapshot's entries back after a recreate: revivable hc terminals relaunch with `hc run` and their labels at launch, a live chain stage is never relaunched (it is unrevivable), a live terminal that already runs the entry is not relaunched and gets each of the entry's labels it does not already carry, and Kepler sessions reconnect. An entry's `herdr.tab` can come from the layout document, and its `herdr.space` from the layout document or another terminal in the same folder; they then replace the ones the boot-time watcher gave the terminal.
 _Avoid_: respawn

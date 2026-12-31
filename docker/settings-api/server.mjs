@@ -3,24 +3,25 @@ import http from 'node:http';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolveApiToken, tokenDigest } from './api-token.mjs';
+import { tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus, writeStatusFile } from './status-file.mjs';
-import { openSettingsDb, volumeRoot } from './storage.mjs';
+import { buildStatus } from './status-file.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
-import { importDeployEnv } from './deploy-import.mjs';
 import { patchSettings } from './patch.mjs';
 import { getOptions } from './catalog-options.mjs';
 import { handleKeyRequest } from './keys.mjs';
-import { publishSessionEnv } from './publish-env.mjs';
+import { publishSessionEnv, runBootSequence } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
-import { DEFAULTS, buildRuntimeEnv, parseRuntimeOptions } from './runtime.mjs';
+import {
+  applyRuntimeOptions,
+  filterDeployEnv,
+  parseRuntimeOptions,
+  resolveRuntimeOptions,
+} from './runtime.mjs';
 
-export const DEFAULT_HOST = DEFAULTS.host;
-export const DEFAULT_PORT = DEFAULTS.port;
 export const MAX_BODY_BYTES = 65536;
 
 function authorized(req, expectedToken) {
@@ -84,13 +85,16 @@ export function createRequestHandler({
   token,
   opened,
   env = process.env,
-  version = readVersion(env),
+  options,
+  version,
   postCommitHook,
   onSettingsCommitted,
   chains,
 }) {
   const log = (message) => console.error(`[settings-api] ${message}`);
-  const chainsService = chains ?? createChainsService({ env, log });
+  const opts = applyRuntimeOptions(resolveRuntimeOptions(env), options);
+  const currentVersion = version ?? readVersion(env, opts);
+  const chainsService = chains ?? createChainsService({ env, options: opts, log });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -105,14 +109,122 @@ export function createRequestHandler({
     const revisionChanged = readRevision(opened.db) !== beforeRevision;
     return revisionChanged ? scheduleRefresh : undefined;
   };
+  const sendCommitResult = (res, beforeRevision, result) => {
+    sendJson(
+      res,
+      result.status,
+      result.body,
+      result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
+    );
+  };
   // Handler-bound post-commit hook: no module-global mutable state, so
   // handlers and tests sharing a process cannot leak publishes between them.
   const requestPostCommitHook = typeof postCommitHook === 'function'
     ? postCommitHook
-    : ({ db }) => publishSessionEnv({ db, env, log });
+    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
   const sendDatabaseUnavailable = (res) => {
     sendJson(res, 503, { error: opened.problem, problem: opened.problem });
   };
+  const handleKeys = async (req, { res, url, parsedBody }) => {
+    const beforeRevision = readRevision(opened.db);
+    const result = await handleKeyRequest({
+      db: opened.db,
+      env,
+      options: opts,
+      method: req.method,
+      pathname: url.pathname,
+      body: parsedBody,
+      postCommitHook: requestPostCommitHook,
+    });
+    sendCommitResult(res, beforeRevision, result);
+  };
+  const routes = [
+    {
+      method: 'GET',
+      pathname: '/v1/status',
+      requiresDb: false,
+      handle: async (req, { res }) => {
+        if (!opened.ok) {
+          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
+        } else {
+          sendJson(res, 200, buildStatus(opened.db, { env, options: opts }));
+        }
+      },
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/settings',
+      requiresDb: true,
+      handle: async (req, { res }) => sendJson(res, 200, getSettings(opened.db)),
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/options',
+      requiresDb: true,
+      handle: async (req, { res, url }) => {
+        const refresh = url.searchParams.get('refresh') === 'true';
+        sendJson(
+          res,
+          200,
+          await getOptions({
+            db: opened.db,
+            env,
+            options: opts,
+            refresh,
+          })
+        );
+      },
+    },
+    {
+      method: 'GET',
+      pathname: '/v1/chains',
+      requiresDb: true,
+      handle: async (req, { res, url }) => {
+        const all = url.searchParams.get('all') === 'true';
+        try {
+          sendJson(res, 200, await chainsService.listChains({ all }));
+        } catch (err) {
+          const problem = err instanceof ChainsUnavailableError
+            ? err.problem
+            : 'chains unavailable';
+          log(`chains unavailable: ${problem}`);
+          sendJson(res, 503, { error: problem, problem });
+        }
+      },
+    },
+    {
+      method: 'PATCH',
+      pathname: '/v1/settings',
+      requiresDb: true,
+      handle: async (req, { res, parsedBody }) => {
+        const beforeRevision = readRevision(opened.db);
+        const result = await patchSettings({
+          db: opened.db,
+          env,
+          options: opts,
+          body: parsedBody,
+          postCommitHook: requestPostCommitHook,
+        });
+        sendCommitResult(res, beforeRevision, result);
+      },
+    },
+    {
+      method: 'PUT',
+      pathname: '/v1/keys/',
+      prefix: true,
+      requiresDb: true,
+      handle: handleKeys,
+    },
+    {
+      method: 'DELETE',
+      pathname: '/v1/keys/',
+      prefix: true,
+      requiresDb: true,
+      handle: handleKeys,
+    },
+  ];
+  const pathMatches = (route, pathname) =>
+    route.prefix ? pathname.startsWith(route.pathname) : pathname === route.pathname;
   return async (req, res) => {
     try {
       if (!authorized(req, token)) {
@@ -142,104 +254,18 @@ export function createRequestHandler({
       }
 
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/v1/status') {
-        if (!opened.ok) {
-          sendJson(res, 200, { version, ok: false, problem: opened.problem });
-        } else {
-          sendJson(res, 200, buildStatus(opened.db, { env }));
-        }
+      const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
+      const route = pathRoutes.find((candidate) => candidate.method === req.method);
+      if (!route) {
+        if (pathRoutes.length > 0) sendJson(res, 405, { error: 'method not allowed' });
+        else sendJson(res, 404, { error: 'not found' });
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/v1/settings') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          sendJson(res, 200, getSettings(opened.db));
-        }
+      if (route.requiresDb && !opened.ok) {
+        sendDatabaseUnavailable(res);
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/v1/options') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const refresh = url.searchParams.get('refresh') === 'true';
-          sendJson(res, 200, await getOptions({ db: opened.db, env, refresh }));
-        }
-        return;
-      }
-      if (req.method === 'GET' && url.pathname === '/v1/chains') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const all = url.searchParams.get('all') === 'true';
-          try {
-            sendJson(res, 200, await chainsService.listChains({ all }));
-          } catch (err) {
-            const problem = err instanceof ChainsUnavailableError
-              ? err.problem
-              : 'chains unavailable';
-            log(`chains unavailable: ${problem}`);
-            sendJson(res, 503, { error: problem, problem });
-          }
-        }
-        return;
-      }
-      if (req.method === 'PATCH' && url.pathname === '/v1/settings') {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-        } else {
-          const beforeRevision = readRevision(opened.db);
-          const result = await patchSettings({
-            db: opened.db,
-            env,
-            body: parsedBody,
-            postCommitHook: requestPostCommitHook,
-          });
-          sendJson(
-            res,
-            result.status,
-            result.body,
-            result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-          );
-        }
-        return;
-      }
-      if (
-        (req.method === 'PUT' || req.method === 'DELETE') &&
-        url.pathname.startsWith('/v1/keys/')
-      ) {
-        if (!opened.ok) {
-          sendDatabaseUnavailable(res);
-          return;
-        }
-        const beforeRevision = readRevision(opened.db);
-        const result = await handleKeyRequest({
-          db: opened.db,
-          method: req.method,
-          pathname: url.pathname,
-          body: parsedBody,
-          env,
-          postCommitHook: requestPostCommitHook,
-        });
-        sendJson(
-          res,
-          result.status,
-          result.body,
-          result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
-        );
-        return;
-      }
-      if (
-        url.pathname === '/v1/status' ||
-        url.pathname === '/v1/settings' ||
-        url.pathname === '/v1/options' ||
-        url.pathname === '/v1/chains' ||
-        url.pathname.startsWith('/v1/keys/')
-      ) {
-        sendJson(res, 405, { error: 'method not allowed' });
-        return;
-      }
-      sendJson(res, 404, { error: 'not found' });
+      await route.handle(req, { res, url, parsedBody });
     } catch (err) {
       console.error(`[settings-api] request failed: ${sanitizeReason(err)}`);
       if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
@@ -263,55 +289,29 @@ export function parseListenOptions(argv = []) {
 export function main(env = process.env, argv = process.argv.slice(2)) {
   process.umask(0o077);
   const log = (message) => console.error(`[settings-api] ${message}`);
-  let options;
-  try {
-    options = parseRuntimeOptions(argv);
-  } catch (err) {
-    log(sanitizeReason(err));
+  const boot = runBootSequence({ argv, env, entry: 'api', log });
+  if (boot.stage === 'options' || boot.stage === 'token') {
     process.exitCode = 1;
     return;
   }
+  const { options, token, opened } = boot;
   const { host, port } = options;
-  const runtimeEnv = buildRuntimeEnv(env, options);
-  const root = volumeRoot(runtimeEnv);
-  const version = readVersion(runtimeEnv);
-
-  let token;
-  try {
-    token = resolveApiToken({ volumeRoot: root, env: runtimeEnv });
-  } catch (err) {
-    log(sanitizeReason(err));
-    process.exitCode = 1;
-    return;
-  }
-
-  const opened = openSettingsDb({ volumeRoot: root, env: runtimeEnv });
-  if (!opened.ok) {
-    log(opened.problem);
-    try {
-      writeStatusFile({ version, ok: false, problem: opened.problem }, { env: runtimeEnv });
-    } catch (err) {
-      log(`cannot write status file: ${sanitizeReason(err)}`);
-    }
-  } else {
-    // Same idempotent marker rule as the boot writer: retry until marker
-    // commits, then reconcile the session env, published revision and hc state.
-    importDeployEnv(opened.db, runtimeEnv, { log });
-    publishSessionEnv({ db: opened.db, env: runtimeEnv, log });
-  }
+  const deployEnv = filterDeployEnv(env);
+  const version = readVersion(deployEnv, options);
 
   let refresher = null;
   if (opened.ok) {
-    refresher = createHcRefresher({ db: opened.db, env: runtimeEnv, log });
+    refresher = createHcRefresher({
+      db: opened.db,
+      env: deployEnv,
+      options,
+      log,
+    });
   }
 
   const chains = createChainsService({
-    env: runtimeEnv,
-    procRoot: options.chainsProcRoot,
-    testHarness: options.testHarness,
-    hcBinary: options.hcBinary,
-    cacheTtlMs: options.chainsCacheTtlMs,
-    hcTimeoutMs: options.chainsHcTimeoutMs,
+    env: deployEnv,
+    options,
     log,
   });
 
@@ -319,9 +319,10 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
     createRequestHandler({
       token,
       opened,
-      env: runtimeEnv,
+      env: deployEnv,
       version,
       chains,
+      options,
       onSettingsCommitted: refresher ? () => refresher.schedule() : undefined,
     })
   );

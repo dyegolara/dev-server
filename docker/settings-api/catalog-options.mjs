@@ -1,5 +1,15 @@
-// GET /v1/options response shape. Node built-ins only.
+// GET /v1/options response shape and stale-warning recompute after a catalog
+// load. Node built-ins only.
 import { loadCatalog } from './catalog-lists.mjs';
+import { withTransaction } from './schema.mjs';
+import {
+  listSlots,
+  listWarnings,
+  replaceSlotWarnings,
+  rowToSlot,
+  slotKey,
+} from './slot-store.mjs';
+import { modeWarningValue, validateSlotAgainstCatalog } from './slot-validation.mjs';
 
 export function optionsResponse(catalog) {
   return {
@@ -29,6 +39,61 @@ export function optionsResponse(catalog) {
   };
 }
 
+function refusalWarning(slot, refusal) {
+  const value = refusal.field === 'modes'
+    ? modeWarningValue(slot.modes)
+    : (slot[refusal.field] ?? null);
+  return { field: refusal.field, value, message: refusal.message };
+}
+
+function sameWarnings(stored, recomputed) {
+  if (stored.length !== recomputed.length) return false;
+  const byField = new Map(stored.map((warning) => [warning.field, warning]));
+  return recomputed.every((warning) => {
+    const current = byField.get(warning.field);
+    return Boolean(current)
+      && (current.value ?? null) === (warning.value ?? null)
+      && current.message === warning.message;
+  });
+}
+
+// Revalidate every stored slot against the loaded catalog with the PATCH
+// policy (refresh targeting off), replacing stored warnings only where they
+// differ. Writes only warnings, in one transaction: no slot, revision,
+// session-env publish or refresh side effect.
+function recomputeSlotWarnings(db, catalog) {
+  if (!db) return;
+  const slotRows = listSlots(db);
+  if (slotRows.length === 0) return;
+  const storedBySlot = new Map();
+  for (const row of listWarnings(db)) {
+    const key = slotKey(row.stage, row.position);
+    const entries = storedBySlot.get(key) ?? [];
+    entries.push({ field: row.field, value: row.value ?? null, message: row.message });
+    storedBySlot.set(key, entries);
+  }
+  const updates = [];
+  for (const row of slotRows) {
+    const slot = rowToSlot(row);
+    const result = validateSlotAgainstCatalog({ catalog, slot, allowRefresh: false });
+    const warnings = result.refusal
+      ? [...result.warnings, refusalWarning(slot, result.refusal)]
+      : result.warnings;
+    const key = slotKey(row.stage, row.position);
+    if (!sameWarnings(storedBySlot.get(key) ?? [], warnings)) {
+      updates.push({ stage: row.stage, position: row.position, warnings });
+    }
+  }
+  if (updates.length === 0) return;
+  withTransaction(db, () => {
+    for (const { stage, position, warnings } of updates) {
+      replaceSlotWarnings(db, stage, position, warnings);
+    }
+  });
+}
+
 export async function getOptions(options = {}) {
-  return optionsResponse(await loadCatalog(options));
+  const catalog = await loadCatalog(options);
+  recomputeSlotWarnings(options.db, catalog);
+  return optionsResponse(catalog);
 }
