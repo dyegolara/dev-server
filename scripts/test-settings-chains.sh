@@ -27,6 +27,7 @@ chains_test_isolate_env
 
 mkdir -p "$FIX/home" "$FIX/cleanbin" "$FIX/hc/bin" "$FIX/hc/get" "$FIX/hc/get_fail" \
   "$FIX/hc/get_malformed" "$FIX/proc" "$FIX/repos" "$FIX/worktrees" "$FIX/volume/run"
+printf '{"hcRefreshRevision":0}\n' > "$FIX/volume/run/dev-env-state.json"
 export HOME="$FIX/home"
 printf '2.0.0\n' > "$FIX/version"
 NODE_BIN="$(command -v node)"
