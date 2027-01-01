@@ -515,8 +515,16 @@ failed refresh never blocks the API or a later save. It has a timeout
 (`SETTINGS_API_HC_TIMEOUT_MS`, default 15000 ms) and retries with backoff
 (`SETTINGS_API_HC_RETRY_MS`, base 2000 ms, capped 30000 ms). Its state
 (`applied`, `pending`, `problem` with a non-secret reason) is in
-`/v1/status` and `/run/dev-server/settings-api-status.json`. A restarted API
-process is supervised without closing SSH sessions. `doctor` reports
+`/v1/status` and `/run/dev-server/settings-api-status.json`. The applied
+proof belongs to one container start: the entrypoint clears the stored
+`hcRefreshRevision` and `hcRestartRevision` in
+`/run/dev-server/dev-env-state.json` at every start. A new container or a
+plain `docker restart` therefore verifies the running core against the
+session env file and refreshes it once under the refresh lock when the core
+is absent or its environment does not match. `/v1/status` stays `pending` or
+`problem` until then. An API process restart in the same container with a
+matching core restarts nothing. A restarted API process is supervised
+without closing SSH sessions. `doctor` reports
 `OK settings database healthy`, `INFO settings revisions: saved N, published M`,
 and `hc refresh applied` (`OK`), `INFO hc refresh pending`, or
 `WARN hc refresh problem: <reason>`; a failed publish or status-file write is

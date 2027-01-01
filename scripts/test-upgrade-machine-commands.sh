@@ -193,10 +193,10 @@ out="$(run_upgrade "$FIX/noop-deploy.sh" "$FIX/upgrade.env" dev-box dev 2>&1)" |
   || bad "noop deploy rc=$rc out=$(printf '%s\n' "$out" | tail -4 | tr '\n' '|')"
 
 echo "== upgrade documentation carries the same step =="
-grep -qF 'hc machine rm <machine-name>' "$DIR/README.md" 2>/dev/null \
-  && grep -qF 'hc machine add <user>@<host>:<port> --name <machine-name>' "$DIR/README.md" \
-  && ok "README upgrade section documents the hc machine rm and add step" \
-  || bad "README lacks the hc machine rm and add step"
+grep -qF 'hc machine rm <machine-name>' "$DIR/docs/upgrade-reference.md" 2>/dev/null \
+  && grep -qF 'hc machine add <user>@<host>:<port> --name <machine-name>' "$DIR/docs/upgrade-reference.md" \
+  && ok "docs/upgrade-reference.md documents the hc machine rm and add step" \
+  || bad "docs/upgrade-reference.md lacks the hc machine rm and add step"
 
 echo "PASS=$pass FAIL=$fail SKIP=$skip"
 [ "$fail" -eq 0 ]

@@ -46,13 +46,15 @@ An update runs `scripts/deploy.sh` again with the same settings file. The build 
    - Plain deploy: `./scripts/deploy.sh .env.my-server` locally, or `./scripts/deploy.sh .env.my-server user@host` for a remote host. It rebuilds the image, recreates the container, and remounts the volume. It does not snapshot or revive sessions, so the gate requires a fresh snapshot when labeled hc terminals or live agents run.
    - Owner-ordered upgrade: run `./scripts/upgrade-instance.sh .env.my-server my-server ana` from this repo on the host. It snapshots hc terminals, Kepler sessions, and bare agent processes, and it revives every revivable terminal. The protocol is announce, snapshot, act, restore, verify N/N, report. See [Snapshots and what is restored](upgrade-reference.md#snapshots-and-what-is-restored).
 
-2. Let `upgrade-instance.sh` wait for an idle instance. It waits for hc agents, chain stages, and Kepler sessions to become free before the snapshot. A real upgrade keeps its wait and its exit 10. A wait abort prints no `plan:` line. After the wait it takes the snapshot, prints the `plan:` line, and then runs the unrevivable gate and the deploy.
+2. Let `upgrade-instance.sh` wait for an idle instance. It waits for hc agents, chain stages, and Kepler sessions to become free before the snapshot. A real upgrade keeps its wait and its exit 10. A wait abort prints no `plan:` line. After the wait it takes the snapshot, prints the `plan:` line, and then runs the unrevivable gate and the deploy. The upgrade takes an upgrade hold in the volume and waits for the hc refresh before reviving sessions. An unexpired hold of another run stops it with exit 10 and changes nothing. See [Upgrade hold and refresh wait](upgrade-reference.md#upgrade-hold-and-refresh-wait).
 
 3. If the unrevivable report lists items, `upgrade-instance.sh` exits 30 without `DEVSERVER_ACK_UNREVIVABLE=<container-name>` or an approved plan. Review the report, then prefix the command with `DEVSERVER_ACK_UNREVIVABLE=<container-name>` to acknowledge the items. The ack is typed by the operator and acknowledges the items without hiding them. For an approved plan, see [Approved plan](upgrade-reference.md#approved-plan).
 
 4. To use an approved plan, save the JSON of a `plan:` line to a file without the `plan: ` prefix. Then pass `--approved-plan <file>`. See [Approved plan](upgrade-reference.md#approved-plan) for validation, comparison, and the order of steps.
 
 5. Backups land under `/opt/dev-servers/<container>-preupgrade-<stamp>/`. `UPGRADE_BACKUP_BASE` overrides the base. A backup holds `agents.json`, `live-sessions.csv` (the Kepler CSV), `app.db` when present, `inspect.json` (docker inspect), and `herdr-layout.json`.
+
+6. After a recreate, run the `hc machine rm` and `hc machine add` commands that `upgrade-instance.sh` prints. See [Machine commands after a recreate](upgrade-reference.md#machine-commands-after-a-recreate).
 
 ## Verify an update
 
@@ -64,7 +66,7 @@ An update runs `scripts/deploy.sh` again with the same settings file. The build 
 
 	This runs the same payload as the in-container `doctor` over SSH. It validates the toolchain, browser stack, tuning, and network, and is green on the new container.
 
-2. For an `upgrade-instance.sh` upgrade, check the N/N verdict. The script exits 0 only when every expected snapshotted item is live and kepler-server prints `revived N/M` with N equal to M. It checks the Herdr layout and exits 41 on a layout failure. See [Exit codes](upgrade-reference.md#exit-codes).
+2. For an `upgrade-instance.sh` upgrade, check the N/N verdict. The script exits 0 only when every expected snapshotted item is live and kepler-server prints `revived N/M` with N equal to M. It checks the Herdr layout and snapshot labels, and exits 41 on a layout or label failure or when the hc refresh is not `applied` at the final check. See [Exit codes](upgrade-reference.md#exit-codes).
 
 3. See [Image tags](upgrade-reference.md#image-tags) for the `VERSION` rule.
 
@@ -121,7 +123,7 @@ done
 
 When the fresh snapshot cannot be taken, use the backup folder the failed upgrade wrote before recreating. That happens when the instance is busy, unrevivable without your ack, or unreadable after the failed upgrade so `SNAPSHOT_ONLY=1` fails. Backups live under `UPGRADE_BACKUP_BASE`, default `/opt/dev-servers`, named `<container>-preupgrade-<stamp>`. Set `ROLLBACK_BACKUP` to that directory. The snippet then skips the fresh snapshot and revives the hc terminals from that folder's `agents.json` and `herdr-layout.json`. It reconnects the Kepler sessions from its `live-sessions.csv`. The snippet stops before `docker rm -f` if that CSV or `agents.json` is missing, because a backup without `agents.json` cannot restore the hc terminals. Do not force a new snapshot past a busy or unreadable instance. Use the last good backup instead. `scripts/deploy-from-inspect.sh` recreates from the container's current image id, not from `<image>-prev`, so the rollback starts from `<image>-prev` directly.
 
-The image rollback does not roll back the volume. Repos, worktrees, agent sessions, the Settings database (`/config/.dev-server/api/settings.db`, including provider keys), and anything the newer image wrote stay as they are. Take a volume backup before going back if the newer version changed state. `revive-sessions.sh` waits for the hc core and the snapshot window (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s). It restores the snapshot's hc terminals from `agents.json` and reconnects the Kepler sessions from `live-sessions.csv`, printing `revived N/M`. See [Snapshots and what is restored](upgrade-reference.md#snapshots-and-what-is-restored) for the revive rules, labels, layout rewrite, and missing-session reporting. Do not rely on the boot-time resume watcher for these terminals.
+The image rollback does not roll back the volume. Repos, worktrees, agent sessions, the Settings database (`/config/.dev-server/api/settings.db`, including provider keys), and anything the newer image wrote stay as they are. Take a volume backup before going back if the newer version changed state. `revive-sessions.sh` waits for the hc core, then waits the snapshot window (`DEVSERVER_DEPLOY_SNAPSHOT_WAIT_SEC`, default 45 s) before reading live terminals. The upgrade path does not use this fixed wait: its hold keeps the watcher aside, and it waits for boot and the bounded hc refresh first. The revive restores the snapshot's hc terminals from `agents.json` and reconnects the Kepler sessions from `live-sessions.csv`, printing `revived N/M`. It exits non-zero when an expected hc terminal is missing and exits 41 when a snapshot label is not restored. See [Snapshots and what is restored](upgrade-reference.md#snapshots-and-what-is-restored) for the revive rules, labels, layout rewrite, and missing-session reporting. Do not rely on the boot-time resume watcher for these terminals.
 
 ## Do not resume a session across a major line
 
