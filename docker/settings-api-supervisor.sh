@@ -40,7 +40,7 @@ done
 
 PID_DIR="$(dirname "$PID_FILE")"
 mkdir -p "$PID_DIR"
-chmod 700 "$PID_DIR" 2>/dev/null || true
+chmod 711 "$PID_DIR" 2>/dev/null || true
 if [ "$(id -u)" -eq 0 ]; then
   chown root:root "$PID_DIR" 2>/dev/null || true
 fi

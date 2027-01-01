@@ -27,7 +27,7 @@ export DEVSERVER_HOME="$FIX/volume-default"
 export HOME="$FIX/home"
 export SESSION_ENV_FILE="$FIX/run/env"
 export SETTINGS_API_STATUS_FILE="$FIX/run/settings-api-status.json"
-unset DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+unset DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT \
   GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
   ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY OPENCODE_API_KEY \
@@ -82,42 +82,28 @@ stop_api() { settings_api_stop ACTIVE_PID PORT; }
 start_api() { # <root> <log> [env assignment...]
   local root="$1" log="$2"
   shift 2
-  settings_api_start ACTIVE_PID PORT "$log" node "$DIR/docker/settings-api/server.mjs" \
-    SETTINGS_API_HC_TIMEOUT_MS=500 SETTINGS_API_HC_RETRY_MS=60000 \
-    "$@" \
-    -- \
-    --volume-root "$root" \
-    --version-file "$FIX/version" \
-    --entrypoint "$DIR/entrypoint.sh" \
-    --status-file "$root/settings-api-status.json" \
-    --session-env-file "$root/session-env" \
-    --session-env-state "$root/dev-env-state.json" \
-    --hc-refresh-lock-file "$root/hc-refresh-v2.lock" \
-    --test-harness --hc-binary "$FIX/hc-stub"
+  settings_api_start_fixture ACTIVE_PID PORT "$log" node \
+    "$root" "$root" "$FIX/version" "$DIR/entrypoint.sh" \
+    "$root/session-env" "$FIX/api-read-token" "$FIX/hc-stub" \
+    "$@"
 }
 
 HTTP_CODE=""
 HTTP_BODY=""
 do_request() { # <method> <path> <auth-or-dash> [body-file]
   local method="$1" path="$2" auth="$3" bodyfile="${4:-}"
-  local -a args=(-sS -o "$FIX/http.body" -w '%{http_code}' -X "$method")
-  if [ "$auth" != "-" ]; then
-    args+=(-H "Authorization: Bearer $auth")
-  fi
-  if [ -n "$bodyfile" ]; then
-    args+=(-H 'Content-Type: application/json' --data-binary "@$bodyfile")
-  fi
   HTTP_BODY="$FIX/http.body"
-  HTTP_CODE="$(curl "${args[@]}" "http://127.0.0.1:${PORT}${path}" 2>/dev/null || true)"
+  settings_api_http_request "$HTTP_BODY" - "$method" "$path" "$auth" "$bodyfile"
 }
 
-body_size() { wc -c < "$HTTP_BODY" | tr -d ' '; }
+body_size() { settings_api_body_size "$HTTP_BODY"; }
 
 # Node sqlite inspection helpers.
 db_query() { # <db-path> <sql>
   node -e '
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(process.argv[1], { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000");
     const rows = db.prepare(process.argv[2]).all();
     console.log(JSON.stringify(rows));
     db.close();
@@ -192,8 +178,9 @@ if start_api "$ROOT1" "$LOG1"; then
     || bad "GET /v1/status code=$HTTP_CODE body=$(redact "$(cat "$HTTP_BODY" 2>/dev/null)")"
   cp "$HTTP_BODY" "$FIX/status-fresh.json"
   jq -e '.version == "2.0.0" and .ok == true and .savedRevision == 0
-         and .publishedRevision == 0 and .hcRefresh.state == "applied"
-         and .hcRefresh.reason == null' "$FIX/status-fresh.json" >/dev/null 2>&1 \
+         and .publishedRevision == 0 and .hcRefresh.state != "applied"
+         and (.hcRefresh.state == "pending" or ((.hcRefresh.reason // "") | length > 0))' \
+    "$FIX/status-fresh.json" >/dev/null 2>&1 \
     && ok "fresh status shape" \
     || bad "fresh status shape: $(cat "$FIX/status-fresh.json")"
 
@@ -301,8 +288,11 @@ import { pathToFileURL } from 'node:url';
 
 const [dir] = process.argv.slice(2);
 const server = await import(pathToFileURL(path.join(dir, 'docker/settings-api/server.mjs')).href);
-assert.equal(server.DEFAULT_HOST, '0.0.0.0');
-assert.equal(server.DEFAULT_PORT, 7322);
+const runtime = await import(pathToFileURL(path.join(dir, 'docker/settings-api/runtime.mjs')).href);
+assert.equal(runtime.DEFAULTS.host, '0.0.0.0');
+assert.equal(runtime.DEFAULTS.port, 7322);
+assert.equal(Object.hasOwn(server, 'DEFAULT_HOST'), false);
+assert.equal(Object.hasOwn(server, 'DEFAULT_PORT'), false);
 assert.deepEqual(server.parseListenOptions([]), { host: '0.0.0.0', port: 7322 });
 assert.deepEqual(server.parseListenOptions(['--host', '127.0.0.1', '--port', '0']), { host: '127.0.0.1', port: 0 });
 assert.deepEqual(server.parseListenOptions(['--port', '17400']), { host: '0.0.0.0', port: 17400 });
@@ -367,7 +357,8 @@ run_publish_env() { # <root> <env-file> <status-file> <log> [env assignment...]
       --volume-root "$root" \
       --version-file "$FIX/version" \
       --session-env-file "$envfile" \
-      --status-file "$statusfile" >"$log" 2>&1
+      --status-file "$statusfile" \
+      --read-token-mirror-file "$FIX/api-read-token" >"$log" 2>&1
 }
 
 # First boot imports deploy env into the DB once; this section covers the
@@ -377,7 +368,8 @@ env -i PATH="$PATH" HOME="$HOME" DEVSERVER_API_TOKEN="$DEPLOY_TOKEN" \
   node "$DIR/docker/settings-api/publish-env.mjs" \
   --entrypoint "$DIR/entrypoint.sh" \
   --volume-root "$ROOT2" --version-file "$FIX/version" \
-  --session-env-file "$ENVF2" --status-file "$STATUS2" >"$LOG3" 2>&1 \
+  --session-env-file "$ENVF2" --status-file "$STATUS2" \
+  --read-token-mirror-file "$FIX/api-read-token" >"$LOG3" 2>&1 \
   || bad "initializing an imported DB failed"
 
 run_publish_env "$ROOT2" "$ENVF2" "$STATUS2" "$LOG3"
@@ -501,8 +493,8 @@ if start_api "$ROOT3" "$LOG5" "DEVSERVER_API_TOKEN=$DEPLOY_TOKEN"; then
   do_request GET /v1/settings "$DEPLOY_TOKEN"
   cp "$HTTP_BODY" "$FIX/settings-corrupt.json"
   [ "$HTTP_CODE" = 503 ] \
-    && jq -e --arg p "$CORRUPT_DB" '(.problem // .error // "") | contains($p)' "$FIX/settings-corrupt.json" >/dev/null 2>&1 \
-    && ok "corrupt DB API answers settings with 503 and the same problem" \
+    && jq -e --arg p "$CORRUPT_DB" '((.problem // .error // "") | contains($p)) and (has("field") | not)' "$FIX/settings-corrupt.json" >/dev/null 2>&1 \
+    && ok "corrupt DB API answers settings with 503 and the same problem without field" \
     || bad "corrupt settings response code=$HTTP_CODE body=$(redact "$(cat "$FIX/settings-corrupt.json" 2>/dev/null)")"
   do_request GET /v1/status -
   [ "$HTTP_CODE" = 401 ] && [ "$(body_size)" = 0 ] \
@@ -576,6 +568,7 @@ server.main(process.env, [
   '--entrypoint', '$DIR/entrypoint.sh',
   '--session-env-file', '$ROOT4/session-env',
   '--status-file', '$ROOT4/status.json',
+  '--read-token-mirror-file', '$FIX/api-read-token',
 ]);
 EOF
 bash "$DIR/docker/settings-api-supervisor.sh" \
@@ -665,8 +658,10 @@ bash -n "$DIR/docker/settings-api-supervisor.sh" \
 for f in schema.mjs storage.mjs slot-store.mjs meta.mjs status-file.mjs api-token.mjs \
   version.mjs atomic-write.mjs sanitize.mjs validation.mjs settings.mjs \
   deploy-import.mjs published-env.mjs catalog.mjs catalog-parsers.mjs \
-  catalog-validation.mjs catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
-  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs; do
+  catalog-agent-cli.mjs catalog-cache.mjs catalog-models-dev.mjs \
+  catalog-normalize.mjs catalog-provider.mjs catalog-validation.mjs \
+  catalog-lists.mjs catalog-options.mjs dev-env-state.mjs \
+  keys.mjs publish-env.mjs refresh.mjs runtime.mjs server.mjs mcp.mjs; do
   [ -r "$DIR/docker/settings-api/$f" ] && node --check "$DIR/docker/settings-api/$f" \
     && ok "module $f parses" || bad "module $f missing or invalid"
 done

@@ -8,6 +8,37 @@ HC_RESUME_HOME="${HC_RESUME_HOME:-$HOME}"
 HC_RESUME_REFRESH_LOCK_LIB="${HC_RESUME_REFRESH_LOCK_LIB:-/usr/local/lib/dev-server/hc-refresh-lock.sh}"
 # shellcheck disable=SC1091
 . "$HC_RESUME_REFRESH_LOCK_LIB"
+_hc_resume_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -r "$_hc_resume_dir/hc-upgrade-hold.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$_hc_resume_dir/hc-upgrade-hold.sh"
+else
+  # shellcheck disable=SC1091
+  . /usr/local/lib/dev-server/hc-upgrade-hold.sh
+fi
+unset _hc_resume_dir
+
+# True while the upgrade hold tells the watcher to stand aside. An invalid hold
+# counts as no hold and is logged once per watcher state change. The production
+# watcher reads the fixed volume path; tests and callers may pass a path.
+hc_resume_upgrade_hold_blocked() {
+  local file="${1:-/config/.dev-server/hc-upgrade-hold}" state
+  state="$(hc_upgrade_hold_parse "$file")"
+  case "$state" in
+    active)
+      HC_RESUME_HOLD_WARNED=""
+      return 0 ;;
+    none)
+      HC_RESUME_HOLD_WARNED=""
+      return 1 ;;
+    *)
+      if [ "${HC_RESUME_HOLD_WARNED:-}" != "$state" ]; then
+        printf 'hc-resume-watcher: ignoring upgrade hold: %s\n' "$state" >&2
+      fi
+      HC_RESUME_HOLD_WARNED="$state"
+      return 1 ;;
+  esac
+}
 
 hc_resume_hc() {
   if ! hc_resume_core_running; then
@@ -233,8 +264,12 @@ hc_resume_terminal_closed() {
 }
 
 hc_resume_sync_from_hc() {
+  local hold_file="${1:-/config/.dev-server/hc-upgrade-hold}"
   local ls_json addr rows='[]' term_json parsed agent session cwd argv_json kept_row
   local existing new_row shell_row
+  if hc_resume_upgrade_hold_blocked "$hold_file"; then
+    return 0
+  fi
   if hc_refresh_lock_active; then
     return 0
   fi
@@ -340,10 +375,14 @@ hc_resume_run_row() {
 # The tick never runs hc label on a terminal it did not launch.
 hc_resume_watcher_tick() {
   local -n _pending="$1"
+  local hold_file="${2:-/config/.dev-server/hc-upgrade-hold}"
+  if hc_resume_upgrade_hold_blocked "$hold_file"; then
+    return 0
+  fi
   if hc_refresh_lock_active; then
     return 0
   fi
-  hc_resume_sync_from_hc || true
+  hc_resume_sync_from_hc "$hold_file" || true
   if ! hc_resume_core_running; then
     return 0
   fi
@@ -362,19 +401,7 @@ hc_resume_watcher_tick() {
   rows_raw="$(hc_resume_read_rows)"
   git_map="${HC_RESUME_GIT_MAP:-}"
   if [ -z "$git_map" ] || [ "$git_map" = "{}" ]; then
-    git_map="$(printf '%s' "$rows_raw" | python3 -c 'import json,sys,subprocess
-rows=json.load(sys.stdin)
-out={}
-for r in rows:
-    cwd=r.get("cwd") or ""
-    if not cwd or cwd in out: continue
-    gitd=subprocess.run(["git","-C",cwd,"rev-parse","--path-format=absolute","--git-common-dir"],
-        capture_output=True,text=True)
-    if gitd.returncode!=0: continue
-    main=gitd.stdout.strip()
-    if main.endswith("/.git"): main=main[:-5]
-    out[cwd]=main
-print(json.dumps(out))' 2>/dev/null || echo '{}')"
+    git_map="$(printf '%s' "$rows_raw" | python3 "$py" git-map 2>/dev/null || echo '{}')"
   fi
   # Labels a launch in this tick would get; never applied to a live terminal.
   all_rows_file="$(mktemp)"

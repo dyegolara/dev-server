@@ -11,7 +11,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 
 revive_hc_from_snapshot() {
   local c="$1" u="$2" bk="$3"
-  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 outlive main space run_rc run_out
+  local work snap live errors git_map nn_ok=1 nn_out acked_print=0 label_failed=0 repo_claimed
   work="$(mktemp -d)"
   snap="$work/agents.json"
   live="$work/live-gets.json"
@@ -36,35 +36,29 @@ revive_hc_from_snapshot() {
   fi
   mv "$snap.new" "$snap"
   : >"$errors"
-  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" repo-space
-  outlive=""
-  [ "$(upgrade_hc_outlive_flag "$c" "$u")" = 1 ] && outlive="--outlive-parent"
-  upgrade_write_live_gets "$c" "$u" "$live"
-  while IFS=$'\t' read -r main space; do
-    [ -n "$main" ] || continue
-    upgrade_hc_core_running "$c" "$u" || continue
-    run_rc=0
-    # shellcheck disable=SC2086
-    run_out="$(_upgrade_docker exec -u "$u" -e HOME=/config -w "$main" "$c" \
-      hc run --bg $outlive --label "herdr.space=$space" --cwd "$main" -- bash 2>&1)" || run_rc=$?
-    if [ "$run_rc" -ne 0 ]; then
-      echo "repo space $main: hc run failed: $(UPGRADE_HC_OUTPUT="$run_out" UPGRADE_HC_RC="$run_rc" \
-        python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" run-error-text)" >&2
-    fi
-  done < <(UPGRADE_LIVE_GETS_FILE="$live" python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" repo-spaces <"$snap")
-  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" rest
+  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" "$UPGRADE_PHASE_REPO_SPACE"
+  repo_claimed="$work/repo-space-claimed"
+  upgrade_revive_repo_spaces "$c" "$u" "$snap" "$live" "$repo_claimed"
+  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" "$UPGRADE_PHASE_REST"
   upgrade_revive_attach_agents "$c" "$u" "$snap" "$errors"
   [ "${DEVSERVER_ACK_UNREVIVABLE:-}" = "$c" ] && acked_print=1
   upgrade_write_live_gets "$c" "$u" "$live"
   nn_out="$(UPGRADE_LIVE_GETS_FILE="$live" UPGRADE_ACKED_PRINT="$acked_print" \
     python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" verify-nn <"$snap")" || nn_ok=0
   upgrade_write_herdr_layout "$c" "$u" "$work" "$snap" "$live" "$acked_print" || true
-  if [ "$nn_ok" -eq 0 ] || [ -s "$work/layout-errors.txt" ]; then
+  upgrade_write_label_errors "$work" "$snap" "$live" "$acked_print"
+  if [ "$nn_ok" -eq 0 ] || [ -s "$work/layout-errors.txt" ] || [ -s "$work/label-errors.txt" ]; then
     printf '%s' "$nn_out" | UPGRADE_REVIVE_ERRORS="$errors" UPGRADE_LAYOUT_ERRORS="$work/layout-errors.txt" \
+      UPGRADE_LABEL_ERRORS="$work/label-errors.txt" \
       python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" print-missing upgrade || true
   fi
+  [ ! -s "$work/label-errors.txt" ] || label_failed=1
   rm -rf "$work"
-  [ "$nn_ok" -eq 1 ]
+  if [ "$nn_ok" -ne 1 ]; then
+    return 1
+  fi
+  [ "$label_failed" -eq 0 ] || return "$UPGRADE_RC_HERDR_LAYOUT"
+  return 0
 }
 
 hc_rc=0
@@ -82,15 +76,16 @@ if [ "${REVIVE_SESSIONS_SKIP_HC:-0}" != 1 ] && [ -n "$BK" ]; then
 fi
 IDS="$(_upgrade_sudo tail -n +2 "$CSV" 2>/dev/null | cut -d, -f1 | tr '\n' ' ')"
 [ -n "$IDS" ] || {
-  echo "revived 0/0"
+  python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" revived-line 0 0
   [ "$hc_rc" -eq 0 ] || exit "$hc_rc"
   exit 0
 }
 
 if ! _upgrade_docker exec "$C" pgrep -f 'kepler-server/server/index.js' >/dev/null 2>&1; then
-  # Read the root-only session env inside the container, build the clean
-  # session environment, and exec the server as the dev user (ADR-0021).
-  _upgrade_docker exec -d -w /config "$C" bash -c '
+  if upgrade_upgrade_hold_renew; then
+    # Read the root-only session env inside the container, build the clean
+    # session environment, and exec the server as the dev user (ADR-0021).
+    _upgrade_docker exec -d -w /config "$C" bash -c '
 set -euo pipefail
 . /usr/local/lib/dev-server/session-env.sh
 . /usr/local/lib/dev-server/postgres.sh
@@ -108,18 +103,23 @@ else
 fi
 postgres_exec_as DEV_ENV_HC_REFRESH_IDENTITY "${env_prefix[@]}" sh -c "$launch"
 ' 2>/dev/null || true
-  sleep 15
+    sleep 15
+  fi
 fi
 
 _out="${TMPDIR:-/tmp}/revive-$C.json"
-_upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
+for id in $IDS; do
+  if ! upgrade_upgrade_hold_renew; then break; fi
+  _upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
-for id in '"$IDS"'; do
-  code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \
-    -H content-type:application/json -d "{\"sessionId\":\"$id\"}" http://127.0.0.1:$P/agent/reconnect)
-  echo "reconnect $id -> $code" >&2
+code=$(curl -s -m 150 -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer $T" \
+  -H content-type:application/json -d "{\"sessionId\":\"$1\"}" http://127.0.0.1:$P/agent/reconnect)
+echo "reconnect $1 -> $code" >&2
+' _ "$id" >/dev/null 2>&1 || true
 done
+_upgrade_docker exec -u "$U" -e HOME=/config "$C" sh -c '
 sleep 30
+P=$(cat /config/.kepler-server/data/server.port); T=$(cat /config/.kepler-server/data/server.token)
 curl -s -H "Authorization: Bearer $T" http://127.0.0.1:$P/agent/sessions' > "$_out" 2>/dev/null || true
 
 # Both databases are read on the host: the image ships no sqlite3.
@@ -157,8 +157,11 @@ revive_report_kepler_model_diff() {
 
 revive_report_kepler_model_diff "$BK" "$C"
 
-python3 - "$CSV" "$_out" <<'EOF'
+python3 - "$CSV" "$_out" "$UPGRADE_LIB_DIR" <<'EOF'
 import json, os, sys, subprocess
+
+sys.path.insert(0, sys.argv[3])
+from upgrade_contract import format_revived_line
 
 def read_ids(csv_path):
     out = subprocess.run(["tail", "-n", "+2", csv_path], capture_output=True, text=True).stdout
@@ -196,7 +199,7 @@ if result_path:
             json.dump(payload, f, sort_keys=True)
     except OSError:
         pass
-print(f"revived {ok}/{len(expected)}")
+print(format_revived_line(ok, len(expected)))
 EOF
 kepler_rc=$?
 [ "$hc_rc" -eq 0 ] || exit "$hc_rc"

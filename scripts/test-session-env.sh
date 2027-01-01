@@ -116,6 +116,17 @@ printf '{"hcRestartRevision":"bad"}\n' > "$FIX/state-string.json"
   && ok "JS state contract reads missing state file as no restart revision" \
   || bad "JS state contract on missing file"
 
+printf '{"revision":5,"hcRefreshRevision":4,"hcRestartRevision":2,"other":"keep"}\n' > "$SESSION_ENV_STATE"
+session_env_clear_hc_revisions
+state_has '.revision == 5 and .other == "keep" and (has("hcRefreshRevision") | not) and (has("hcRestartRevision") | not)' \
+  && ok "clear_hc_revisions removes both hc revisions and keeps other state" \
+  || bad "clear_hc_revisions state: $(cat "$SESSION_ENV_STATE" 2>/dev/null)"
+clear_line="$(grep -n 'session_env_clear_hc_revisions' "$DIR/entrypoint.sh" 2>/dev/null | head -1 | cut -d: -f1)"
+api_line="$(grep -n '^start_settings_api ' "$DIR/entrypoint.sh" 2>/dev/null | head -1 | cut -d: -f1)"
+[ -n "$clear_line" ] && [ -n "$api_line" ] && [ "$clear_line" -lt "$api_line" ] \
+  && ok "entrypoint clears hc revisions before starting the settings API" \
+  || bad "entrypoint clear line=${clear_line:-none} api line=${api_line:-none}"
+
 echo
 echo "PASS=$pass FAIL=$fail"
 exit "$fail"

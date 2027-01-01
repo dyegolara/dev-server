@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test-settings-api-docker.sh - settings API container contract:
-# boot without a dashboard, SSH login, every endpoint with/without the token,
-# supervisor restart without closing SSH, settings/provider-key persistence
-# across a container recreate with the same volume and old deploy env,
-# compose pass-through of provider keys and DEV_ENV_* to first boot, and the
-# corrupt database case.
+# boot without a dashboard, base utilities on the built image (tmux on PATH
+# for root and the container user, detached session on a throwaway socket),
+# SSH login, every endpoint with/without the token, supervisor restart
+# without closing SSH, settings/provider-key persistence across a container
+# recreate with the same volume and old deploy env, compose pass-through of
+# provider keys and DEV_ENV_* to first boot, and the corrupt database case.
 #
 # Throwaway containers from the local dev-server:<VERSION> image only. Without
 # Docker or the image this SKIPs, except in CI where it fails: the criteria are
@@ -179,7 +180,6 @@ echo "settings-api-docker: RUNNING throwaway containers from $IMG"
 # container command args are the test-only override path.
 docker run -d --name "$C" \
   -p "127.0.0.1:${HOST_PORT}:22" \
-  -e DEVSERVER_API_TOKEN="$API_TOKEN" \
   -e DEVSERVER_AUTHORIZED_KEYS_B64="$KEY_B64" \
   -e GH_TOKEN="$GH_VALUE" \
   -e SETTINGS_API_MODELS_DEV_URL="http://127.0.0.1:9/deploy-env.json" \
@@ -218,6 +218,8 @@ done
 [ "$fixture_ready" -eq 1 ] || abort "container models.dev fixture did not start"
 
 wait_sshd "$C" || abort "container did not reach sshd"
+API_TOKEN="$(in_root cat /config/.dev-server/api/token 2>/dev/null || true)"
+[ -n "$API_TOKEN" ] || abort "fresh container did not generate the admin token file"
 wait_api_healthy "$C" || abort "settings API did not become healthy"
 docker logs "$C" 2>&1 | grep -qF -- 'listening on 0.0.0.0:7322' \
   && ok "container boots without any dashboard and the API answers healthy on 7322 despite deploy-env listen overrides" \
@@ -232,6 +234,25 @@ ssh_out="$(ssh_run "$HOST_PORT" 'printf "ssh-ok:%s\n" "${GH_TOKEN:-}"' 2>&1)"; r
 [ "$rc" -eq 0 ] && printf '%s\n' "$ssh_out" | grep -qx "ssh-ok:$GH_VALUE" \
   && ok "SSH login works and the session env carries the deploy token despite deploy-env path overrides" \
   || abort "SSH login failed (rc=$rc): $ssh_out"
+
+echo "== base utilities: tmux =="
+tmux_probe() { # <label> <runner...>
+  local tmux_label="$1"; shift
+  local tmux_probe_out rc
+  tmux_probe_out="$("$@" 'command -v tmux && tmux -V' 2>&1)"; rc=$?
+  [ "$rc" -eq 0 ] && printf '%s\n' "$tmux_probe_out" | grep -q '/tmux$' \
+    && printf '%s\n' "$tmux_probe_out" | grep -q '^tmux ' \
+    && ok "tmux is on PATH for $tmux_label and tmux -V succeeds" \
+    || bad "tmux as $tmux_label (rc=$rc): $tmux_probe_out"
+}
+tmux_probe root in_root sh -c
+tmux_probe "the container user" ssh_run "$HOST_PORT"
+tmux_sock="devserver-tmux-test-$$"
+tmux_session="tmux-check"
+tmux_out="$(ssh_run "$HOST_PORT" "tmux -L $tmux_sock new-session -d -s $tmux_session && tmux -L $tmux_sock list-sessions && tmux -L $tmux_sock kill-session -t $tmux_session && if tmux -L $tmux_sock has-session -t $tmux_session 2>/dev/null; then exit 1; fi" 2>&1)"; rc=$?
+[ "$rc" -eq 0 ] && printf '%s\n' "$tmux_out" | grep -q "^$tmux_session:" \
+  && ok "detached tmux session created, listed and killed on a throwaway socket with no TTY" \
+  || bad "tmux detached session (rc=$rc): $tmux_out"
 
 ! in_root test -e /config/evil-env \
   && ! in_root test -e /config/evil-state.json \
@@ -300,10 +321,82 @@ api_fetch "$C" DELETE /v1/keys/openai "$API_TOKEN"
   && ok "DELETE /v1/keys/openai answers 200" \
   || bad "DELETE /v1/keys/openai code=$API_CODE body=$API_BODY"
 
+echo "== read token: root-only storage, dev-readable mirror, two-level REST auth =="
+READ_TOKEN="$(in_root cat /config/.dev-server/api/read-token 2>/dev/null || true)"
+printf '%s' "$READ_TOKEN" | grep -qE '^[0-9a-f]{64}$' \
+  && [ "$READ_TOKEN" != "$API_TOKEN" ] \
+  && ok "fresh boot generated a distinct 32-byte hex read token" \
+  || bad "generated read token missing or wrong shape"
+[ "$(in_root stat -c '%a %U' /config/.dev-server/api/token 2>/dev/null || true)" = "600 root" ] \
+  && ok "generated admin token is root-only mode 0600" \
+  || bad "generated admin token permissions are not root 0600"
+[ "$(in_root stat -c '%a %U' /config/.dev-server/api/read-token 2>/dev/null || true)" = "600 root" ] \
+  && ok "generated read token is root-only mode 0600" \
+  || bad "generated read token permissions are not root 0600"
+[ "$(in_root cat /run/dev-server/api-read-token 2>/dev/null || true)" = "$READ_TOKEN" ] \
+  && [ "$(in_root stat -c '%a %U' /run/dev-server/api-read-token 2>/dev/null || true)" = "644 root" ] \
+  && ok "active read token is mirrored to /run/dev-server/api-read-token" \
+  || bad "read token mirror missing, wrong or wrong permissions"
+
+dev_read_token="$(docker exec -u dev -e HOME=/config \
+  -e PATH=/usr/local/bin:/usr/bin:/bin "$C" \
+  cat /run/dev-server/api-read-token 2>/dev/null || true)"
+[ "$dev_read_token" = "$READ_TOKEN" ] \
+  && ok "the dev user can read the read token at its fixed path" \
+  || bad "the dev user cannot read the read token at /run/dev-server/api-read-token"
+if docker exec -u dev -e HOME=/config \
+  -e PATH=/usr/local/bin:/usr/bin:/bin "$C" \
+  cat /config/.dev-server/api/token >/dev/null 2>&1; then
+  bad "the dev user could read the admin token without sudo"
+else
+  ok "the dev user cannot read the admin token without sudo"
+fi
+dev_sudo_token="$(docker exec -u dev -e HOME=/config \
+  -e PATH=/usr/local/bin:/usr/bin:/bin "$C" \
+  sudo -n cat /config/.dev-server/api/token 2>/dev/null || true)"
+[ "$dev_sudo_token" = "$API_TOKEN" ] \
+  && ok "the dev user can read the admin token with sudo" \
+  || bad "the dev user cannot read the admin token even with sudo"
+
+for path in /v1/status /v1/settings /v1/options; do
+  api_fetch "$C" GET "$path" "$READ_TOKEN"
+  [ "$API_CODE" = 200 ] \
+    && ok "GET $path succeeds with the read token" \
+    || bad "GET $path with the read token: code=$API_CODE"
+done
+api_fetch "$C" GET /v1/chains "$READ_TOKEN"
+case "$API_CODE" in
+  200|503) ok "GET /v1/chains passes authorization with the read token" ;;
+  *) bad "GET /v1/chains with the read token: code=$API_CODE" ;;
+esac
+
+api_fetch "$C" GET /v1/settings "$API_TOKEN"
+read_settings_before="$API_BODY"
+api_fetch "$C" PATCH /v1/settings "$READ_TOKEN" '{"stages":{"GRILL":{"primary":{"agent":"pi"}}}}'
+[ "$API_CODE" = 403 ] \
+  && ok "PATCH /v1/settings with the read token is 403" \
+  || bad "PATCH /v1/settings with the read token: code=$API_CODE"
+api_fetch "$C" PUT /v1/keys/openai "$READ_TOKEN" '{"key":"sk-fixture-454-read-refused"}'
+[ "$API_CODE" = 403 ] \
+  && ok "PUT /v1/keys/openai with the read token is 403" \
+  || bad "PUT /v1/keys/openai with the read token: code=$API_CODE"
+api_fetch "$C" DELETE /v1/keys/openai "$READ_TOKEN"
+[ "$API_CODE" = 403 ] \
+  && ok "DELETE /v1/keys/openai with the read token is 403" \
+  || bad "DELETE /v1/keys/openai with the read token: code=$API_CODE"
+api_fetch "$C" GET /v1/settings "$API_TOKEN"
+[ "$API_CODE" = 200 ] && [ "$API_BODY" = "$read_settings_before" ] \
+  && ok "read token refusals changed nothing in the settings" \
+  || bad "read token refusals changed settings: code=$API_CODE body=$API_BODY"
+
 ! in_root grep -qF -- "$API_TOKEN" /run/dev-server/settings-api-status.json \
+  && ! in_root grep -qF -- "$READ_TOKEN" /run/dev-server/settings-api-status.json \
+  && ! in_root grep -qF -- "$API_TOKEN" /run/dev-server/env \
+  && ! in_root grep -qF -- "$READ_TOKEN" /run/dev-server/env \
   && ! docker logs "$C" 2>&1 | grep -qF -- "$API_TOKEN" \
-  && ok "status file and container log carry no API token" \
-  || bad "API token leaked into the status file or container log"
+  && ! docker logs "$C" 2>&1 | grep -qF -- "$READ_TOKEN" \
+  && ok "status file, session env and container log carry neither token" \
+  || bad "an API token leaked into the status file, session env or container log"
 
 echo "== killing the API process restarts it without closing SSH =="
 ssh -i "$WORK/id" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
@@ -441,6 +534,20 @@ before_rev="$(printf '%s' "$API_BODY" | jq -r '.revision // empty')"
   ' >/dev/null 2>&1 \
   && ok "API state before recreate holds the slot change, saved key and deletion" \
   || bad "recreate pre-state code=$API_CODE body=$API_BODY"
+
+settled=0
+for _ in $(seq 1 90); do
+  api_fetch "$C_RECREATE" GET /v1/status "$API_TOKEN"
+  if [ "$API_CODE" = 200 ] \
+    && printf '%s' "$API_BODY" | jq -e '
+      (.hcRefresh.state // "") != "" and .hcRefresh.state != "pending"
+    ' >/dev/null 2>&1; then
+    settled=1; break
+  fi
+  sleep 1
+done
+[ "$settled" -eq 1 ] && ok "hc refresh settled in the recreate container before stop" \
+  || abort "hc refresh did not settle in the recreate container before stop"
 
 docker rm -f "$C_RECREATE" >/dev/null 2>&1 || abort "could not remove recreate container"
 run_recreate_container || abort "could not recreate container with the same volume"

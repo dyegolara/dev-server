@@ -8,12 +8,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_hc_shared import (  # noqa: E402
     chain_launch_paths as _chain_paths,
     classify_argv,
     is_babysit_pr_terminal,
     is_chain_launch_argv,
+    status_state,
     terminal_argv,
 )
 from upgrade_snapshot import ProcessTree, _pid_int, docker_top_processes  # noqa: E402
@@ -26,13 +28,9 @@ def _terminal_status_state(t: dict[str, Any]) -> str:
     raw = t.get("status")
     if raw is None:
         raw = (t.get("foreground") or {}).get("status")
-    if isinstance(raw, dict):
-        state = raw.get("state")
-    elif isinstance(raw, str):
-        state = raw
-    else:
-        state = None
-    return "" if state is None else str(state).strip()
+    if not isinstance(raw, (dict, str)):
+        return ""
+    return status_state(raw).strip()
 
 
 def _hc_busy(gets: dict[str, dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:

@@ -1,5 +1,29 @@
 #!/usr/bin/env python3
-"""Build agents.json from hc, kepler, and docker top inputs."""
+"""Build the upgrade snapshot and serve its view, validation and deploy commands.
+
+Snapshot build: `build` writes agents.json from hc live gets, Kepler sessions,
+`docker top` process ancestry and ownership, merging sources into the contract
+row schema and counting live agents and shells. Live-read helpers (`ls-addresses`,
+`gets-map`, `live-refresh-plan`, `live-refresh-merge`), process ancestry
+(`top-pids`) and the Herdr layout document
+(`layout-doc`) are shared from here.
+
+Views: `line` prints the snapshot summary, `txt` writes agents.txt, `kepler-csv`
+emits Kepler sessions that hc does not win, `snapshot-cwds` lists snapshot cwds,
+`argv-tmp` lists /tmp paths in argv, `snapshot-stamp` reads or defaults the
+snapshot stamp, and `cwd-main-map` maps cwd/main argument pairs.
+
+Validation and issues: `validate-hc-get`, `validate-kepler`,
+`validate-snapshot` and `validate-issues` check JSON payload shapes,
+`snapshot-matches-container` checks the snapshot belongs to the container,
+`cwd-ok-json` converts cwd availability lines, and `issues`/`copy-issue-rows`
+report unrevivable rows and emit rows to copy into the preupgrade handoff.
+
+Deploy report: `deploy-report` counts labeled hc terminals, live agents, bare
+agents, Kepler sessions and chain stages; `deploy-report-needs-guard` reports
+whether the deploy must refuse recreate without a fresh snapshot, and
+`deploy-report-block` prints its block text.
+"""
 from __future__ import annotations
 
 import json
@@ -8,9 +32,55 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (  # noqa: E402
+    COUNT_SHELLS,
+    DOC_CONTAINER,
+    DOC_COUNTS,
+    DOC_LIVE_AGENTS,
+    DOC_STAMP,
+    LIVE_READ_LENIENT,
+    REPORT_BARE_AGENTS,
+    REPORT_CHAIN_STAGES,
+    REPORT_KEPLER_LIVE,
+    REPORT_LABELED,
+    REPORT_LIVE_AGENTS,
+    REPORT_TERMINALS,
+    ROW_ADDRESS,
+    ROW_ARGV,
+    ROW_CHAIN_LAUNCH_CHILD,
+    ROW_CHAIN_STAGE,
+    ROW_CWD,
+    ROW_KEPLER_ID,
+    ROW_LABELS,
+    ROW_MERGE_FIELDS,
+    ROW_MODE,
+    ROW_NAME,
+    ROW_PID,
+    ROW_RESUME_ID,
+    ROW_SOURCE,
+    ROW_SOURCES,
+    SOURCE_HC,
+    SOURCE_HC_SHELL,
+    SOURCE_KEPLER,
+    SOURCE_OTHER,
+    LiveReadModeError,
+    RowBase,
+    hc_row,
+    hc_source,
+    kepler_row,
+    other_row,
+    parse_live_read_mode,
+    row_is_hc,
+    row_is_other,
+    snapshot_agents,
+    snapshot_document,
+    validate_snapshot_document,
+    validate_snapshot_row,
+)
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
     LaunchArgvError,
@@ -26,6 +96,7 @@ from upgrade_hc_shared import (  # noqa: E402
     parse_resume,
     prepare_hc_run_argv,
     resume_wrapper_argv,
+    status_state,
     terminal_argv,
     terminal_cwd,
 )
@@ -33,27 +104,27 @@ from upgrade_layout_doc import KIND_CONNECT, DocRpcError, hc_connect_rpc, read_d
 
 
 def merge(entries: dict[Any, dict[str, Any]], e: dict[str, Any], key_override: Any = None) -> None:
-    pid = e.get("pid")
+    pid = e.get(ROW_PID)
     key: Any
     if key_override is not None:
         key = key_override
     elif pid is not None:
-        key = ("pid", pid)
+        key = (ROW_PID, pid)
     else:
-        key = ("nopid", e.get("source"), e.get("address"), e.get("kepler_id"))
+        key = ("nopid", e.get(ROW_SOURCE), e.get(ROW_ADDRESS), e.get(ROW_KEPLER_ID))
     if key in entries:
         prev = entries[key]
-        for field in ("labels", "argv", "cwd", "name", "address", "kepler_id"):
+        for field in ROW_MERGE_FIELDS:
             # An unnamed hc terminal stays unnamed; a program name is not its name.
-            if field == "name" and prev.get("source") in ("hc", "hc_shell"):
+            if field == ROW_NAME and row_is_hc(prev):
                 continue
             if not prev.get(field) and e.get(field):
                 prev[field] = e[field]
-        prev.setdefault("sources", [prev.get("source")])
-        if e.get("source") not in prev["sources"]:
-            prev["sources"].append(e.get("source"))
+        prev.setdefault(ROW_SOURCES, [prev.get(ROW_SOURCE)])
+        if e.get(ROW_SOURCE) not in prev[ROW_SOURCES]:
+            prev[ROW_SOURCES].append(e.get(ROW_SOURCE))
         return
-    e["sources"] = [e.get("source")]
+    e[ROW_SOURCES] = [e.get(ROW_SOURCE)]
     entries[key] = e
 
 
@@ -169,10 +240,10 @@ class ProcessTree:
 
 
 def _stage_child_entry(entry: dict[str, Any]) -> bool:
-    argv = list(entry.get("argv") or [])
+    argv = list(entry.get(ROW_ARGV) or [])
     return (
         is_chain_launch_argv(argv)
-        or entry.get("source") == "other"
+        or row_is_other(entry)
         or effective_agent_name(argv) in AGENTS
     )
 
@@ -181,7 +252,7 @@ def _stage_descendant_rows(
     entry: dict[str, Any], agents: list[dict[str, Any]], tree: ProcessTree
 ) -> list[dict[str, Any]]:
     try:
-        pid = int(entry.get("pid"))
+        pid = int(entry.get(ROW_PID))
     except (TypeError, ValueError):
         return []
     rows: list[dict[str, Any]] = []
@@ -189,7 +260,7 @@ def _stage_descendant_rows(
         if row is entry:
             continue
         try:
-            row_pid = int(row.get("pid"))
+            row_pid = int(row.get(ROW_PID))
         except (TypeError, ValueError):
             continue
         if row_pid == pid or not _stage_child_entry(row):
@@ -215,7 +286,7 @@ def snapshot_chain_stage(
     """A launch.sh entry or a babysit-pr terminal with an agent/launch.sh row under its shell."""
     if is_chain_stage_entry(entry):
         return True
-    if entry.get("source") not in ("hc", "hc_shell") or not is_babysit_pr_terminal(entry):
+    if not row_is_hc(entry) or not is_babysit_pr_terminal(entry):
         return False
     tree = _stage_tree(tree)
     return bool(tree is not None and _stage_descendant_rows(entry, agents, tree))
@@ -224,15 +295,15 @@ def snapshot_chain_stage(
 def has_launch_stage_child(
     entry: dict[str, Any], agents: list[dict[str, Any]], tree: ProcessTree | None = None
 ) -> bool:
-    if entry.get("chain_launch_child") is True:
+    if entry.get(ROW_CHAIN_LAUNCH_CHILD) is True:
         return True
-    if entry.get("source") not in ("hc", "hc_shell") or not is_babysit_pr_terminal(entry):
+    if not row_is_hc(entry) or not is_babysit_pr_terminal(entry):
         return False
     tree = _stage_tree(tree)
     if tree is None:
         return False
     return any(
-        is_chain_launch_argv(list(row.get("argv") or []))
+        is_chain_launch_argv(list(row.get(ROW_ARGV) or []))
         for row in _stage_descendant_rows(entry, agents, tree)
     )
 
@@ -290,7 +361,7 @@ def _topmost_agent_below(
 
 
 def _is_hc_agent_row(entry: dict[str, Any]) -> bool:
-    return entry.get("source") == "hc" and entry.get("mode") in ("tui", "print")
+    return entry.get(ROW_SOURCE) == SOURCE_HC and entry.get(ROW_MODE) in ("tui", "print")
 
 
 def hc_agent_ownership(
@@ -302,10 +373,10 @@ def hc_agent_ownership(
     for entry in entries:
         if not _is_hc_agent_row(entry):
             continue
-        pid = _pid_int(entry.get("pid"))
+        pid = _pid_int(entry.get(ROW_PID))
         if pid is not None:
             owned.setdefault(pid, entry)
-        inner = resume_wrapper_argv(list(entry.get("argv") or []))
+        inner = resume_wrapper_argv(list(entry.get(ROW_ARGV) or []))
         if inner is None or pid is None:
             continue
         proc = _topmost_agent_below(tree, agent_procs, pid)
@@ -382,15 +453,16 @@ class LiveListError(Exception):
     """hc ls or hc get printed something that is not a terminal list or a terminal."""
 
 
-def ls_addresses(raw: str, strict: bool) -> list[str]:
+def ls_addresses(raw: str, mode: str = LIVE_READ_LENIENT) -> list[str]:
     """Terminal addresses from an hc ls --json body; an unparsable body is no terminals unless strict."""
+    read = parse_live_read_mode(mode)
     try:
         d = json.loads(raw)
     except json.JSONDecodeError:
         d = None
     terms = d.get("terminals") if isinstance(d, dict) else d
     if not isinstance(terms, list):
-        if strict:
+        if read.strict:
             raise LiveListError("hc ls printed unparsable output")
         return []
     out = []
@@ -401,16 +473,17 @@ def ls_addresses(raw: str, strict: bool) -> list[str]:
     return out
 
 
-def gets_map(dirpath: str, strict: bool, skip_finished: bool = False) -> dict[str, dict[str, Any]]:
+def gets_map(dirpath: str, mode: str = LIVE_READ_LENIENT) -> dict[str, dict[str, Any]]:
     """{address: hc get body} from upgrade_write_live_gets' dir: ls, then 1, 2, ... per address.
 
     An address without a body file ended before its hc get and is left out.
-    With skip_finished, so is an address whose body has state "finished"; a
-    body without state is live.
+    With strict-skip-ended, so is an address whose body has state "finished";
+    a body without state is live.
     """
+    read = parse_live_read_mode(mode)
     d = Path(dirpath)
     gets: dict[str, dict[str, Any]] = {}
-    for i, addr in enumerate(ls_addresses((d / "ls").read_text(encoding="utf-8"), strict), start=1):
+    for i, addr in enumerate(ls_addresses((d / "ls").read_text(encoding="utf-8"), read.name), start=1):
         body = d / str(i)
         if not body.exists():
             continue
@@ -420,10 +493,10 @@ def gets_map(dirpath: str, strict: bool, skip_finished: bool = False) -> dict[st
         except json.JSONDecodeError:
             t = None
         if not isinstance(t, dict):
-            if strict:
+            if read.strict:
                 raise LiveListError(f"hc get {addr} printed unparsable output")
             t = {}
-        if skip_finished and t.get("state") == "finished":
+        if read.skip_finished and t.get("state") == "finished":
             continue
         gets[addr] = t
     return gets
@@ -437,6 +510,122 @@ def load_live_gets(var: str) -> dict[str, dict[str, Any]]:
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     return json.loads(raw) if raw.strip() else {}
+
+
+def ls_entries(raw: str) -> list[dict[str, str]]:
+    """Terminal entries from an hc ls --json body; unparsable is a live-list error."""
+    try:
+        d = json.loads(raw)
+    except json.JSONDecodeError:
+        raise LiveListError("hc ls printed unparsable output") from None
+    terms = d.get("terminals") if isinstance(d, dict) else d
+    if not isinstance(terms, list):
+        raise LiveListError("hc ls printed unparsable output")
+    out: list[dict[str, str]] = []
+    for x in terms:
+        if isinstance(x, dict):
+            a = x.get("address")
+            if a:
+                out.append({"address": str(a), "name": str(x.get("name") or "")})
+        elif x:
+            out.append({"address": str(x), "name": ""})
+    return out
+
+
+def _load_old_live(path: str) -> dict[str, dict[str, Any]]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except OSError:
+        return {}
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def live_refresh_plan(
+    old_path: str, ls_path: str, need_path: str, wanted_name: str = ""
+) -> None:
+    """Write "index<TAB>address" lines for addresses needing an hc get.
+
+    An address is fetched only when it is new since the last read or holds the
+    wanted name.
+    """
+    old = _load_old_live(old_path)
+    entries = ls_entries(Path(ls_path).read_text(encoding="utf-8"))
+    lines: list[str] = []
+    for i, entry in enumerate(entries, start=1):
+        addr = entry["address"]
+        old_t = old.get(addr)
+        old_name = old_t.get("name") if isinstance(old_t, dict) else ""
+        if not isinstance(old_name, str):
+            old_name = ""
+        ls_name = entry.get("name") or ""
+        need = addr not in old
+        if wanted_name and (ls_name == wanted_name or old_name == wanted_name):
+            need = True
+        if need:
+            lines.append(f"{i}\t{addr}\n")
+    Path(need_path).write_text("".join(lines), encoding="utf-8")
+
+
+def live_refresh_merge(
+    old_path: str,
+    ls_path: str,
+    need_path: str,
+    get_dir: str,
+    out_path: str,
+    mode: str,
+) -> None:
+    """Merge fetched bodies onto the old live map in hc ls order."""
+    read = parse_live_read_mode(mode)
+    old = _load_old_live(old_path)
+    entries = ls_entries(Path(ls_path).read_text(encoding="utf-8"))
+    needed: dict[str, int] = {}
+    try:
+        need_lines = Path(need_path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        need_lines = []
+    for line in need_lines:
+        if not line.strip():
+            continue
+        idx, addr = line.split("\t", 1)
+        needed[addr] = int(idx)
+    strict = read.strict
+    skip_finished = read.skip_finished
+    gets: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        addr = entry["address"]
+        if addr in needed:
+            body_path = Path(get_dir) / str(needed[addr])
+            if not body_path.exists():
+                if skip_finished:
+                    continue
+                if strict:
+                    raise LiveListError(f"hc get {addr} failed")
+                gets[addr] = {}
+                continue
+            raw = body_path.read_text(encoding="utf-8")
+            try:
+                t = json.loads(raw) if raw.strip() else {}
+            except json.JSONDecodeError:
+                t = None
+            if not isinstance(t, dict):
+                if strict:
+                    raise LiveListError(f"hc get {addr} printed unparsable output")
+                t = {}
+            if skip_finished and t.get("state") == "finished":
+                continue
+            gets[addr] = t
+        else:
+            old_t = old.get(addr)
+            if isinstance(old_t, dict):
+                gets[addr] = old_t
+    Path(out_path).write_text(json.dumps(gets), encoding="utf-8")
 
 
 def _pid_int(value: Any) -> int | None:
@@ -462,28 +651,28 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         labels = labels_from_terminal(t)
         mode, resume = classify_argv(argv, program)
         pid = fg.get("pid") or t.get("pid")
-        status = str(t.get("status") or fg.get("status") or "")
+        status = status_state(t.get("status") or fg.get("status"))
         # Every hc terminal is an hc entry, whatever program it runs.
-        source = "hc_shell" if mode == "shell" else "hc"
         merge(
             entries,
-            {
-                "pid": pid,
-                "source": source,
-                "address": addr,
-                "name": name,
-                "cwd": cwd,
-                "argv": argv,
-                "labels": labels,
-                "resume_id": resume,
-                "mode": mode,
-                "status": status,
-                "created_ms": t.get("created_ms"),
-            },
+            hc_row(
+                RowBase(
+                    pid=pid,
+                    name=name,
+                    cwd=cwd,
+                    argv=argv,
+                    labels=labels,
+                    resume_id=resume,
+                    mode=mode,
+                ),
+                address=addr,
+                status=status,
+                created_ms=t.get("created_ms"),
+            ),
         )
 
     agent_procs = docker_top_agents(top_procs)
-    hc_entries = [e for e in entries.values() if e.get("source") in ("hc", "hc_shell")]
+    hc_entries = [e for e in entries.values() if row_is_hc(e)]
     hc_owned, absorbed = hc_agent_ownership(hc_entries, tree, agent_procs)
 
     # A chain stage outside hc is a shell process that cannot be revived; keep
@@ -492,21 +681,22 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
     for proc in top_procs:
         if proc["host_pid"] <= 1 or not is_chain_launch_argv(proc["argv"]):
             continue
-        if any(_pid_int(e.get("pid")) == proc["pid"] for e in entries.values()):
+        if any(_pid_int(e.get(ROW_PID)) == proc["pid"] for e in entries.values()):
             continue
         merge(
             entries,
-            {
-                "pid": proc["pid"],
-                "host_pid": proc["host_pid"],
-                "source": "other",
-                "name": None,
-                "cwd": os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                "argv": proc["argv"],
-                "labels": {},
-                "resume_id": None,
-                "mode": "shell",
-            },
+            other_row(
+                RowBase(
+                    pid=proc["pid"],
+                    name=None,
+                    cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                    argv=proc["argv"],
+                    labels={},
+                    resume_id=None,
+                    mode="shell",
+                ),
+                host_pid=proc["host_pid"],
+            ),
         )
 
     for s, pid, owner, kepler_agent in kepler_session_ownership(
@@ -515,8 +705,8 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         proc = s.get("process") or {}
         if owner is not None:
             # hc wins: this is the hc row, with the Kepler id kept for the record.
-            if not owner.get("kepler_id"):
-                owner["kepler_id"] = s.get("id")
+            if not owner.get(ROW_KEPLER_ID):
+                owner[ROW_KEPLER_ID] = s.get("id")
             continue
         if kepler_agent is not None:
             absorbed.add(kepler_agent["pid"])
@@ -524,103 +714,114 @@ def build_snapshot(container: str, stamp: str) -> dict[str, Any]:
         mode, resume = classify_argv(argv_s, s.get("adapterId"))
         merge(
             entries,
-            {
-                "pid": pid,
-                "source": "kepler",
-                "kepler_id": s.get("id"),
-                "name": s.get("adapterId"),
-                "cwd": proc.get("cwd") or "",
-                "argv": argv_s,
-                "labels": {},
-                "resume_id": resume,
-                "mode": mode,
-                "kepler_label": s.get("label"),
-            },
-            key_override=("kepler", s.get("id") or pid),
+            kepler_row(
+                RowBase(
+                    pid=pid,
+                    name=s.get("adapterId"),
+                    cwd=proc.get("cwd") or "",
+                    argv=argv_s,
+                    labels={},
+                    resume_id=resume,
+                    mode=mode,
+                ),
+                kepler_id=s.get("id"),
+                kepler_label=s.get("label"),
+            ),
+            key_override=(SOURCE_KEPLER, s.get("id") or pid),
         )
 
     for proc in agent_procs:
         pid = proc["pid"]
-        if any(e.get("pid") == pid for e in entries.values()):
+        if any(e.get(ROW_PID) == pid for e in entries.values()):
             continue
         if pid in absorbed:
             continue
         merge(
             entries,
-            {
-                **proc,
-                "source": "other",
-                "cwd": os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
-                "labels": {},
-            },
+            other_row(
+                RowBase(
+                    pid=proc["pid"],
+                    name=proc["name"],
+                    cwd=os.environ.get(f"UPGRADE_PROC_CWD_{proc['host_pid']}", ""),
+                    argv=proc["argv"],
+                    labels={},
+                    resume_id=proc["resume_id"],
+                    mode=proc["mode"],
+                ),
+                host_pid=proc["host_pid"],
+            ),
         )
 
     agents = list(entries.values())
     for entry in agents:
-        if entry.get("source") not in ("hc", "hc_shell"):
+        if not row_is_hc(entry):
             continue
-        if not is_babysit_pr_terminal(entry) or is_chain_launch_argv(list(entry.get("argv") or [])):
+        if not is_babysit_pr_terminal(entry) or is_chain_launch_argv(list(entry.get(ROW_ARGV) or [])):
             continue
         rows = _stage_descendant_rows(entry, agents, tree)
         if rows:
-            entry["chain_stage"] = True
-            if any(is_chain_launch_argv(list(row.get("argv") or [])) for row in rows):
-                entry["chain_launch_child"] = True
-    counts = {"kepler": 0, "hc": 0, "other": 0, "shells": 0}
+            entry[ROW_CHAIN_STAGE] = True
+            if any(is_chain_launch_argv(list(row.get(ROW_ARGV) or [])) for row in rows):
+                entry[ROW_CHAIN_LAUNCH_CHILD] = True
+    for entry in agents:
+        if not validate_snapshot_row(entry):
+            raise SnapshotError(f"snapshot row does not match the contract schema: {entry!r}")
+    counts = {SOURCE_KEPLER: 0, SOURCE_HC: 0, SOURCE_OTHER: 0, COUNT_SHELLS: 0}
     for a in agents:
-        src = a.get("source")
-        mode = a.get("mode")
-        if src == "kepler":
-            counts["kepler"] += 1
-        elif mode == "shell" or src == "hc_shell":
-            counts["shells"] += 1
-        elif src == "hc":
-            counts["hc"] += 1
+        src = a.get(ROW_SOURCE)
+        mode = a.get(ROW_MODE)
+        if src == SOURCE_KEPLER:
+            counts[SOURCE_KEPLER] += 1
+        elif mode == "shell" or src == SOURCE_HC_SHELL:
+            counts[COUNT_SHELLS] += 1
+        elif src == SOURCE_HC:
+            counts[SOURCE_HC] += 1
         else:
-            counts["other"] += 1
+            counts[SOURCE_OTHER] += 1
 
-    live_agents = counts["kepler"] + counts["hc"] + counts["other"]
-    return {
-        "container": container,
-        "stamp": stamp,
-        "counts": counts,
-        "live_agents": live_agents,
-        "agents": agents,
-    }
+    live_agents = counts[SOURCE_KEPLER] + counts[SOURCE_HC] + counts[SOURCE_OTHER]
+    return snapshot_document(container, stamp, counts, live_agents, agents)
 
 
 def snapshot_line(bk: str, snap: dict[str, Any]) -> str:
-    c = snap["counts"]
-    la = snap["live_agents"]
+    c = snap[DOC_COUNTS]
+    la = snap[DOC_LIVE_AGENTS]
     return (
-        f"snapshot: {la} live agent(s) (kepler {c['kepler']}, hc {c['hc']}, "
-        f"other {c['other']}) shells {c['shells']} -> {bk}"
+        f"snapshot: {la} live agent(s) ({SOURCE_KEPLER} {c[SOURCE_KEPLER]}, {SOURCE_HC} {c[SOURCE_HC]}, "
+        f"{SOURCE_OTHER} {c[SOURCE_OTHER]}) {COUNT_SHELLS} {c[COUNT_SHELLS]} -> {bk}"
     )
 
 
+def agents_txt(snap: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for a in snapshot_agents(snap):
+        labels = a.get(ROW_LABELS) or {}
+        sp = labels.get("herdr.space", "-")
+        tab = labels.get("herdr.tab", "-")
+        argv = " ".join(a.get(ROW_ARGV) or [])
+        lines.append(
+            f"{a.get(ROW_ADDRESS, '-')}\t{a.get(ROW_NAME, '-')}\tpid={a.get(ROW_PID)}\t"
+            f"mode={a.get(ROW_MODE)}\tresume={a.get(ROW_RESUME_ID) or '-'}\t"
+            f"herdr.space={sp}\therdr.tab={tab}\t"
+            f"cwd={a.get(ROW_CWD, '')}\targv={argv}\n"
+        )
+    return "".join(lines)
+
+
 def write_agents_txt(path: str, snap: dict[str, Any]) -> None:
+    text = agents_txt(snap)
     with open(path, "w", encoding="utf-8") as f:
-        for a in snap.get("agents", []):
-            labels = a.get("labels") or {}
-            sp = labels.get("herdr.space", "-")
-            tab = labels.get("herdr.tab", "-")
-            argv = " ".join(a.get("argv") or [])
-            f.write(
-                f"{a.get('address', '-')}\t{a.get('name', '-')}\tpid={a.get('pid')}\t"
-                f"mode={a.get('mode')}\tresume={a.get('resume_id') or '-'}\t"
-                f"herdr.space={sp}\therdr.tab={tab}\t"
-                f"cwd={a.get('cwd', '')}\targv={argv}\n"
-            )
+        f.write(text)
 
 
 def relaunch_cmd(container: str, user: str, a: dict[str, Any], snap_agents: list[dict[str, Any]]) -> str:
     """The docker exec line that relaunches a as the instance's dev user, runnable as printed."""
     agents = list(snap_agents)
     agent = dict(a)
-    if not agent.get("mode"):
-        mode, _ = classify_argv(list(agent.get("argv") or []), agent.get("name"))
-        agent["mode"] = mode
-    base = basename_cmd(list(agent.get("argv") or []))
+    if not agent.get(ROW_MODE):
+        mode, _ = classify_argv(list(agent.get(ROW_ARGV) or []), agent.get(ROW_NAME))
+        agent[ROW_MODE] = mode
+    base = basename_cmd(list(agent.get(ROW_ARGV) or []))
     if base in AGENTS:
         agent.setdefault("agent", base)
     parts = prepare_hc_run_argv(agents, agent, outlive=True)
@@ -638,15 +839,15 @@ def unrevivable_issues(
     tmp_argv_paths: list[str],
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    agents = snap.get("agents", [])
+    agents = snapshot_agents(snap)
     tree = _stage_tree()
     for a in agents:
-        cwd = a.get("cwd") or ""
-        argv = list(a.get("argv") or [])
+        cwd = a.get(ROW_CWD) or ""
+        argv = list(a.get(ROW_ARGV) or [])
         chain_stage = snapshot_chain_stage(a, agents, tree)
         if cwd and not cwd_ok.get(cwd, True):
             issues.append({"kind": "missing_cwd", "entry": a, "detail": f"cwd missing: {cwd}"})
-        if a.get("mode") == "print":
+        if a.get(ROW_MODE) == "print":
             issues.append(
                 {
                     "kind": "print_job",
@@ -659,7 +860,7 @@ def unrevivable_issues(
         # report the launch row that names the stage process.
         covered_by_launch = (
             chain_stage
-            and a.get("source") in ("hc", "hc_shell")
+            and row_is_hc(a)
             and not is_chain_launch_argv(argv)
             and has_launch_stage_child(a, agents, tree)
         )
@@ -671,7 +872,7 @@ def unrevivable_issues(
                     "detail": f"chain stage (not revived): {' '.join(argv)}",
                 }
             )
-        if a.get("source") == "other" and not chain_stage:
+        if row_is_other(a) and not chain_stage:
             argv_s = " ".join(argv)
             issues.append(
                 {
@@ -680,13 +881,13 @@ def unrevivable_issues(
                     "detail": f"bare agent process (not under hc or kepler-server): {argv_s}",
                 }
             )
-        if a.get("source") in ("hc", "hc_shell") and a.get("mode") != "print":
+        if row_is_hc(a) and a.get(ROW_MODE) != "print":
             try:
                 launch_argv_plan(a)
             except LaunchArgvError as e:
                 issues.append({"kind": "uncertain_prompt", "entry": a, "detail": str(e)})
             else:
-                conflict = continue_conflict_reason(a, snap.get("agents", []))
+                conflict = continue_conflict_reason(a, agents)
                 if conflict:
                     issues.append({"kind": "continue_conflict", "entry": a, "detail": conflict})
     for path in tmp_handoffs:
@@ -744,19 +945,19 @@ def deploy_hc_report() -> dict[str, Any]:
         pid = _pid_int(fg.get("pid") or t.get("pid"))
         hc_entries.append(
             {
-                "pid": pid,
-                "argv": argv,
-                "source": "hc_shell" if mode == "shell" else "hc",
-                "mode": mode,
+                ROW_PID: pid,
+                ROW_ARGV: argv,
+                ROW_SOURCE: hc_source(mode),
+                ROW_MODE: mode,
             }
         )
         terminals.append(
             {
-                "address": addr,
-                "name": t.get("name") or "",
-                "labels": labels,
-                "cwd": terminal_cwd(t),
-                "argv": argv,
+                ROW_ADDRESS: addr,
+                ROW_NAME: t.get("name") or "",
+                ROW_LABELS: labels,
+                ROW_CWD: terminal_cwd(t),
+                ROW_ARGV: argv,
             }
         )
 
@@ -782,19 +983,47 @@ def deploy_hc_report() -> dict[str, Any]:
     )
 
     return {
-        "labeled": labeled,
-        "live_agents": live_agents,
-        "bare_agents": bare_agents,
-        "kepler_live": kepler_live,
-        "chain_stages": chain_stages,
-        "terminals": terminals,
+        REPORT_LABELED: labeled,
+        REPORT_LIVE_AGENTS: live_agents,
+        REPORT_BARE_AGENTS: bare_agents,
+        REPORT_KEPLER_LIVE: kepler_live,
+        REPORT_CHAIN_STAGES: chain_stages,
+        REPORT_TERMINALS: terminals,
     }
+
+
+def deploy_report_needs_guard(report: dict[str, Any]) -> bool:
+    return bool(
+        report.get(REPORT_LABELED)
+        or report.get(REPORT_LIVE_AGENTS, 0) > 0
+        or report.get(REPORT_BARE_AGENTS, 0) > 0
+        or report.get(REPORT_KEPLER_LIVE, 0) > 0
+        or report.get(REPORT_CHAIN_STAGES, 0) > 0
+    )
+
+
+def deploy_report_block_lines(report: dict[str, Any]) -> list[str]:
+    lines = [
+        "deploy: refusing recreate without a fresh upgrade snapshot for this container",
+        "deploy: snapshot must include hc terminals with labels and live agent counts",
+    ]
+    for t in report.get(REPORT_TERMINALS, []):
+        lb = t.get(ROW_LABELS) or {}
+        lab = ",".join("%s=%s" % (k, v) for k, v in sorted(lb.items()) if v)
+        argv = " ".join(t.get(ROW_ARGV) or [])
+        addr = t.get(ROW_ADDRESS) or "-"
+        name = t.get(ROW_NAME) or "-"
+        cwd = t.get(ROW_CWD) or ""
+        lines.append(
+            "  terminal %s name=%s labels=%s cwd=%s argv=%s" % (addr, name, lab or "-", cwd, argv)
+        )
+    return lines
 
 
 def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
     paths: set[str] = set()
-    for a in snap.get("agents", []):
-        for part in a.get("argv") or []:
+    for a in snapshot_agents(snap):
+        for part in a.get(ROW_ARGV) or []:
             for m in re.findall(r"/tmp/[^\s\"']+", str(part)):
                 m = m.rstrip(".,;:)]}>`")
                 if m:
@@ -802,9 +1031,57 @@ def argv_tmp_paths(snap: dict[str, Any]) -> list[str]:
     return sorted(paths)
 
 
+def _fail(command: str, cause: object) -> NoReturn:
+    sys.exit(f"upgrade_snapshot.py {command}: {cause}")
+
+
+def _read_json(command: str, source: str | None = None) -> Any:
+    """JSON from a file path, or stdin when source is None or '-'."""
+    try:
+        raw = sys.stdin.read() if source in (None, "-") else Path(source).read_text(encoding="utf-8")
+        return json.loads(raw)
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
+        _fail(command, e)
+
+
+def _snapshot_rows(command: str, source: str | None = None) -> list[dict[str, Any]]:
+    """Validated agent rows from a snapshot document (stdin unless source is given)."""
+    snap = _read_json(command, source)
+    if not validate_snapshot_document(snap):
+        _fail(command, "snapshot is not an object with an agents list")
+    rows = snapshot_agents(snap)
+    if not all(isinstance(row, dict) for row in rows):
+        _fail(command, "snapshot agent row is not an object")
+    return rows
+
+
+def _json_object(command: str, value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        _fail(command, "expected a JSON object")
+    return value
+
+
+def _json_object_list(command: str, value: Any, expected: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        _fail(command, expected)
+    return value
+
+
+def _one_arg(command: str, spec: str) -> str:
+    if len(sys.argv) != 3:
+        sys.exit(f"usage: upgrade_snapshot.py {command} {spec}")
+    return sys.argv[2]
+
+
 def main() -> None:
     if len(sys.argv) < 2:
-        sys.exit("usage: upgrade_snapshot.py build|line|txt|issues|argv-tmp <args>")
+        sys.exit(
+            "usage: upgrade_snapshot.py build|line|txt|issues|argv-tmp|kepler-csv|"
+            "validate-hc-get|validate-kepler|validate-snapshot|validate-issues|"
+            "snapshot-cwds|cwd-ok-json|copy-issue-rows|cwd-main-map|"
+            "snapshot-matches-container|snapshot-stamp|deploy-report-needs-guard|"
+            "deploy-report-block <args>"
+        )
     cmd = sys.argv[1]
     if cmd == "build":
         container = sys.argv[2]
@@ -815,31 +1092,52 @@ def main() -> None:
             sys.exit(str(e))
         print(json.dumps(snap, indent=2, sort_keys=True))
     elif cmd == "line":
-        bk = sys.argv[2]
-        snap = json.load(sys.stdin)
-        print(snapshot_line(bk, snap))
+        bk = _one_arg(cmd, "<backup-dir>")
+        try:
+            print(snapshot_line(bk, _read_json(cmd)))
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
     elif cmd == "txt":
-        path = sys.argv[2]
-        snap = json.load(sys.stdin)
-        write_agents_txt(path, snap)
+        path = _one_arg(cmd, "<out-file>")
+        snap = _read_json(cmd)
+        try:
+            write_agents_txt(path, snap)
+        except (OSError, UnicodeError, ValueError, TypeError, AttributeError) as e:
+            _fail(cmd, e)
     elif cmd == "argv-tmp":
-        snap = json.load(sys.stdin)
-        for p in argv_tmp_paths(snap):
-            print(p)
+        try:
+            for p in argv_tmp_paths(_read_json(cmd)):
+                print(p)
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
     elif cmd == "top-pids":
         for proc in docker_top_processes():
             print(proc["host_pid"])
     elif cmd in ("ls-addresses", "gets-map"):
-        mode = sys.argv[3] if len(sys.argv) > 3 else ""
-        strict = mode in ("strict", "strict-skip-ended")
+        # A missing mode argument keeps the historical lenient default; an
+        # explicit mode is validated by the contract owner.
+        mode = sys.argv[3] if len(sys.argv) > 3 else LIVE_READ_LENIENT
         try:
             if cmd == "ls-addresses":
                 with open(sys.argv[2], encoding="utf-8") as f:
-                    for a in ls_addresses(f.read(), strict):
+                    for a in ls_addresses(f.read(), mode):
                         print(a)
             else:
-                print(json.dumps(gets_map(sys.argv[2], strict, mode == "strict-skip-ended")))
+                print(json.dumps(gets_map(sys.argv[2], mode)))
+        except (LiveReadModeError, LiveListError) as e:
+            sys.exit(str(e))
+    elif cmd == "live-refresh-plan":
+        wanted = sys.argv[5] if len(sys.argv) > 5 else ""
+        try:
+            live_refresh_plan(sys.argv[2], sys.argv[3], sys.argv[4], wanted)
         except LiveListError as e:
+            sys.exit(str(e))
+    elif cmd == "live-refresh-merge":
+        try:
+            live_refresh_merge(
+                sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
+            )
+        except (LiveReadModeError, LiveListError) as e:
             sys.exit(str(e))
     elif cmd == "layout-doc":
         # layout-doc <out> -- <hc connect argv...>: the layout document to <out>.
@@ -856,12 +1154,142 @@ def main() -> None:
     elif cmd == "deploy-report":
         print(json.dumps(deploy_hc_report(), indent=2, sort_keys=True))
     elif cmd == "issues":
+        if len(sys.argv) != 5:
+            sys.exit("usage: upgrade_snapshot.py issues <container> <stamp> <user>")
         container, stamp, user = sys.argv[2:5]
-        snap = json.load(sys.stdin)
-        cwd_ok = json.loads(os.environ.get("UPGRADE_CWD_OK_JSON", "{}"))
-        handoffs = [ln for ln in os.environ.get("UPGRADE_TMP_HANDOFFS", "").splitlines() if ln.strip()]
-        argv_paths = [ln for ln in os.environ.get("UPGRADE_TMP_ARGV", "").splitlines() if ln.strip()]
-        print(json.dumps(unrevivable_issues(snap, container, user, stamp, cwd_ok, handoffs, argv_paths), indent=2))
+        try:
+            snap = _read_json(cmd)
+            cwd_ok = json.loads(os.environ.get("UPGRADE_CWD_OK_JSON", "{}"))
+            handoffs = [ln for ln in os.environ.get("UPGRADE_TMP_HANDOFFS", "").splitlines() if ln.strip()]
+            argv_paths = [ln for ln in os.environ.get("UPGRADE_TMP_ARGV", "").splitlines() if ln.strip()]
+            print(json.dumps(
+                unrevivable_issues(snap, container, user, stamp, cwd_ok, handoffs, argv_paths),
+                indent=2,
+            ))
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
+    elif cmd == "kepler-csv":
+        path = _one_arg(cmd, "<snapshot-file>")
+        try:
+            agents = _snapshot_rows(cmd, path)
+            raw = sys.stdin.read()
+            sessions = [] if not raw.strip() else json.loads(raw)
+            if not isinstance(sessions, list) or not all(isinstance(s, dict) for s in sessions):
+                raise ValueError("kepler sessions must be a JSON list of objects")
+            excluded = set()
+            for a in agents:
+                if row_is_hc(a) and a.get(ROW_KEPLER_ID):
+                    excluded.add(str(a[ROW_KEPLER_ID]))
+            rows = []
+            for s in sessions:
+                if not s.get("process"):
+                    continue
+                try:
+                    sid, adapter, state = s["id"], s["adapterId"], s["state"]
+                except KeyError as e:
+                    raise ValueError(f"kepler session missing field {e.args[0]!r}") from None
+                label = (s.get("label") or "").replace(",", " ")
+                if str(sid) not in excluded:
+                    rows.append((sid, adapter, state, label))
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as e:
+            _fail(cmd, e)
+        print("id,adapter,state,label")
+        for row in rows:
+            print(*row, sep=",")
+    elif cmd == "validate-hc-get":
+        _json_object(cmd, _read_json(cmd, _one_arg(cmd, "<file>")))
+    elif cmd == "validate-kepler":
+        body = _read_json(cmd, _one_arg(cmd, "<file>"))
+        _json_object_list(cmd, body, "expected a JSON list of session objects")
+    elif cmd == "validate-snapshot":
+        args = sys.argv[2:]
+        if len(args) > 1:
+            sys.exit("usage: upgrade_snapshot.py validate-snapshot [<file>|-]")
+        snap = _read_json(cmd, args[0] if args else "-")
+        if not validate_snapshot_document(snap):
+            _fail(cmd, "expected a JSON object with an agents list")
+    elif cmd == "validate-issues":
+        issues = _read_json(cmd, _one_arg(cmd, "<file>"))
+        _json_object_list(cmd, issues, "expected a JSON list of issue objects")
+    elif cmd == "snapshot-cwds":
+        args = sys.argv[2:]
+        if args not in ([], ["--unique"]):
+            sys.exit("usage: upgrade_snapshot.py snapshot-cwds [--unique]")
+        try:
+            cwds = []
+            for a in _snapshot_rows(cmd):
+                cwd = a.get(ROW_CWD) or ""
+                if cwd:
+                    cwds.append(cwd)
+            if args == ["--unique"]:
+                cwds = list(dict.fromkeys(cwds))
+        except (UnicodeError, ValueError, TypeError, AttributeError) as e:
+            _fail(cmd, e)
+        for cwd in cwds:
+            print(cwd)
+    elif cmd == "cwd-ok-json":
+        path = _one_arg(cmd, "<cwd-file>")
+        out: dict[str, bool] = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                for lineno, line in enumerate(f, 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    if "\t" not in line:
+                        raise ValueError(f"line {lineno} is not cwd<TAB>0|1: {line!r}")
+                    cwd, ok = line.split("\t", 1)
+                    out[cwd] = ok == "1"
+            print(json.dumps(out))
+        except (OSError, UnicodeError, ValueError) as e:
+            _fail(cmd, e)
+    elif cmd == "copy-issue-rows":
+        try:
+            issues = _json_object_list(
+                cmd, _read_json(cmd), "expected a JSON list of issue objects"
+            )
+            rows = []
+            for i in issues:
+                if i.get("old") and i.get("new"):
+                    rows.append((i.get("kind") or "") + "\t" + i["old"] + "\t" + i["new"])
+        except (UnicodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            _fail(cmd, e)
+        for row in rows:
+            print(row)
+    elif cmd == "snapshot-matches-container":
+        if len(sys.argv) != 4:
+            sys.exit("usage: upgrade_snapshot.py snapshot-matches-container <file> <container>")
+        snap = _json_object(cmd, _read_json(cmd, sys.argv[2]))
+        if not validate_snapshot_document(snap):
+            sys.exit(1)
+        sys.exit(0 if snap.get(DOC_CONTAINER) == sys.argv[3] and snapshot_agents(snap) else 1)
+    elif cmd == "snapshot-stamp":
+        if len(sys.argv) != 4:
+            sys.exit("usage: upgrade_snapshot.py snapshot-stamp <file> <default>")
+        snap = _json_object(cmd, _read_json(cmd, sys.argv[2]))
+        print(snap.get(DOC_STAMP) or sys.argv[3])
+    elif cmd == "deploy-report-needs-guard":
+        path = _one_arg(cmd, "<report-file>")
+        try:
+            report = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            sys.exit(2)
+        if not isinstance(report, dict):
+            sys.exit(2)
+        try:
+            needed = deploy_report_needs_guard(report)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            sys.exit(2)
+        sys.exit(0 if needed else 1)
+    elif cmd == "deploy-report-block":
+        report = _json_object(cmd, _read_json(cmd, _one_arg(cmd, "<report-file>")))
+        for line in deploy_report_block_lines(report):
+            print(line)
+    elif cmd == "cwd-main-map":
+        a = sys.argv[2:]
+        if len(a) % 2:
+            sys.exit("upgrade_snapshot.py cwd-main-map: odd number of arguments (expected cwd/main pairs)")
+        print(json.dumps(dict(zip(a[::2], a[1::2]))))
     else:
         sys.exit(f"unknown command {cmd}")
 

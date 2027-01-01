@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveApiToken } from './api-token.mjs';
+import { mirrorReadToken, resolveApiTokens } from './api-token.mjs';
 import { atomicWriteFile } from './atomic-write.mjs';
 import { importDeployEnv } from './deploy-import.mjs';
 import { readRevision, writeMeta } from './meta.mjs';
@@ -27,6 +27,34 @@ import { validateSessionEnvValue } from './validation.mjs';
 
 export const DEFAULT_ENTRYPOINT = DEFAULTS.entrypoint;
 export const DEFAULT_SESSION_ENV_FILE = DEFAULTS.sessionEnvFile;
+
+const TOOLCHAIN_SKILL_VAR = 'PONYTAIL_SKILL_PATH';
+
+// Plain parse of the record's quoted KEY="value" lines (the Dockerfile's
+// printf '%s="%s"\n' form); no shell per publish.
+function readToolchainValue(recordPath) {
+  let text;
+  try {
+    text = fs.readFileSync(recordPath, 'utf8');
+  } catch {
+    return '';
+  }
+  let value = '';
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith(`${TOOLCHAIN_SKILL_VAR}=`)) continue;
+    const raw = line.slice(TOOLCHAIN_SKILL_VAR.length + 1);
+    if (
+      raw.length >= 2
+      && ((raw.startsWith('"') && raw.endsWith('"'))
+        || (raw.startsWith("'") && raw.endsWith("'")))
+    ) {
+      value = raw.slice(1, -1);
+    } else {
+      value = raw;
+    }
+  }
+  return value;
+}
 
 export function extractAgentKeys(entrypointPath) {
   const marker = 'AGENT_ENV_VARS="';
@@ -101,16 +129,26 @@ export function deployValuesFrom(entrypoint, env, log = defaultLog) {
   return deployValues;
 }
 
-function unmanagedEntries({ entrypoint, env, managed, maxLine, log }) {
+// Base entries shared by the normal and corrupt-DB writers: unmanaged deploy
+// values from the entrypoint whitelist plus the image-owned toolchain skill path.
+function baseEnvEntries({ entrypoint, env, managed, maxLine, log, toolchainFile }) {
   const entries = new Map();
   appendEntries(entries, deployValuesFrom(entrypoint, env, log), managed, true, maxLine, log);
+  // Image-owned: only the toolchain record sets the skill path; a deploy value
+  // with the same name is dropped even when the record is missing or empty.
+  entries.delete(TOOLCHAIN_SKILL_VAR);
+  const recordPath = env.DEV_SERVER_TOOLCHAIN || toolchainFile || DEFAULTS.toolchainFile;
+  const skillPath = readToolchainValue(recordPath);
+  if (skillPath !== '') {
+    appendEntries(entries, { [TOOLCHAIN_SKILL_VAR]: skillPath }, managed, false, maxLine, log);
+  }
   return entries;
 }
 
-// Reusable synchronous writer for an already-open DB: unmanaged deploy values
-// from the entrypoint whitelist plus DB published settings/keys, written
-// atomically; published_revision is set only after the session env write
-// succeeds, then the status file is updated. Never throws.
+// Reusable synchronous writer for an already-open DB: base env entries plus DB
+// published settings/keys, written atomically; published_revision is set only
+// after the session env write succeeds, then the status file is updated. Never
+// throws.
 export function publishSessionEnv({
   db,
   env = process.env,
@@ -157,10 +195,17 @@ export function publishSessionEnv({
   };
 
   try {
-    const entries = unmanagedEntries({ entrypoint, env: envObj, managed, maxLine, log: logFn });
+    const entries = baseEnvEntries({
+      entrypoint,
+      env: envObj,
+      managed,
+      maxLine,
+      log: logFn,
+      toolchainFile: options?.toolchainFile,
+    });
     appendEntries(entries, publishedVariables(db), managed, false, maxLine, logFn);
     try {
-      atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
+      atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o711 });
     } catch (err) {
       return recordFailure(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
     }
@@ -187,10 +232,11 @@ export function publishSessionEnv({
 // session env. The entries keep their own exit codes.
 //
 // The corrupt-database divergence is deliberate and lives here: the boot
-// writer writes unmanaged deploy values (never managed names) plus the status
-// file and exits 0 so SSH can start; the API writes the status file only and
-// keeps serving degraded endpoints. An unavailable token stops only the API
-// (nonzero exit); the boot writer tolerates it and still publishes.
+// writer writes unmanaged deploy values and the image-owned skill path (never
+// managed names) plus the status file and exits 0 so SSH can start; the API
+// writes the status file only and keeps serving degraded endpoints. An
+// unavailable token stops only the API (nonzero exit); the boot writer
+// tolerates it and still publishes.
 export function runBootSequence({
   argv = process.argv.slice(2),
   env = process.env,
@@ -210,14 +256,18 @@ export function runBootSequence({
   const { entrypoint, sessionEnvFile, maxLine, volumeRoot: root } = options;
 
   let token = null;
+  let readToken = null;
   let tokenProblem = null;
   try {
-    token = resolveApiToken({ volumeRoot: root, env: deployEnv });
+    const resolved = resolveApiTokens({ volumeRoot: root, env: deployEnv });
+    mirrorReadToken(resolved.read, { file: options.readTokenMirrorFile });
+    token = resolved.admin;
+    readToken = resolved.read;
   } catch (err) {
     tokenProblem = sanitizeReason(err);
     if (entry === 'api') {
       logFn(tokenProblem);
-      return { stage: 'token', problem: tokenProblem, options, token: null };
+      return { stage: 'token', problem: tokenProblem, options, token: null, readToken: null };
     }
     logFn(`API token unavailable: ${tokenProblem}`);
   }
@@ -227,15 +277,15 @@ export function runBootSequence({
     const problem = opened.problem;
     logFn(problem);
     if (entry === 'boot-writer') {
-      const entries = unmanagedEntries({
+      const entries = baseEnvEntries({
         entrypoint,
-        env: deployEnv,
+        env: { ...deployEnv, DEV_SERVER_TOOLCHAIN: options.toolchainFile },
         managed: managedEnvNames(),
         maxLine,
         log: logFn,
       });
       try {
-        atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o700 });
+        atomicWriteFile(sessionEnvFile, renderEnv(entries), { mode: 0o600, dirMode: 0o711 });
       } catch (err) {
         logFn(`session env write failed at ${sessionEnvFile}: ${sanitizeReason(err)}`);
       }
@@ -250,6 +300,7 @@ export function runBootSequence({
       problem,
       options,
       token,
+      readToken,
       tokenProblem,
       opened,
       published: null,
@@ -271,6 +322,7 @@ export function runBootSequence({
       problem: published.problem ?? null,
       options,
       token,
+      readToken,
       tokenProblem,
       opened,
       published,

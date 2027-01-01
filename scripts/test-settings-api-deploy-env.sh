@@ -14,6 +14,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 FIX="$(mktemp -d /tmp/test-settings-api-deploy-env.XXXXXX)"
+unset DEVSERVER_API_READ_TOKEN 2>/dev/null || true
 pass=0; fail=0
 ok()  { echo "PASS: $1"; pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; fail=$((fail+1)); }
@@ -61,6 +62,7 @@ const cliOptions = runtime.parseRuntimeOptions([
   '--session-env-file', '/cli/env',
   '--status-file', '/cli/status.json',
   '--max-line', '8191',
+  '--toolchain-file', '/cli/toolchain',
 ]);
 const out = runtime.buildRuntimeEnv(
   { ...poison, GH_TOKEN: 'gh-fixture-476', SESSION_ENV_MAX_LINE: '64' },
@@ -71,12 +73,14 @@ for (const key of [...seams.TEST_SEAM_ENV_KEYS, ...newSeams]) {
 }
 assert.equal(out.GH_TOKEN, 'gh-fixture-476', 'unmanaged deploy value was dropped');
 assert.equal(out.SESSION_ENV_MAX_LINE, '8191', 'CLI --max-line did not override deploy env');
+assert.equal(out.DEV_SERVER_TOOLCHAIN, '/cli/toolchain', 'CLI --toolchain-file did not set the toolchain record');
 const deployKnobOut = runtime.buildRuntimeEnv(
-  { SESSION_ENV_MAX_LINE: '64', GH_TOKEN: 'gh-fixture-476' },
+  { SESSION_ENV_MAX_LINE: '64', GH_TOKEN: 'gh-fixture-476', DEV_SERVER_TOOLCHAIN: '/poison/toolchain' },
   runtime.parseRuntimeOptions([])
 );
 assert.equal(deployKnobOut.SESSION_ENV_MAX_LINE, '64', 'deploy-env SESSION_ENV_MAX_LINE was dropped');
 assert.equal(deployKnobOut.GH_TOKEN, 'gh-fixture-476', 'unmanaged deploy value was dropped');
+assert.equal(deployKnobOut.DEV_SERVER_TOOLCHAIN, '/etc/dev-server-toolchain', 'deploy-env toolchain seam was not dropped');
 NODE
 RUNTIME_LOG="$FIX/runtime-seams.log"
 "$NODE_BIN" "$FIX/runtime-seams.mjs" "$DIR" > "$RUNTIME_LOG" 2>&1
@@ -96,9 +100,15 @@ for tool in opencode pi grok claude copilot hermes codex; do
 done
 printf '9.9.9-cli\n' > "$FIX/version"
 printf '0.0.0-deploy-env\n' > "$FIX/evil-fixtures/version"
+CLI_TOOLCHAIN="$FIX/cli/toolchain.env"
+CLI_PONYTAIL='/opt/ponytail/.claude/skills/ponytail/SKILL.md'
+printf '%s\n' 'PLAYWRIGHT_BROWSERS_PATH="/opt/ms-playwright"' \
+  "PONYTAIL_SKILL_PATH=\"$CLI_PONYTAIL\"" > "$CLI_TOOLCHAIN"
+printf '%s\n' 'PONYTAIL_SKILL_PATH="/deploy-env-poison/SKILL.md"' \
+  > "$FIX/evil-fixtures/toolchain"
 cat > "$FIX/entrypoint.sh" <<'SH'
 #!/bin/sh
-AGENT_ENV_VARS="GH_TOKEN PI_MODEL"
+AGENT_ENV_VARS="GH_TOKEN PI_MODEL PONYTAIL_SKILL_PATH"
 SH
 cat > "$FIX/evil-fixtures/entrypoint.sh" <<'SH'
 #!/bin/sh
@@ -132,6 +142,7 @@ deploy_env_poison() {
   printf '%s\n' \
     "DEVSERVER_HOME=$FIX/evil/volume" \
     "DEVSERVER_VERSION_FILE=$FIX/evil-fixtures/version" \
+    "DEV_SERVER_TOOLCHAIN=$FIX/evil-fixtures/toolchain" \
     "SESSION_ENV_FILE=$FIX/evil/session-env" \
     "SESSION_ENV_STATE=$FIX/evil/session-state.json" \
     "HC_REFRESH_LOCK_FILE=$FIX/evil/hc-refresh-v2.lock" \
@@ -179,6 +190,7 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   DEVSERVER_API_TOKEN="$TOKEN" \
   GH_TOKEN="$GH_VALUE" \
   PI_MODEL=pi-fixture-476 \
+  PONYTAIL_SKILL_PATH="$FIX/evil/deploy-SKILL.md" \
   DEV_ENV_AGENT_GRILL=opencode \
   DEV_ENV_PROVIDER_GRILL=opencode-go \
   OPENAI_API_KEY=sk-fixture476-imported \
@@ -192,11 +204,13 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --session-env-state "$FIX/cli/server-state.json" \
   --hc-refresh-lock-file "$FIX/cli/server-refresh.lock" \
   --status-file "$FIX/cli/server-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   --models-dev-url "http://127.0.0.1:$MODELS_PORT/api.json" \
   --cache-ttl-ms 60000 \
   --cli-timeout-ms 300 \
   --models-dev-timeout-ms 300 \
   --max-line 8191 \
+  --toolchain-file "$CLI_TOOLCHAIN" \
   --test-harness --hc-binary "$FIX/hc-stub" \
   --verify-env-file "$FIX/cli/hc-verify.env" \
   >"$SERVER_LOG" 2>&1 &
@@ -228,8 +242,10 @@ else
     || bad "PUT key code=$code body=$(head -c 300 "$FIX/put.body" 2>/dev/null)"
   grep -qxF -- "GH_TOKEN=$GH_VALUE" "$FIX/cli/server-env" 2>/dev/null \
     && grep -qxF -- "OPENAI_API_KEY=$KEY_FIXTURE" "$FIX/cli/server-env" \
+    && grep -qxF -- "PONYTAIL_SKILL_PATH=$CLI_PONYTAIL" "$FIX/cli/server-env" \
+    && ! grep -qF -- 'deploy-SKILL.md' "$FIX/cli/server-env" \
     && ! grep -q '^EVIL_ONLY=' "$FIX/cli/server-env" \
-    && ok "session env written to the CLI path from the CLI entrypoint with unmanaged GH_TOKEN" \
+    && ok "session env written to the CLI path from the CLI entrypoint with unmanaged GH_TOKEN and CLI toolchain record" \
     || bad "CLI session env missing expected values: $(head -c 400 "$FIX/cli/server-env" 2>/dev/null)"
   [ -f "$FIX/cli/server-status.json" ] \
     && jq -e '.ok == true and .version == "9.9.9-cli"' "$FIX/cli/server-status.json" >/dev/null 2>&1 \
@@ -261,6 +277,7 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   DEVSERVER_API_TOKEN="$TOKEN" \
   GH_TOKEN="$GH_VALUE" \
   PI_MODEL=pi-fixture-476 \
+  PONYTAIL_SKILL_PATH="$FIX/evil/deploy-SKILL.md" \
   DEV_ENV_AGENT_GRILL=opencode \
   DEV_ENV_PROVIDER_GRILL=opencode-go \
   OPENAI_API_KEY=sk-fixture476-imported \
@@ -270,7 +287,9 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --entrypoint "$FIX/entrypoint.sh" \
   --session-env-file "$FIX/cli/publish-env" \
   --status-file "$FIX/cli/publish-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
   --max-line 8191 \
+  --toolchain-file "$CLI_TOOLCHAIN" \
   >"$FIX/publish.log" 2>&1
 rc=$?
 [ "$rc" -eq 0 ] \
@@ -278,8 +297,10 @@ rc=$?
   || bad "boot writer exit $rc: $(head -c 400 "$FIX/publish.log" 2>/dev/null)"
 grep -qxF -- "GH_TOKEN=$GH_VALUE" "$FIX/cli/publish-env" 2>/dev/null \
   && grep -qxF -- 'PI_MODEL=pi-fixture-476' "$FIX/cli/publish-env" \
+  && grep -qxF -- "PONYTAIL_SKILL_PATH=$CLI_PONYTAIL" "$FIX/cli/publish-env" \
+  && ! grep -qF -- 'deploy-SKILL.md' "$FIX/cli/publish-env" \
   && ! grep -q '^EVIL_ONLY=' "$FIX/cli/publish-env" \
-  && ok "boot writer uses the CLI entrypoint whitelist and CLI session env path" \
+  && ok "boot writer uses the CLI entrypoint whitelist, toolchain record and CLI session env path" \
   || bad "CLI publish env mismatch: $(head -c 400 "$FIX/cli/publish-env" 2>/dev/null)"
 [ -f "$FIX/cli/publish-status.json" ] \
   && jq -e '.ok == true and .version == "9.9.9-cli"' "$FIX/cli/publish-status.json" >/dev/null 2>&1 \
@@ -303,11 +324,14 @@ env \
   --entrypoint "$FIX/entrypoint.sh" \
   --session-env-file "$KNOB_ENV" \
   --status-file "$KNOB_STATUS" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
+  --toolchain-file "$CLI_TOOLCHAIN" \
   >"$KNOB_LOG" 2>&1
 rc=$?
 [ "$rc" -eq 0 ] \
   && grep -qxF -- 'GH_TOKEN=gh-ok' "$KNOB_ENV" 2>/dev/null \
   && ! grep -q '^PI_MODEL=' "$KNOB_ENV" 2>/dev/null \
+  && ! grep -q '^PONYTAIL_SKILL_PATH=' "$KNOB_ENV" 2>/dev/null \
   && ok "deploy-env SESSION_ENV_MAX_LINE=16 publishes only lines within the limit" \
   || bad "deploy-env SESSION_ENV_MAX_LINE check rc=$rc: $(head -c 300 "$KNOB_LOG" 2>/dev/null)"
 assert_no_evil_files "boot writer deploy knob"
@@ -334,6 +358,8 @@ env "${POISON[@]}" "${DEPLOY_ENV_KNOB[@]}" \
   --session-env-state "$FIX/cli/supervisor-state.json" \
   --hc-refresh-lock-file "$FIX/cli/supervisor-refresh.lock" \
   --status-file "$FIX/cli/supervisor-status.json" \
+  --read-token-mirror-file "$FIX/cli/api-read-token" \
+  --toolchain-file "$CLI_TOOLCHAIN" \
   --models-dev-url "http://127.0.0.1:9/api.json" \
   --cli-timeout-ms 200 \
   --models-dev-timeout-ms 200 \

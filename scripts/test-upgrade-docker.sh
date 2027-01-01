@@ -334,7 +334,12 @@ if cmd == "run":
         elif k == "-v":
             src, dst = v.split(":")[:2]
             kind = "bind" if src.startswith("/") else "volume"
-            c["Mounts"].append({"Type": kind, "Name": src if kind == "volume" else "", "Source": src if kind == "bind" else "/var/lib/docker/volumes/%s/_data" % src, "Destination": dst, "RW": not v.endswith(":ro")})
+            source = src
+            if kind == "volume":
+                state_dir = os.path.dirname(os.path.abspath(state_path))
+                source = os.path.normpath(os.path.join(state_dir, "..", "volumes", src, "_data"))
+                os.makedirs(source, exist_ok=True)
+            c["Mounts"].append({"Type": kind, "Name": src if kind == "volume" else "", "Source": source, "Destination": dst, "RW": not v.endswith(":ro")})
             if kind == "volume" and src not in st["volumes"]: st["volumes"].append(src)
         elif k == "--entrypoint": c["Entrypoint"] = [v]
         elif k == "--restart": c["Restart"] = v
@@ -410,6 +415,16 @@ prog = inner[0]
 if prog == "id": print(1000); sys.exit(0)
 if prog == "ps": print("sshd -D"); sys.exit(0)
 if prog == "test": sys.exit(1 if gone(inner[-1]) else 0)
+if prog == "cat":
+    if len(inner) > 1 and inner[1] == "/run/dev-server/settings-api-status.json":
+        status_path = os.environ.get("FAKE_DOCKER_STATUS_FILE", "")
+        if status_path and os.path.isfile(status_path):
+            sys.stdout.write(open(status_path).read())
+        else:
+            print(json.dumps({"ok": True, "savedRevision": 0, "publishedRevision": 0,
+                              "hcRefresh": {"state": "applied", "reason": None}}))
+        sys.exit(0)
+    die("fake docker exec: unhandled cat " + " ".join(inner[1:]))
 if prog == "pgrep": sys.exit(1)
 if prog == "readlink": sys.exit(1)
 if prog == "mkdir":
@@ -943,6 +958,10 @@ fi
 snap="$WORK/bk/$C-preupgrade-run1/agents.json"
 [ "$rc" -eq 0 ] && echo "$out" | grep -q "post-check: read 1 instance(s)$" && ok "upgrade-instance exits 0 on the throwaway after its post-check" \
   || bad "upgrade-instance rc=$rc: $(printf '%s' "$out" | tail -5 | tr '\n' ' ')"
+echo "$out" | grep -qx 'hc machine rm <machine-name>' \
+  && echo "$out" | grep -qxF "hc machine add $U@<host>:2299 --name <machine-name>" \
+  && ok "hc machine rm and add commands print after the recreate" \
+  || bad "hc machine commands missing: $(printf '%s' "$out" | tail -6 | tr '\n' '|')"
 echo "$out" | grep -q 'runtime limits skipped: UPGRADE_SKIP_RUNTIME_LIMITS=1' \
   && ok "upgrade-instance names the runtime limit override" || bad "no runtime limit override line in: $out"
 grep -q "recreated $C from $WORK/deploy/$C.inspect.json" "$WORK/bk/$C-preupgrade-run1/deploy.log" 2>/dev/null \
@@ -999,10 +1018,11 @@ if [ "$FAKE" = 1 ]; then
   grep -E "^run -d --name $C -e DEVSERVER_USER=$U -e DEVSERVER_UID=1000 .*-v $VOLNAME:/config --entrypoint /entrypoint $imgid" "$FAKE_DOCKER_LOG" | grep -q . \
     && ok "recreate runs the inspected image id, env, volume, and entrypoint" \
     || bad "run lines: $(grep '^run ' "$FAKE_DOCKER_LOG" | tr '\n' ' ')"
-  # No watcher in the fake: deploy's own N/N names what the revive then brings back.
-  echo "$out" | grep -q 'deploy rc=51' \
-    && grep -q "deploy: missing: .*cwd=/config/wt argv=/config/.local/bin/claude --resume sess" "$WORK/bk/$C-preupgrade-run1/deploy.log" \
-    && ok "deploy step runs the post-recreate N/N and exits 51" \
+  # The upgrade hold owns the relaunch: the deploy guard's post-recreate N/N
+  # does not run, and the upgrade's own revive and N/N are the verdict.
+  echo "$out" | grep -q 'deploy rc=0' \
+    && ! grep -q "deploy: missing:" "$WORK/bk/$C-preupgrade-run1/deploy.log" \
+    && ok "upgrade hold skips deploy guard post-recreate N/N" \
     || bad "post-recreate N/N: $(tail -3 "$WORK/bk/$C-preupgrade-run1/deploy.log" | tr '\n' ' ')"
   echo "== core down after deploy: upgrade-instance logs revive skipped =="
   rm -f "$WORK/fake/hc_core_down"
@@ -1050,6 +1070,9 @@ out="$(run_upgrade run2 2>&1)" || rc=$?
 [ "$rc" -ne 0 ] && echo "$out" | grep -q "$gone_cwd" \
   && ok "deleted cwd: non-zero exit ($rc) names $gone_cwd" \
   || bad "deleted cwd rc=$rc out=$(printf '%s' "$out" | tail -5 | tr '\n' ' ')"
+! printf '%s\n' "$out" | grep -q '^hc machine ' \
+  && ok "no hc machine commands after a run that changed nothing" \
+  || bad "hc machine commands after a pre-deploy stop: $(printf '%s' "$out" | tail -4 | tr '\n' '|')"
 
 [ "$(preupgrade_in_tmp)" = "$tmp_before" ] \
   && ok "no new /tmp/*-preupgrade-* dir" || bad "/tmp preupgrade dirs: $tmp_before -> $(preupgrade_in_tmp)"
@@ -1062,7 +1085,7 @@ if [ "$FAKE" != 1 ]; then
     && ok "post-recreate boot hook is wired for real Docker" \
     || bad "THROWAWAY_BOOT_CMD empty on real Docker path"
 else
-  ok "fake path keeps deploy post-recreate N/N rc=51 without the boot hook"
+  ok "fake path skips deploy post-recreate N/N under the upgrade hold without the boot hook"
 fi
 
 echo "== kept previous image on throwaway images =="

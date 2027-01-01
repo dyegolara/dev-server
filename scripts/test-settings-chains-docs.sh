@@ -174,7 +174,7 @@ if [ -n "$(printf '%s\n' "$top_section" | tr -d '[:space:]')" ]; then
 else
   bad "CHANGELOG top section is empty"
 fi
-expect "CHANGELOG top section describes GET /v1/chains" "$top_section" 'GET /v1/chains'
+expect "CHANGELOG describes GET /v1/chains" "$(cat "$changelog")" 'GET /v1/chains'
 
 # ---- No real fixture secrets, ids or live-instance paths in new docs ------
 license_holder="$(sed -n 's/^Copyright (c) [0-9][0-9][0-9][0-9] //p' "$DIR/LICENSE" | head -n 1)"

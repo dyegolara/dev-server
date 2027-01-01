@@ -29,6 +29,7 @@ chains_test_isolate_env
 mkdir -p "$FIX/home" "$FIX/cleanbin" "$FIX/hc/bin" "$FIX/hc/get" "$FIX/hc/get_fail" \
   "$FIX/hc/get_malformed" "$FIX/hc/read" "$FIX/hc/read_fail" "$FIX/hc/read_malformed" \
   "$FIX/proc" "$FIX/repos" "$FIX/worktrees" "$FIX/volume/run"
+printf '{"hcRefreshRevision":0}\n' > "$FIX/volume/run/dev-env-state.json"
 export HOME="$FIX/home"
 printf '2.0.0\n' > "$FIX/version"
 NODE_BIN="$(command -v node)"
@@ -185,6 +186,7 @@ if ! settings_api_start ACTIVE_PID PORT "$LOG" "$NODE_BIN" "$DIR/docker/settings
   --session-env-file "$FIX/volume/run/env" \
   --session-env-state "$FIX/volume/run/dev-env-state.json" \
   --hc-refresh-lock-file "$FIX/volume/run/hc-refresh-v2.lock" \
+  --read-token-mirror-file "$FIX/api-read-token" \
   --models-dev-url "http://127.0.0.1:9/api.json" \
   --cli-timeout-ms 200 \
   --models-dev-timeout-ms 200 \

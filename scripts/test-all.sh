@@ -3,6 +3,7 @@
 # The image and a dev-server session both use this entry point; tests that need
 # an absent host tool (make, a PostgreSQL binary, opencode) skip themselves.
 set -u
+export PYTHONDONTWRITEBYTECODE=1
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 fail=0
 

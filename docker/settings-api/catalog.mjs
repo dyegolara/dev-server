@@ -55,7 +55,7 @@ const ALL_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', '
 //   (env COPILOT_GITHUB_TOKEN) maps onto repo provider copilot.
 // - hermes (binary absent here): docs use provider nous / portal; `hermes
 //   chat` documents no effort flag, so launch effort support is empty.
-// Model ids and effort metadata come from models.dev (see catalog-lists.mjs).
+// Model ids and effort metadata come from models.dev (see catalog-models-dev.mjs).
 export const AGENT_DEFS = Object.freeze([
   Object.freeze({
     id: 'opencode',
@@ -136,31 +136,53 @@ export const AGENT_DEFS = Object.freeze([
 
 const AGENTS_BY_ID = new Map(AGENT_DEFS.map((def) => [def.id, def]));
 
-// Static documented mode rules, checked 2026-12-24. Sources:
+// The one 'fast' definition. Documented per-agent/provider rules win;
+// otherwise a provider model list containing both <model> and <model>-fast
+// offers fast on <model>, delivered by rewriting the published model id to
+// the sibling. Checked 2026-12-24. Sources:
 // - Claude Code fast: code.claude.com/docs/en/fast-mode.md lists Fable 5.2,
 //   Opus 5.5 and Opus 5; Opus 5.6 is not generally available (standard speed)
 //   and Opus 4.8 was removed.
-// - Claude Code ultracode: code.claude.com/docs/en/settings-reference.md and
-//   commands.md (setting key or --effort ultracode, needs xhigh-capable model).
 // - Codex fast: learn.chatgpt.com/docs/agent-configuration/speed.md lists
 //   GPT-6.3 Astra and GPT-6.2 Sol in Codex; other model/plan support unknown.
-// - Codex ultrafast: developers.openai.com/api/docs/guides/ultrafast-mode
-//   lists GPT-6.2 Astra, GPT-6.2 Sol, GPT-6 Astra and GPT-6.1 Sol.
-// xAI fast is intentionally absent: installed grok 2.0.25 has no fast flag
-// and no real run confirmed its selection mechanism.
-// Model-id fast delivery is the general sibling rule checked at validation:
-// a provider model list containing both <model> and <model>-fast offers fast
-// on <model> and publishes <model>-fast.
-export const MODE_RULES = Object.freeze({
-  'claude-code': Object.freeze({
-    anthropic: Object.freeze({
-      fast: Object.freeze({
+// xAI/grok is excluded until a real grok run confirms its mechanism: installed
+// grok 2.0.25 has no fast flag and no real run confirmed its selection.
+export const FAST_MODE = Object.freeze({
+  mode: 'fast',
+  suffix: '-fast',
+  delivery: MODE_DELIVERY_MODEL_ID,
+  documented: Object.freeze({
+    'claude-code': Object.freeze({
+      anthropic: Object.freeze({
         delivery: MODE_DELIVERY_MODES_VARIABLE,
         source: 'docs',
         date: '2026-12-24',
         supportedModels: Object.freeze(['claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5']),
         unsupportedModels: Object.freeze(['claude-opus-5-6', 'claude-opus-4-8']),
       }),
+    }),
+    codex: Object.freeze({
+      openai: Object.freeze({
+        delivery: MODE_DELIVERY_MODES_VARIABLE,
+        source: 'docs',
+        date: '2026-12-24',
+        supportedModels: Object.freeze(['gpt-6.3-astra', 'gpt-6.2-sol']),
+      }),
+    }),
+  }),
+  excludedAgents: Object.freeze(['grok-build']),
+  excludedProviders: Object.freeze(['xai']),
+});
+
+// Static documented mode rules. Sources:
+// - Claude Code ultracode: code.claude.com/docs/en/settings-reference.md and
+//   commands.md (setting key or --effort ultracode, needs xhigh-capable model).
+// - Codex ultrafast: developers.openai.com/api/docs/guides/ultrafast-mode
+//   lists GPT-6.2 Astra, GPT-6.2 Sol, GPT-6 Astra and GPT-6.1 Sol.
+export const MODE_RULES = Object.freeze({
+  'claude-code': Object.freeze({
+    anthropic: Object.freeze({
+      fast: FAST_MODE.documented['claude-code'].anthropic,
       ultracode: Object.freeze({
         delivery: MODE_DELIVERY_MODES_VARIABLE,
         source: 'docs',
@@ -171,12 +193,7 @@ export const MODE_RULES = Object.freeze({
   }),
   codex: Object.freeze({
     openai: Object.freeze({
-      fast: Object.freeze({
-        delivery: MODE_DELIVERY_MODES_VARIABLE,
-        source: 'docs',
-        date: '2026-12-24',
-        supportedModels: Object.freeze(['gpt-6.3-astra', 'gpt-6.2-sol']),
-      }),
+      fast: FAST_MODE.documented.codex.openai,
       ultrafast: Object.freeze({
         delivery: MODE_DELIVERY_MODES_VARIABLE,
         source: 'docs',
@@ -226,6 +243,14 @@ export function getAgentDefinition(agentId) {
   return AGENTS_BY_ID.get(agentId) ?? null;
 }
 
+// The Agent Effort cap: an Agent with no declared Effort cap supports no
+// Effort.
+export function agentEffortCap(agentDef) {
+  return agentDef && Array.isArray(agentDef.efforts) && agentDef.efforts.length > 0
+    ? agentDef.efforts
+    : null;
+}
+
 // Canonical catalog Effort key: trimmed, lowercased, with the documented
 // synonym off mapped to none.
 export function canonicalEffortKey(value) {
@@ -256,25 +281,55 @@ export function modesConflict(modes) {
   return Array.isArray(modes) && modes.includes('fast') && modes.includes('ultrafast');
 }
 
-// Generic fast delivery uses the <model>-fast sibling model id. xAI/grok is
-// excluded until a real grok run confirms its mechanism; explicit
-// documented rules (Claude Code, Codex) take precedence.
 function modelIdFastSupported(agent, provider) {
-  if (agent === 'grok-build' || provider === 'xai') return false;
+  if (
+    FAST_MODE.excludedAgents.includes(agent)
+    || FAST_MODE.excludedProviders.includes(provider)
+  ) {
+    return false;
+  }
   const def = getAgentDefinition(agent);
   return Boolean(def && PROVIDERS.includes(provider) && def.providers.includes(provider));
 }
 
 // Delivery kind for a mode by agent/provider/mode. Explicit documented rules
-// publish in the slot's modes variable; generic fast uses the <model>-fast
-// sibling model id when the catalog list contains that pair.
+// publish in the slot's modes variable; generic fast uses the sibling model
+// id when the catalog list contains that pair.
 export function modeDeliveryKind(agent, provider, mode) {
   const rule = explicitModeRule(agent, provider, mode);
   if (rule) return rule.delivery;
-  if (mode === 'fast' && modelIdFastSupported(agent, provider)) {
-    return MODE_DELIVERY_MODEL_ID;
+  if (mode === FAST_MODE.mode && modelIdFastSupported(agent, provider)) {
+    return FAST_MODE.delivery;
   }
   return MODE_DELIVERY_MODES_VARIABLE;
+}
+
+function appendFastSuffix(model) {
+  return `${model}${FAST_MODE.suffix}`;
+}
+
+// The published model id for model-id delivered fast; already-suffixed ids
+// stay as they are.
+export function fastSiblingModel(model) {
+  return model.endsWith(FAST_MODE.suffix) ? model : appendFastSuffix(model);
+}
+
+// The model id without its fast sibling suffix; null when it has none.
+export function stripFastSuffix(model) {
+  return model.endsWith(FAST_MODE.suffix)
+    ? model.slice(0, -FAST_MODE.suffix.length)
+    : null;
+}
+
+// List-contains-both check for model-id fast: unknown until the list names
+// the base model, supported when it also names the sibling, else unsupported.
+export function fastSiblingState(modelRecords, model) {
+  if (!Array.isArray(modelRecords) || modelRecords.length === 0) return 'unknown';
+  if (!modelRecords.some((candidate) => candidate && candidate.id === model)) return 'unknown';
+  const sibling = appendFastSuffix(model);
+  return modelRecords.some((candidate) => candidate && candidate.id === sibling)
+    ? 'supported'
+    : 'unsupported';
 }
 
 // Applies model-id delivered modes once and drops them from the modes
@@ -289,11 +344,11 @@ export function deliverSlotModes({ agent, provider, model, modes } = {}) {
   const remainingModes = [];
   for (const mode of inputModes) {
     if (
-      mode === 'fast'
+      mode === FAST_MODE.mode
       && baseModel !== ''
-      && modeDeliveryKind(agent, provider, mode) === MODE_DELIVERY_MODEL_ID
+      && modeDeliveryKind(agent, provider, mode) === FAST_MODE.delivery
     ) {
-      if (!deliveredModel.endsWith('-fast')) deliveredModel = `${deliveredModel}-fast`;
+      deliveredModel = fastSiblingModel(deliveredModel);
       continue;
     }
     remainingModes.push(mode);

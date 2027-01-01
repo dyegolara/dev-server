@@ -126,9 +126,21 @@ case "${1:-}" in
         script="${3:-}"
         case "$script" in
           *'/agent/reconnect'*)
+            if [ "${4:-}" = "_" ] && [ -n "${5:-}" ]; then
+              printf '%s\n' "$5" >>"$FIX/reconnect-ids"
+              exit 0
+            fi
             ids="$(python3 -c 'import re,sys
 m = re.search(r"for id in (.*?); do", sys.argv[1], re.S)
 print(" ".join(m.group(1).split()) if m else "")' "$script")"
+            printf 'kepler-reconnect|%s\n' "$ids" >>"$FIX/calls.log"
+            python3 -c 'import json,sys
+print(json.dumps([{"id": i, "process": {"pid": 1}} for i in sys.argv[1].split()]))' "$ids"
+            exit 0
+            ;;
+          *'/agent/sessions'*)
+            ids="$(tr '\n' ' ' <"$FIX/reconnect-ids" 2>/dev/null | sed 's/[[:space:]]*$//')"
+            rm -f "$FIX/reconnect-ids"
             printf 'kepler-reconnect|%s\n' "$ids" >>"$FIX/calls.log"
             python3 -c 'import json,sys
 print(json.dumps([{"id": i, "process": {"pid": 1}} for i in sys.argv[1].split()]))' "$ids"

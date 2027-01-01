@@ -59,6 +59,16 @@ so mobile flows need a reachable device or Maestro Cloud. The
 `dev-server-browsers` and `dev-server-maestro` skills carry the usage and the
 limits.
 
+## Settings API and MCP
+
+The dev-server owns its chain settings and provider keys in the root-only
+database `/config/.dev-server/api/settings.db`. Read status, settings, options
+and chains through the Settings API on `127.0.0.1:7322` or its stateless MCP
+endpoint at `POST /mcp`, using the read token at
+`/run/dev-server/api-read-token`. Change settings only when the user asks; the
+`dev-server-api` skill covers the REST and MCP examples, the client
+registration commands and the read token's limits.
+
 ## Verify before patching
 
 `doctor --quick` reports the runtime contract; `doctor --whoami` says who and

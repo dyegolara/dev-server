@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { tokenDigest } from './api-token.mjs';
 import { readRevision } from './meta.mjs';
 import { sanitizeReason } from './sanitize.mjs';
-import { buildStatus } from './status-file.mjs';
+import { readStatus } from './status-file.mjs';
+import { createMcpEndpoint, toolOutcome } from './mcp.mjs';
 import { readVersion } from './version.mjs';
 import { createHcRefresher } from './refresh.mjs';
 import { getSettings } from './settings.mjs';
@@ -16,26 +17,26 @@ import { handleKeyRequest } from './keys.mjs';
 import { publishSessionEnv, runBootSequence } from './publish-env.mjs';
 import { ChainsUnavailableError, createChainsService } from './chains.mjs';
 import {
-  DEFAULTS,
   applyRuntimeOptions,
   filterDeployEnv,
   parseRuntimeOptions,
   resolveRuntimeOptions,
 } from './runtime.mjs';
 
-export const DEFAULT_HOST = DEFAULTS.host;
-export const DEFAULT_PORT = DEFAULTS.port;
 export const MAX_BODY_BYTES = 65536;
 
-function authorized(req, expectedToken) {
-  if (!expectedToken) return false;
+function presentedToken(req) {
   const header = req.headers.authorization;
-  if (typeof header !== 'string') return false;
+  if (typeof header !== 'string') return null;
   const match = /^Bearer[ \t]+(.+)$/i.exec(header);
-  if (!match) return false;
-  const provided = tokenDigest(match[1]);
-  const expected = tokenDigest(expectedToken);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
+  return match ? match[1] : null;
+}
+
+function tokenMatches(provided, expected) {
+  if (!provided || !expected) return false;
+  const actual = tokenDigest(provided);
+  const wanted = tokenDigest(expected);
+  return actual.length === wanted.length && timingSafeEqual(actual, wanted);
 }
 
 function readBody(req, limit) {
@@ -84,8 +85,34 @@ function sendJson(res, status, payload, after) {
   }
 }
 
+async function readJsonBody(req, res, { malformed, allowEmpty = false }) {
+  let raw;
+  try {
+    raw = await readBody(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err && err.code === 'BODY_TOO_LARGE') {
+      sendJson(res, 413, { error: 'request body too large' });
+    } else {
+      sendJson(res, 400, { error: 'invalid request body' });
+    }
+    return { ok: false };
+  }
+  if (raw.length === 0) {
+    if (allowEmpty) return { ok: true, value: undefined };
+    sendJson(res, 400, malformed);
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(raw.toString('utf8')) };
+  } catch {
+    sendJson(res, 400, malformed);
+    return { ok: false };
+  }
+}
+
 export function createRequestHandler({
   token,
+  readToken,
   opened,
   env = process.env,
   options,
@@ -98,6 +125,71 @@ export function createRequestHandler({
   const opts = applyRuntimeOptions(resolveRuntimeOptions(env), options);
   const currentVersion = version ?? readVersion(env, opts);
   const chainsService = chains ?? createChainsService({ env, options: opts, log });
+  const getStatus = () => readStatus({ opened, version: currentVersion, env, options: opts });
+  // Handler-bound post-commit hook: no module-global mutable state, so
+  // handlers and tests sharing a process cannot leak publishes between them.
+  const requestPostCommitHook = typeof postCommitHook === 'function'
+    ? postCommitHook
+    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
+  const callPatchSettings = (body) => patchSettings({
+    db: opened.db,
+    env,
+    options: opts,
+    body,
+    postCommitHook: requestPostCommitHook,
+  });
+  const databaseUnavailable = () => {
+    const problem = opened.problem || 'settings database unavailable';
+    return { error: problem, problem };
+  };
+  const unavailableResult = () => ({ status: 503, body: databaseUnavailable() });
+  const updateSettings = async (body) => {
+    if (!opened.ok) return unavailableResult();
+    return callPatchSettings(body);
+  };
+  // One implementation per read route, shared by REST and MCP: both receive
+  // the same status and body, including unavailable-database and
+  // chains-unavailable answers.
+  const readSettingsResult = () => {
+    if (!opened.ok) return unavailableResult();
+    return { status: 200, body: getSettings(opened.db) };
+  };
+  const readOptionsResult = async ({ refresh = false } = {}) => {
+    if (!opened.ok) return unavailableResult();
+    return {
+      status: 200,
+      body: await getOptions({ db: opened.db, env, options: opts, refresh }),
+    };
+  };
+  const readChainsResult = async ({ all = false } = {}) => {
+    if (!opened.ok) return unavailableResult();
+    try {
+      return { status: 200, body: await chainsService.listChains({ all }) };
+    } catch (err) {
+      const problem = err instanceof ChainsUnavailableError
+        ? err.problem
+        : 'chains unavailable';
+      log(`chains unavailable: ${problem}`);
+      return { status: 503, body: { error: problem, problem } };
+    }
+  };
+  const toolResponse = (result) => toolOutcome(result.body, result.status >= 400);
+  // REST bodies keep their pre-MCP shape; only MCP error results name the
+  // refused field so the model can correct it.
+  const mcpUpdateSettings = async (body) => {
+    const result = await updateSettings(body);
+    const field = { 409: 'revision', 500: 'publish', 503: 'database' }[result.status];
+    if (!field || !result.body || typeof result.body !== 'object') return result;
+    return { ...result, body: { ...result.body, field } };
+  };
+  const mcp = createMcpEndpoint({
+    version: currentVersion,
+    getStatus,
+    updateSettings: mcpUpdateSettings,
+    listChains: async (args) => toolResponse(await readChainsResult({ all: args?.all === true })),
+    getSettings: async () => toolResponse(readSettingsResult()),
+    getOptions: async (args) => toolResponse(await readOptionsResult({ refresh: args?.refresh === true })),
+  });
   const scheduleRefresh = () => {
     if (typeof onSettingsCommitted !== 'function') return;
     try {
@@ -120,14 +212,6 @@ export function createRequestHandler({
       result.status === 200 ? refreshSchedulerIfRevisionChanged(beforeRevision) : undefined
     );
   };
-  // Handler-bound post-commit hook: no module-global mutable state, so
-  // handlers and tests sharing a process cannot leak publishes between them.
-  const requestPostCommitHook = typeof postCommitHook === 'function'
-    ? postCommitHook
-    : ({ db }) => publishSessionEnv({ db, env, options: opts, log });
-  const sendDatabaseUnavailable = (res) => {
-    sendJson(res, 503, { error: opened.problem, problem: opened.problem });
-  };
   const handleKeys = async (req, { res, url, parsedBody }) => {
     const beforeRevision = readRevision(opened.db);
     const result = await handleKeyRequest({
@@ -145,54 +229,37 @@ export function createRequestHandler({
     {
       method: 'GET',
       pathname: '/v1/status',
+      access: 'read',
       requiresDb: false,
-      handle: async (req, { res }) => {
-        if (!opened.ok) {
-          sendJson(res, 200, { version: currentVersion, ok: false, problem: opened.problem });
-        } else {
-          sendJson(res, 200, buildStatus(opened.db, { env, options: opts }));
-        }
-      },
+      handle: async (req, { res }) => sendJson(res, 200, getStatus()),
     },
     {
       method: 'GET',
       pathname: '/v1/settings',
-      requiresDb: true,
-      handle: async (req, { res }) => sendJson(res, 200, getSettings(opened.db)),
+      access: 'read',
+      handle: async (req, { res }) => {
+        const result = readSettingsResult();
+        sendJson(res, result.status, result.body);
+      },
     },
     {
       method: 'GET',
       pathname: '/v1/options',
-      requiresDb: true,
+      access: 'read',
       handle: async (req, { res, url }) => {
         const refresh = url.searchParams.get('refresh') === 'true';
-        sendJson(
-          res,
-          200,
-          await getOptions({
-            db: opened.db,
-            env,
-            options: opts,
-            refresh,
-          })
-        );
+        const result = await readOptionsResult({ refresh });
+        sendJson(res, result.status, result.body);
       },
     },
     {
       method: 'GET',
       pathname: '/v1/chains',
-      requiresDb: true,
+      access: 'read',
       handle: async (req, { res, url }) => {
         const all = url.searchParams.get('all') === 'true';
-        try {
-          sendJson(res, 200, await chainsService.listChains({ all }));
-        } catch (err) {
-          const problem = err instanceof ChainsUnavailableError
-            ? err.problem
-            : 'chains unavailable';
-          log(`chains unavailable: ${problem}`);
-          sendJson(res, 503, { error: problem, problem });
-        }
+        const result = await readChainsResult({ all });
+        sendJson(res, result.status, result.body);
       },
     },
     {
@@ -201,13 +268,7 @@ export function createRequestHandler({
       requiresDb: true,
       handle: async (req, { res, parsedBody }) => {
         const beforeRevision = readRevision(opened.db);
-        const result = await patchSettings({
-          db: opened.db,
-          env,
-          options: opts,
-          body: parsedBody,
-          postCommitHook: requestPostCommitHook,
-        });
+        const result = await callPatchSettings(parsedBody);
         sendCommitResult(res, beforeRevision, result);
       },
     },
@@ -228,44 +289,74 @@ export function createRequestHandler({
   ];
   const pathMatches = (route, pathname) =>
     route.prefix ? pathname.startsWith(route.pathname) : pathname === route.pathname;
+  const accessFor = (req) => {
+    const presented = presentedToken(req);
+    if (!presented) return null;
+    if (tokenMatches(presented, token)) return 'admin';
+    if (tokenMatches(presented, readToken)) return 'read';
+    return null;
+  };
   return async (req, res) => {
     try {
-      if (!authorized(req, token)) {
+      const url = new URL(req.url || '/', 'http://localhost');
+      if (url.pathname === '/mcp' && req.method !== 'POST') {
+        sendJson(res, 405, { error: 'method not allowed' });
+        return;
+      }
+      const access = accessFor(req);
+      if (!access) {
         res.writeHead(401);
         res.end();
         return;
       }
-      let raw;
-      try {
-        raw = await readBody(req, MAX_BODY_BYTES);
-      } catch (err) {
-        if (err && err.code === 'BODY_TOO_LARGE') {
-          sendJson(res, 413, { error: 'request body too large' });
+      if (url.pathname === '/mcp' && req.headers.origin !== undefined) {
+        sendJson(res, 403, { error: 'forbidden' });
+        return;
+      }
+      if (url.pathname === '/mcp') {
+        const parsed = await readJsonBody(req, res, {
+          malformed: {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: 'Parse error' },
+          },
+        });
+        if (!parsed.ok) return;
+        const message = parsed.value;
+        const beforeRevision = opened.ok ? readRevision(opened.db) : undefined;
+        const response = await mcp.handle({ message, headers: req.headers, access });
+        const after = response.settingsCommitted && beforeRevision !== undefined
+          ? refreshSchedulerIfRevisionChanged(beforeRevision)
+          : undefined;
+        if (response.body === undefined) {
+          res.writeHead(response.status);
+          res.end();
         } else {
-          sendJson(res, 400, { error: 'invalid request body' });
+          sendJson(res, response.status, response.body, after);
         }
         return;
       }
-      let parsedBody;
-      if (raw.length > 0) {
-        try {
-          parsedBody = JSON.parse(raw.toString('utf8'));
-        } catch {
-          sendJson(res, 400, { error: 'malformed JSON' });
-          return;
-        }
-      }
-
-      const url = new URL(req.url || '/', 'http://localhost');
       const pathRoutes = routes.filter((route) => pathMatches(route, url.pathname));
-      const route = pathRoutes.find((candidate) => candidate.method === req.method);
+      const methodRoute = pathRoutes.find((candidate) => candidate.method === req.method);
+      if (methodRoute && methodRoute.access !== 'read' && access !== 'admin') {
+        sendJson(res, 403, { error: 'forbidden' });
+        return;
+      }
+      const parsed = await readJsonBody(req, res, {
+        malformed: { error: 'malformed JSON' },
+        allowEmpty: true,
+      });
+      if (!parsed.ok) return;
+      const parsedBody = parsed.value;
+
+      const route = methodRoute;
       if (!route) {
         if (pathRoutes.length > 0) sendJson(res, 405, { error: 'method not allowed' });
         else sendJson(res, 404, { error: 'not found' });
         return;
       }
       if (route.requiresDb && !opened.ok) {
-        sendDatabaseUnavailable(res);
+        sendJson(res, 503, databaseUnavailable());
         return;
       }
       await route.handle(req, { res, url, parsedBody });
@@ -297,7 +388,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
     process.exitCode = 1;
     return;
   }
-  const { options, token, opened } = boot;
+  const { options, token, readToken, opened } = boot;
   const { host, port } = options;
   const deployEnv = filterDeployEnv(env);
   const version = readVersion(deployEnv, options);
@@ -321,6 +412,7 @@ export function main(env = process.env, argv = process.argv.slice(2)) {
   const server = http.createServer(
     createRequestHandler({
       token,
+      readToken,
       opened,
       env: deployEnv,
       version,

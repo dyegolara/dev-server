@@ -8,10 +8,12 @@ export const DEFAULTS = Object.freeze({
   volumeRoot: '/config',
   versionFile: '/etc/dev-server-version',
   entrypoint: '/usr/local/bin/entrypoint.sh',
+  toolchainFile: '/etc/dev-server-toolchain',
   sessionEnvFile: '/run/dev-server/env',
   sessionEnvState: '/run/dev-server/dev-env-state.json',
   hcRefreshLockFile: '/config/.dev-server/hc-refresh-v2.lock',
   statusFile: '/run/dev-server/settings-api-status.json',
+  readTokenMirrorFile: '/run/dev-server/api-read-token',
   modelsDevUrl: 'https://models.dev/api.json',
   cacheTtlMs: 24 * 60 * 60 * 1000,
   cliTimeoutMs: 10000,
@@ -30,10 +32,12 @@ const VALUE_FLAGS = Object.freeze({
   '--volume-root': ['volumeRoot', 'string'],
   '--version-file': ['versionFile', 'string'],
   '--entrypoint': ['entrypoint', 'string'],
+  '--toolchain-file': ['toolchainFile', 'string'],
   '--session-env-file': ['sessionEnvFile', 'string'],
   '--session-env-state': ['sessionEnvState', 'string'],
   '--hc-refresh-lock-file': ['hcRefreshLockFile', 'string'],
   '--status-file': ['statusFile', 'string'],
+  '--read-token-mirror-file': ['readTokenMirrorFile', 'string'],
   '--models-dev-url': ['modelsDevUrl', 'string'],
   '--cache-ttl-ms': ['cacheTtlMs', 'positiveInt'],
   '--cli-timeout-ms': ['cliTimeoutMs', 'positiveInt'],
@@ -168,6 +172,7 @@ export function buildRuntimeEnv(env = process.env, options = {}) {
   out.DEVSERVER_HOME = pick('volumeRoot');
   out.DEVSERVER_VERSION_FILE = pick('versionFile');
   out.SETTINGS_API_ENTRYPOINT = pick('entrypoint');
+  out.DEV_SERVER_TOOLCHAIN = pick('toolchainFile');
   out.SESSION_ENV_FILE = pick('sessionEnvFile');
   out.SESSION_ENV_STATE = pick('sessionEnvState');
   out.HC_REFRESH_LOCK_FILE = pick('hcRefreshLockFile');

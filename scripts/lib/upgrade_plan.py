@@ -9,7 +9,25 @@ import sys
 from pathlib import Path
 from typing import Any
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (  # noqa: E402
+    ROW_ADDRESS,
+    ROW_ARGV,
+    ROW_CREATED_MS,
+    ROW_CWD,
+    ROW_KEPLER_ID,
+    ROW_NAME,
+    ROW_PID,
+    ROW_RESUME_ID,
+    SOURCE_HC,
+    SOURCE_KEPLER,
+    row_is_hc,
+    row_is_kepler,
+    row_is_other,
+    snapshot_agents,
+    validate_snapshot_document,
+)
 from upgrade_busy import (  # noqa: E402
     _hc_busy,
     _kepler_busy,
@@ -31,7 +49,7 @@ _TMP_RE = re.compile(r"/tmp/[^\s\"']+")
 
 def _agent_tmp_paths(agent: dict[str, Any]) -> set[str]:
     paths: set[str] = set()
-    for part in agent.get("argv") or []:
+    for part in agent.get(ROW_ARGV) or []:
         for m in _TMP_RE.findall(str(part)):
             m = m.rstrip(".,;:)]}>`")
             if m:
@@ -67,7 +85,7 @@ def entry_kind(
     agents: list[dict[str, Any]] | None = None,
     tree: ProcessTree | None = None,
 ) -> str:
-    if entry.get("source") == "kepler":
+    if row_is_kepler(entry):
         return "Kepler session"
     if (
         snapshot_chain_stage(entry, agents, tree)
@@ -75,14 +93,14 @@ def entry_kind(
         else is_chain_stage_entry(entry)
     ):
         return "chain stage"
-    if entry.get("source") in ("hc", "hc_shell"):
+    if row_is_hc(entry):
         return "hc terminal"
     return "agent process"
 
 
 def _terminal_id(entry: dict[str, Any]) -> str | None:
-    addr = entry.get("address")
-    created = entry.get("created_ms")
+    addr = entry.get(ROW_ADDRESS)
+    created = entry.get(ROW_CREATED_MS)
     if addr is None or str(addr) == "" or created is None or str(created) == "":
         return None
     if isinstance(created, float) and created.is_integer():
@@ -92,42 +110,42 @@ def _terminal_id(entry: dict[str, Any]) -> str | None:
 
 def stable_id(entry: dict[str, Any], kind: str) -> str | None:
     if kind == "Kepler session":
-        kid = entry.get("kepler_id")
+        kid = entry.get(ROW_KEPLER_ID)
         return str(kid) if kid is not None and str(kid) != "" else None
     if kind == "chain stage":
-        if entry.get("source") == "other":
+        if row_is_other(entry):
             return None
         return _terminal_id(entry)
     if kind == "hc terminal":
-        rid = entry.get("resume_id")
+        rid = entry.get(ROW_RESUME_ID)
         return str(rid) if rid else _terminal_id(entry)
     if kind == "agent process":
-        rid = entry.get("resume_id")
+        rid = entry.get(ROW_RESUME_ID)
         return str(rid) if rid else None
     return None
 
 
 def _agent_name(entry: dict[str, Any], kind: str) -> str | None:
-    argv = list(entry.get("argv") or [])
+    argv = list(entry.get(ROW_ARGV) or [])
     if kind in ("hc terminal", "chain stage", "agent process"):
         name = effective_agent_name(argv) if argv else ""
-        name = name or str(entry.get("name") or "")
+        name = name or str(entry.get(ROW_NAME) or "")
         return name or None
     if kind == "Kepler session":
-        name = str(entry.get("name") or "") or (effective_agent_name(argv) if argv else "")
+        name = str(entry.get(ROW_NAME) or "") or (effective_agent_name(argv) if argv else "")
         return name or None
     return None
 
 
 def _item_name(entry: dict[str, Any], kind: str) -> str | None:
     if kind in ("hc terminal", "chain stage"):
-        name = entry.get("name")
+        name = entry.get(ROW_NAME)
         return str(name) if name else None
     return None
 
 
 def _item_folder(entry: dict[str, Any]) -> str | None:
-    cwd = entry.get("cwd")
+    cwd = entry.get(ROW_CWD)
     return str(cwd) if cwd else None
 
 
@@ -183,7 +201,7 @@ def _parse_unknown(path: str) -> list[dict[str, str]]:
 
 def _busy_lines(unknown: list[dict[str, str]]) -> list[str]:
     items: list[str] = []
-    hc_unknown = [u for u in unknown if u["part"] == "hc"]
+    hc_unknown = [u for u in unknown if u["part"] == SOURCE_HC]
     for u in hc_unknown:
         if u["cause"] == "hc core down":
             items.append("busy: hc core down")
@@ -219,7 +237,7 @@ def _busy_lines(unknown: list[dict[str, str]]) -> list[str]:
             items.extend(_top_chain_busy(docker_top_processes(), chain_terminals))
         except Exception:  # noqa: BLE001 - unreadable top is busy
             items.append("busy: docker top failed")
-    kepler_unknown = [u for u in unknown if u["part"] == "kepler"]
+    kepler_unknown = [u for u in unknown if u["part"] == SOURCE_KEPLER]
     for u in kepler_unknown:
         items.append(f"busy: {u['cause']}")
     if not kepler_unknown:
@@ -246,7 +264,7 @@ def _plan_busy_reason(line: str) -> str:
 
 def _unread_hc_kepler_cause(unknown: list[dict[str, str]]) -> str | None:
     causes: list[str] = []
-    for part in ("hc", "kepler"):
+    for part in (SOURCE_HC, SOURCE_KEPLER):
         for u in unknown:
             if u.get("part") != part:
                 continue
@@ -268,10 +286,10 @@ def fold_chain_descendants(
         return {}
     folded: dict[int, Any] = {}
     for i, entry in enumerate(entries):
-        if entry.get("source") != "other":
+        if not row_is_other(entry):
             continue
         try:
-            pid = int(entry.get("pid"))
+            pid = int(entry.get(ROW_PID))
         except (TypeError, ValueError):
             continue
         chain = tree.container_ancestors(container_pid=pid)
@@ -288,7 +306,7 @@ def build_plan(
     issues: list[dict[str, Any]],
     unknown: list[dict[str, str]],
 ) -> tuple[dict[str, Any], list[str]]:
-    agents = snapshot.get("agents") or []
+    agents = snapshot_agents(snapshot)
     try:
         procs = docker_top_processes()
         tree = ProcessTree(procs) if procs else None
@@ -336,10 +354,10 @@ def build_plan(
     stage_by_pid: dict[int, int] = {}
     for i, rec in enumerate(records):
         entry = rec["entry"]
-        if rec["kind"] != "chain stage" or entry.get("source") not in ("hc", "hc_shell"):
+        if rec["kind"] != "chain stage" or not row_is_hc(entry):
             continue
         try:
-            pid = int(entry.get("pid"))
+            pid = int(entry.get(ROW_PID))
         except (TypeError, ValueError):
             continue
         stage_by_pid[pid] = i
@@ -358,7 +376,7 @@ def build_plan(
     for rec in records:
         if rec["folded_into"] is not None:
             continue
-        if unread_hc_kepler_cause is not None and rec["entry"].get("source") == "other":
+        if unread_hc_kepler_cause is not None and row_is_other(rec["entry"]):
             # While hc or kepler is unreadable, a top-only process cannot be
             # tied to a session that was read; it is unknown, never a loss.
             item = {"part": rec["kind"], "cause": unread_hc_kepler_cause, **rec["base"]}
@@ -617,11 +635,19 @@ def main(argv: list[str]) -> int:
         print(json.dumps(approved_loss_items(approved, final_plan), sort_keys=True,
                          separators=(",", ":"), ensure_ascii=True))
         return 0
+    if argv and argv[0] == "check-plan":
+        if len(argv) != 2:
+            sys.exit("usage: upgrade_plan.py check-plan <plan-file>")
+        try:
+            _read_plan_file(argv[1])
+        except PlanError as e:
+            sys.exit(f"upgrade_plan.py check-plan: {e}")
+        return 0
     if len(argv) < 6 or argv[0] != "build":
         sys.exit(
             "usage: upgrade_plan.py build <container> <snapshot> <issues> <unknown-tsv> <busy-out> | "
             "validate <plan-file> <container> | compare <approved-plan> <current-plan> | "
-            "approved-losses <approved-plan> <final-plan>"
+            "approved-losses <approved-plan> <final-plan> | check-plan <plan-file>"
         )
     _, container, snap_path, issues_path, unknown_path, busy_out = argv[:6]
     try:
@@ -629,7 +655,7 @@ def main(argv: list[str]) -> int:
         issues = json.loads(Path(issues_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         sys.exit(f"cannot read plan inputs: {e}")
-    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("agents"), list) or not isinstance(issues, list):
+    if not validate_snapshot_document(snapshot) or not isinstance(issues, list):
         sys.exit("cannot read plan inputs")
     unknown = _parse_unknown(unknown_path)
     plan, busy = build_plan(container, snapshot, issues, unknown)

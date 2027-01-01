@@ -97,6 +97,16 @@ require_named() { # <label> <literal pattern> <file...>
   done
 }
 
+require_code_named() { # <label> <function name> <file...>: non-comment calls
+  local label="$1" pattern="$2" f
+  shift 2
+  for f in "$@"; do
+    grep -v '^[[:space:]]*#' "$DIR/$f" \
+      | grep -E "(^|[^A-Za-z0-9_])${pattern}([^A-Za-z0-9_]|$)" >/dev/null \
+      || { echo "check-consistency: $label drifted from $f" >&2; status=1; }
+  done
+}
+
 # the headless-chromium command is mirrored by docs/tools.md, the browser skill
 # and the payload's smoke; a comment cannot hold three copies in sync
 chromium_cmd='chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank'
@@ -109,17 +119,31 @@ require_named "chromium smoke command" "$chromium_cmd" \
 require_named "agent-browser executable path" 'AGENT_BROWSER_EXECUTABLE_PATH' \
   docker/profile-dev-server.sh docker/skill-packs/dev-server-browsers/SKILL.md
 
-# ponytail's SKILL.md path is named by the login profile (producer) and doctor
-# (reader); a rename would leave the chain pointing at a path sessions never
-# export.
+# ponytail's SKILL.md path is named by the login profile and session env writer
+# (producers) and doctor (reader); a rename would leave the chain pointing at a
+# path sessions never export.
 require_named "ponytail skill path export" 'PONYTAIL_SKILL_PATH' \
-  docker/profile-dev-server.sh docker/doctor.sh GLOSSARY.md
+  docker/profile-dev-server.sh docker/settings-api/publish-env.mjs docker/doctor.sh GLOSSARY.md
 
 # the Maestro skill is named by the build (assertion), doctor (link check) and
 # the environment skill (the device-limit pointer); a rename on one side would
 # silently drop the skill or its doctor check
 require_named "maestro skill" 'dev-server-maestro' \
   Dockerfile docker/doctor.sh docker/skill-packs/dev-server-environment/SKILL.md
+
+# the Settings API skill is named by the build (assertion), doctor (link
+# check), the environment skill (pointer) and its own frontmatter; the mirror
+# path, MCP route and port it documents are pinned to the runtime that serves
+# them
+require_named "api skill" 'dev-server-api' \
+  Dockerfile docker/doctor.sh docker/skill-packs/dev-server-environment/SKILL.md \
+  docker/skill-packs/dev-server-api/SKILL.md
+require_named "api read-token mirror path" '/run/dev-server/api-read-token' \
+  docker/settings-api/runtime.mjs docker/skill-packs/dev-server-api/SKILL.md
+require_named "api MCP endpoint path" '/mcp' \
+  docker/settings-api/server.mjs docker/skill-packs/dev-server-api/SKILL.md
+require_named "settings API port" '7322' \
+  docker/settings-api/runtime.mjs docker/skill-packs/dev-server-api/SKILL.md
 
 # the Chromium container flags are sourced by Debian's launcher; the path is
 # named by the build (producer) and the pitfall record (why it exists)
@@ -299,6 +323,43 @@ require_named "settings-api status file path" '/run/dev-server/settings-api-stat
   docker/settings-api/runtime.mjs docker/doctor.sh
 require_named "hc-resume-record library path" '/usr/local/lib/dev-server/hc-resume-record.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh docker/hc-resume-watcher.sh
+require_named "hc-upgrade-hold library path" '/usr/local/lib/dev-server/hc-upgrade-hold.sh' \
+  Dockerfile docker/hc-resume-record.sh
+require_named "hc upgrade hold default path" '/config/.dev-server/hc-upgrade-hold' \
+  docker/hc-upgrade-hold.sh
+require_named "hc upgrade hold volume path (shared)" '.dev-server/hc-upgrade-hold' \
+  docker/hc-upgrade-hold.sh scripts/lib/agent-upgrade.sh
+# the upgrade hold has one parser and one formatter in its library; the host
+# and docker exec paths, the deploy guard and the watcher use them, never an
+# inline parse or write.
+require_named "upgrade hold parser definition" 'hc_upgrade_hold_parse()' \
+  docker/hc-upgrade-hold.sh
+require_named "upgrade hold formatter definition" 'hc_upgrade_hold_format()' \
+  docker/hc-upgrade-hold.sh
+require_code_named "upgrade hold parser use" 'hc_upgrade_hold_parse' \
+  scripts/lib/agent-upgrade.sh
+require_code_named "upgrade hold formatter use" 'hc_upgrade_hold_format' \
+  scripts/lib/agent-upgrade.sh
+require_code_named "upgrade hold parser use (watcher)" 'hc_upgrade_hold_parse' \
+  docker/hc-resume-record.sh
+require_code_named "upgrade hold deploy guard take" 'upgrade_upgrade_hold_take' \
+  scripts/lib/deploy-snapshot-guard.sh
+require_code_named "upgrade hold deploy guard active" 'upgrade_upgrade_hold_active' \
+  scripts/lib/deploy-snapshot-guard.sh
+for hold_file in scripts/lib/agent-upgrade.sh docker/hc-resume-record.sh \
+  scripts/lib/deploy-snapshot-guard.sh scripts/upgrade-instance.sh scripts/deploy.sh; do
+  if grep -v '^[[:space:]]*#' "$DIR/$hold_file" | grep -F -- '10#' >/dev/null; then
+    echo "check-consistency: $hold_file parses or formats the upgrade hold inline (use docker/hc-upgrade-hold.sh)" >&2
+    status=1
+  fi
+done
+for hold_file in docker/hc-upgrade-hold.sh docker/hc-resume-record.sh \
+  docker/hc-resume-watcher.sh scripts/lib/agent-upgrade.sh; do
+  if grep -nE 'HC_UPGRADE_HOLD_(FILE|TTL)' "$DIR/$hold_file" >/dev/null 2>&1; then
+    echo "check-consistency: $hold_file reads ambient HC_UPGRADE_HOLD_* test env (pass explicit path/TTL)" >&2
+    status=1
+  fi
+done
 require_named "hc-core-snapshot library path" '/usr/local/lib/dev-server/hc-core-snapshot.sh' \
   Dockerfile docker/doctor.sh docker/dev-env-hc-refresh.sh
 require_named "hc-resume-watcher helper" '/usr/local/lib/dev-server/hc_resume_watcher.py' \
@@ -384,5 +445,5 @@ seam_pin_summary="internal test seams in sync (seams registry, generated clearin
 if [ "$seam_pin_skipped" -eq 1 ]; then
   seam_pin_summary="internal test-seam clearing artifact freshness skipped (node not installed)"
 fi
-[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (docs/tools.md, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, docs/tools.md, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (docs/tools.md, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (docs/tools.md, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
+[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (docs/tools.md, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); api skill and settings API paths in sync (build, doctor, environment skill, runtime, skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, docs/tools.md, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (docs/tools.md, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (docs/tools.md, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
 exit $status

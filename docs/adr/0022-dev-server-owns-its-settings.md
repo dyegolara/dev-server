@@ -3,7 +3,11 @@
 ## Status
 
 Accepted (2026-12-24). Supersedes the dashboard parts of ADR-0016 and amends
-ADR-0002, which forbids keys in the volume.
+ADR-0002, which forbids keys in the volume. Amended by ADR-0023 (2026-12-30):
+the one-token rule in decision 2 is replaced by an admin token and a read
+token, and decision 2's every-request authentication rule is amended for
+`GET /mcp` and `DELETE /mcp`, which answer `405` before authentication and
+before the `Origin` check; REST routes and `POST /mcp` still need the token.
 
 ## Context
 
@@ -82,7 +86,12 @@ pull; a dev-server is a complete product on its own.
    is refused. A mode value is a single mode name; comma-composed values are
    refused. Warnings are persisted in the database and returned beside the
    settings. Any value the session env file cannot carry (line break, `#`,
-   trailing backslash, or an overlong line) is refused with `422`.
+   trailing backslash, or an overlong line) is refused with `422`. The refusal
+   rule applies to writes; when `GET /v1/options` loads the model lists,
+   stored slots are validated again and only their warnings are rewritten. A
+   stored slot that a loaded list proves wrong gains a warning and is never
+   refused, changed or deleted; the recompute does not change the revision
+   and publishes nothing.
 
 5. **This repository owns its catalog.** Stages (`GRILL`, `DEV_FLOW`,
    `IMPLEMENT_SPEC`, `CODE_REVIEW_LOOP`, `CREATE_PR`, `BABYSIT_PR`), slot
@@ -132,11 +141,14 @@ pull; a dev-server is a complete product on its own.
 8. **The session env file is published from settings.** The boot writer
    combines the entrypoint whitelist's unmanaged deploy values (such as
    `GH_TOKEN`, `GITHUB_TOKEN`, `GEMINI_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
-   `COPILOT_PROVIDER_*`, `COPILOT_MODEL` and `PI_*`) with the slots and keys
+   `COPILOT_PROVIDER_*`, `COPILOT_MODEL` and `PI_*`) and the image-owned
+   `PONYTAIL_SKILL_PATH` read from the toolchain record with the slots and keys
    published from the database, writes `/run/dev-server/env` atomically
    (`root:root 0600`) before
-   sshd starts, and does not depend on the API process. `DEVSERVER_*` names
-   and the API token are never written there. The API rewrites the file
+   sshd starts, and does not depend on the API process. `PONYTAIL_SKILL_PATH`
+   is published on every write, omitted when the record is missing or the value
+   is empty, and a deploy value with that name never replaces it. `DEVSERVER_*`
+   names and the API token are never written there. The API rewrites the file
    atomically after each committed change and before sending the response, so
    a new SSH session sees the change at once. Empty slot values publish no
    variable; `SESSION_ENV_MAX_LINE` (default 8191 bytes) remains a deploy env
@@ -167,7 +179,22 @@ pull; a dev-server is a complete product on its own.
    reports `OK settings database healthy` plus
    `MISSING session env publish: <problem>`. A later successful publish clears
    the problem and restores the normal status. The supervisor restarts the API
-   process if it dies without affecting SSH.
+   process if it dies without affecting SSH. The applied proof belongs to one
+   container start: the database lives in the volume, so its stored applied
+   and restart revisions prove nothing in a new container, and the refresh
+   driver decides from the container state file
+   `/run/dev-server/dev-env-state.json` (`hcRefreshRevision`,
+   `hcRestartRevision`) instead of the database restart revision. On a new
+   container with a stored applied revision (revision 0 included) it verifies
+   the running core against the session env file and runs
+   `hc server restart --fresh` once under the refresh lock when there is no
+   core or its environment does not match. Until that verification passes, `/v1/status` reports `pending` or
+   `problem`, never `applied`. The entrypoint clears both stored revisions
+   once per container start before the boot writer and the API supervisor,
+   keeping unrelated state fields, so a plain `docker restart` (which keeps
+   `/run`) also verifies and refreshes again; an API process restart in the
+   same container with a matching core keeps the proof and restarts nothing.
+   One core restart per revision and container stays the rule.
 
 10. **A corrupt database is never replaced.** An unreadable or invalid
     settings database is left untouched: it is never deleted, replaced,

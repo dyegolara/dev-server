@@ -32,7 +32,7 @@ unset SESSION_ENV_MAX_LINE \
   DEV_ENV_* OPENROUTER_API_KEY OPENCODE_API_KEY OPENAI_API_KEY XAI_API_KEY \
   ANTHROPIC_API_KEY COPILOT_GITHUB_TOKEN OPENCODE_GO_API_KEY \
   GH_TOKEN GITHUB_TOKEN GEMINI_API_KEY CLAUDE_CODE_OAUTH_TOKEN \
-  DEVSERVER_API_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
+  DEVSERVER_API_TOKEN DEVSERVER_API_READ_TOKEN DEVSERVER_VERSION DEVSERVER_VERSION_FILE \
   SETTINGS_API_HOST SETTINGS_API_PORT 2>/dev/null || true
 mkdir -p "$HOME" "$DEVSERVER_HOME" "$FIX/run" "$FIX/unit"
 NODE_BIN="$(command -v node)"
@@ -154,8 +154,19 @@ await check('database module is split by responsibility with no legacy facade', 
         'updateHcRefreshMeta',
       ],
     ],
-    ['status-file.mjs', ['statusFilePath', 'buildStatus', 'writeStatusFile']],
-    ['api-token.mjs', ['tokenFilePath', 'resolveApiToken', 'tokenDigest']],
+    ['status-file.mjs', ['statusFilePath', 'buildStatus', 'readStatus', 'writeStatusFile']],
+    [
+      'api-token.mjs',
+      [
+        'tokenFilePath',
+        'readTokenFilePath',
+        'resolveApiToken',
+        'resolveReadToken',
+        'resolveApiTokens',
+        'mirrorReadToken',
+        'tokenDigest',
+      ],
+    ],
     ['version.mjs', ['readVersion']],
     ['atomic-write.mjs', ['atomicWriteFile']],
     ['sanitize.mjs', ['sanitizeReason']],
@@ -326,18 +337,20 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
     catalog: emptyCatalog,
     slot: { agent: 'opencode', provider: 'anthropic', model: null, effort: null, modes: [] },
   });
-  assert.equal(badProvider.refusal.field, 'provider');
-  assert.equal(badProvider.refusal.message, 'provider anthropic is not supported by agent opencode');
-  assert.equal(badProvider.refusal.importDetail, 'provider is not supported by agent');
+  assert.deepEqual(badProvider.refusal, {
+    field: 'provider',
+    message: 'provider anthropic is not supported by agent opencode',
+  });
   assert.deepEqual(badProvider.warnings, []);
 
   const badEffort = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
     slot: { agent: 'claude-code', provider: 'anthropic', model: null, effort: 'ultra', modes: [] },
   });
-  assert.equal(badEffort.refusal.field, 'effort');
-  assert.equal(badEffort.refusal.message, 'effort ultra is not supported');
-  assert.equal(badEffort.refusal.importDetail, 'effort is not supported');
+  assert.deepEqual(badEffort.refusal, {
+    field: 'effort',
+    message: 'effort ultra is not supported',
+  });
 
   const conflict = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
@@ -349,17 +362,19 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
       modes: ['fast', 'ultrafast'],
     },
   });
-  assert.equal(conflict.refusal.field, 'modes');
-  assert.equal(conflict.refusal.message, 'modes fast and ultrafast cannot be used in the same slot');
-  assert.equal(conflict.refusal.importDetail, 'modes fast and ultrafast cannot be used in the same slot');
+  assert.deepEqual(conflict.refusal, {
+    field: 'modes',
+    message: 'modes fast and ultrafast cannot be used in the same slot',
+  });
 
   const badMode = slotValidation.validateSlotAgainstCatalog({
     catalog: emptyCatalog,
     slot: { agent: 'opencode', provider: 'opencode-go', model: null, effort: null, modes: ['bogus'] },
   });
-  assert.equal(badMode.refusal.field, 'modes');
-  assert.equal(badMode.refusal.message, 'mode bogus is not supported');
-  assert.equal(badMode.refusal.importDetail, 'a mode is not supported');
+  assert.deepEqual(badMode.refusal, {
+    field: 'modes',
+    message: 'mode bogus is not supported',
+  });
 
   const cliCatalog = {
     agents: [
@@ -391,12 +406,10 @@ await check('validateSlotAgainstCatalog shares warning, refusal and refresh poli
     slot: refreshSlot,
     allowRefresh: false,
   });
-  assert.equal(refused.refusal.field, 'model');
-  assert.equal(
-    refused.refusal.message,
-    'model new-model is not listed by agent opencode for provider opencode-go'
-  );
-  assert.equal(refused.refusal.importDetail, 'model is not listed by agent for provider');
+  assert.deepEqual(refused.refusal, {
+    field: 'model',
+    message: 'model new-model is not listed by agent opencode for provider opencode-go',
+  });
   assert.deepEqual(refused.warnings, []);
 
   const staleCatalog = {
@@ -695,7 +708,7 @@ wait "$cleanup_child" 2>/dev/null || true
 for test_script in test-settings-api.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-keys.sh test-settings-modes.sh \
   test-settings-patch.sh test-settings-refresh.sh test-settings-shared-helpers.sh \
-  test-settings-api-deploy-env.sh test-settings-chains.sh \
+  test-settings-mcp.sh test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh; do
   if grep -qF 'settings_test_cleanup_on_exit "$FIX"' "$DIR/scripts/$test_script" && \
@@ -731,8 +744,9 @@ make_guard_bin "$GUARD_NO_JQ" jq
 for test_script in \
   test-settings-api.sh test-settings-keys.sh test-settings-catalog.sh \
   test-settings-env.sh test-settings-modes.sh test-settings-patch.sh \
-  test-settings-refresh.sh test-settings-shared-helpers.sh test-provider-key-pin.sh \
-  test-settings-api-deploy-env.sh test-settings-chains.sh \
+  test-settings-refresh.sh test-settings-shared-helpers.sh test-settings-mcp.sh \
+  test-provider-key-pin.sh \
+  test-settings-read-token.sh test-settings-api-deploy-env.sh test-settings-chains.sh \
   test-settings-chains-states.sh test-settings-chains-preset.sh \
   test-settings-chains-cache.sh test-settings-chains-docs.sh \
   test-session-env.sh test-session-env-doctor.sh; do

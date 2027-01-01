@@ -2,7 +2,7 @@
 
 # dev-server
 
-[![test-all workflow status](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version 2.4.3](https://img.shields.io/badge/version-2.4.3-blue.svg)](VERSION) [![MIT license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
+[![test-all workflow status](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version 2.6.3](https://img.shields.io/badge/version-2.6.3-blue.svg)](VERSION) [![MIT license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
 
 A remote development machine for coding agents, in one Docker container.
 

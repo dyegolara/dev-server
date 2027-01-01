@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-hc-resume-record-golden.sh - the hc resume-record row contract golden (ADR-0019).
-# Pins the bash writer's agent and shell rows and the Python watcher plan
-# built from those rows. Goldens live in scripts/goldens/resume-record/.
+# Pins the bash writer's agent and shell rows, the Python watcher plan built
+# from those rows and the shared snapshot/record row mode derivation. Goldens
+# live in scripts/goldens/resume-record/.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GOLD="$DIR/scripts/goldens/resume-record"
@@ -100,7 +101,7 @@ echo "== watcher plans from the committed golden rows =="
 jq -ncS --slurpfile a "$GOLD/agent-row.json" --slurpfile s "$GOLD/shell-row.json" \
   '[$a[0],$s[0]]' >"$FIX/rows.json"
 jq -nc '
-  {t9:{address:"t9",cwd:"/config/wt",
+  {t9:{address:"t9",name:"wt-agent",cwd:"/config/wt",
        labels:{"herdr.space":"spLive","herdr.tab":"tbLive"},
        foreground:{name:"grok",cwd:"/config/wt",
          argv:["grok","--resume","sess-golden-1"]}}}' >"$FIX/live-gets.json"
@@ -131,6 +132,49 @@ if [ "$plain_rc" -eq 0 ] \
 else
   bad "agent row optional fields (rc=$plain_rc rows=$plain_rows)"
 fi
+
+echo "== snapshot and record rows share the print/tui/shell mode derivation =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import sys
+sys.path.insert(0, sys.argv[1])
+import upgrade_revive as r
+from upgrade_hc_shared import resume_row_as_agent, terminal_mode
+
+wrapper = ["bash", "-lc", "claude --resume w1; exec bash -l"]
+for argv, agent, want in [
+    (["claude", "--resume", "s1"], "claude", "tui"),
+    (["claude", "-p", "fix it"], "claude", "print"),
+    (["bash"], "shell", "shell"),
+    (wrapper, "shell", "tui"),
+    (wrapper, "claude", "tui"),
+]:
+    assert terminal_mode(argv, agent) == want, (argv, agent, want)
+
+for argv, mode, agent, resume in [
+    (["claude", "--resume", "s1"], "tui", "claude", "s1"),
+    (["claude", "-p", "fix it"], "print", "claude", None),
+    (["bash"], "shell", "shell", None),
+    (wrapper, "tui", "claude", "w1"),
+]:
+    row = resume_row_as_agent(
+        {"agent": agent, "argv": argv, "cwd": "/wt", "labels": {"herdr.space": "sp1"},
+         "name": "n", "session_id": resume})
+    term = r._terminal_agent(
+        {"foreground": {"argv": argv, "cwd": "/wt", "name": agent},
+         "labels": {"herdr.space": "sp1"}, "cwd": "/wt", "name": "n"})
+    assert (row["mode"], row["agent"], row["resume_id"]) == (mode, agent, resume), row
+    assert (term["mode"], term["agent"], term["resume_id"]) == (mode, agent, resume), term
+    assert row["labels"] == term["labels"] and row["cwd"] == term["cwd"] and row["name"] == term["name"]
+
+legacy = resume_row_as_agent({"agent": "shell", "argv": wrapper, "cwd": "/wt"})
+assert (legacy["mode"], legacy["agent"], legacy["session_id"]) == ("tui", "claude", "w1"), legacy
+assert resume_row_as_agent({"agent": "shell", "argv": ["claude", "--resume", "s1"], "cwd": "/wt"})["mode"] == "shell"
+assert resume_row_as_agent({"agent": "claude", "argv": ["bash"], "cwd": "/wt"})["mode"] == "tui"
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "snapshot and record rows share the print/tui/shell mode derivation" \
+  || bad "mode derivation: $got"
 
 echo
 echo "PASS=$pass FAIL=$fail SKIP=$skip"

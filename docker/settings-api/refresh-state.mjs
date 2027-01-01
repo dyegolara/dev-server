@@ -2,10 +2,9 @@
 // follows a status-visible change. Kept above meta.mjs and status-file.mjs to
 // keep the meta reader and the status writer acyclic.
 import {
+  hcRefreshApplied,
   readHcRefresh,
-  readHcRefreshRevision,
   readPublishedRevision,
-  readRevision,
   updateHcRefreshMeta,
 } from './meta.mjs';
 import { resolveRuntimeOptions } from './runtime.mjs';
@@ -37,11 +36,14 @@ export function recordHcRefreshPublished(
   publishedRevision,
   { env = process.env, options } = {}
 ) {
-  const state = readHcRefreshRevision(db) === publishedRevision ? 'applied' : 'pending';
+  const opts = options ?? resolveRuntimeOptions(env);
+  const state = hcRefreshApplied(db, publishedRevision, { stateFile: opts.sessionEnvState })
+    ? 'applied'
+    : 'pending';
   return transitionHcRefresh(
     db,
     { state, reason: '' },
-    { env, options, rewrite: 'always' }
+    { env, options: opts, rewrite: 'always' }
   );
 }
 
@@ -93,7 +95,7 @@ export function recordHcRefreshOutcome(
         state: 'applied',
         reason: '',
         refreshRevision: latest,
-        restartRevision: latest,
+        ...(restartDone ? { restartRevision: latest } : {}),
       };
     } else {
       kind = 'pending';
