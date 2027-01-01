@@ -6,8 +6,29 @@ import os
 import re
 import secrets
 import shlex
+import sys
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Callable, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upgrade_contract import (  # noqa: E402
+    RECORD_AGENT,
+    RECORD_ARGV,
+    RECORD_CWD,
+    RECORD_LABELS,
+    RECORD_NAME,
+    RECORD_SESSION_ID,
+    RECORD_SHELL,
+    ROW_ADDRESS,
+    ROW_ARGV,
+    ROW_CHAIN_STAGE,
+    ROW_CWD,
+    ROW_LABELS,
+    ROW_MODE,
+    ROW_NAME,
+    ROW_RESUME_ID,
+)
 
 AGENTS = frozenset(
     {
@@ -304,19 +325,19 @@ def basename_cmd(argv: list[str]) -> str:
 
 def terminal_argv(t: dict[str, Any]) -> list[str]:
     """The foreground argv, else the launch argv: real hc omits foreground until it samples one."""
-    return list((t.get("foreground") or {}).get("argv") or t.get("argv") or [])
+    return list((t.get("foreground") or {}).get(ROW_ARGV) or t.get(ROW_ARGV) or [])
 
 
 def terminal_cwd(t: dict[str, Any]) -> str:
     """The foreground cwd, else the launch cwd."""
-    return (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
+    return (t.get("foreground") or {}).get(ROW_CWD) or t.get(ROW_CWD) or ""
 
 
 def labels_from_terminal(t: dict[str, Any]) -> dict[str, str]:
     """A terminal's labels as {key: value}: hc payloads carry an object map or a
     list of {key, val} objects (or "k=v" strings)."""
     labels: dict[str, str] = {}
-    raw = t.get("labels") or t.get("label") or {}
+    raw = t.get(ROW_LABELS) or t.get("label") or {}
     if isinstance(raw, dict):
         labels = {str(k): str(v) for k, v in raw.items()}
     elif isinstance(raw, list):
@@ -332,6 +353,13 @@ def labels_from_terminal(t: dict[str, Any]) -> dict[str, str]:
                 k, v = s.split("=", 1)
                 labels[k] = v
     return labels
+
+
+def status_state(value: Any) -> str:
+    """hc's status state string from a status object (or a legacy string); empty when absent."""
+    if isinstance(value, dict):
+        value = value.get("state")
+    return "" if value is None else str(value)
 
 
 def is_shell_name(name: str | None) -> bool:
@@ -443,7 +471,7 @@ def is_babysit_pr_terminal(entry: dict[str, Any]) -> bool:
     else:
         raw = entry.get("title")
         title = raw.strip() if isinstance(raw, str) else ""
-    name = entry.get("name")
+    name = entry.get(ROW_NAME)
     name = name.strip() if isinstance(name, str) else ""
     yes = False
     if title:
@@ -463,7 +491,7 @@ def is_chain_stage_entry(entry: dict[str, Any]) -> bool:
     """True for launch.sh argv or a babysit-pr terminal with a stage process under its shell."""
     return bool(
         is_chain_launch_argv(terminal_argv(entry))
-        or (is_babysit_pr_terminal(entry) and entry.get("chain_stage") is True)
+        or (is_babysit_pr_terminal(entry) and entry.get(ROW_CHAIN_STAGE) is True)
     )
 
 
@@ -591,38 +619,38 @@ def classify_argv(argv: list[str], name: str | None) -> tuple[str, str | None]:
 def cwd_terminal_groups(agents: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for ag in agents:
-        key = ag.get("cwd") or ""
+        key = ag.get(ROW_CWD) or ""
         groups[key].append(ag)
     return groups
 
 
 def assign_herdr_labels(agents: list[dict[str, Any]], agent: dict[str, Any]) -> dict[str, str]:
     """One herdr.space per cwd; one herdr.tab per terminal. Mutates agent dicts."""
-    labels = dict(agent.get("labels") or {})
-    cwd = agent.get("cwd") or ""
+    labels = dict(agent.get(ROW_LABELS) or {})
+    cwd = agent.get(ROW_CWD) or ""
     group = cwd_terminal_groups(agents).get(cwd, [agent])
 
     space = labels.get("herdr.space")
     if not space:
         for g in group:
-            sp = (g.get("labels") or {}).get("herdr.space")
+            sp = (g.get(ROW_LABELS) or {}).get("herdr.space")
             if sp:
                 space = sp
                 break
     if not space:
         space = sp_id()
         for g in group:
-            gl = dict(g.get("labels") or {})
+            gl = dict(g.get(ROW_LABELS) or {})
             if not gl.get("herdr.space"):
                 gl["herdr.space"] = space
-                g["labels"] = gl
+                g[ROW_LABELS] = gl
 
     labels["herdr.space"] = space
     if not labels.get("herdr.tab"):
         labels["herdr.tab"] = tab_id()
-    al = dict(agent.get("labels") or {})
+    al = dict(agent.get(ROW_LABELS) or {})
     al.update(labels)
-    agent["labels"] = al
+    agent[ROW_LABELS] = al
     return labels
 
 
@@ -724,7 +752,7 @@ def launch_argv_plan(agent: dict[str, Any]) -> LaunchArgv:
     Raises LaunchArgvError when the prompt or options cannot be told apart with
     certainty. Print jobs, shells and other programs keep their argv.
     """
-    argv = list(agent.get("argv") or [])
+    argv = list(agent.get(ROW_ARGV) or [])
     if not argv:
         return LaunchArgv(["bash"], False, False)
     if resume_wrapper_argv(argv) is not None:
@@ -742,7 +770,7 @@ def launch_argv_plan(agent: dict[str, Any]) -> LaunchArgv:
     plan = _parse_table_argv(argv, table)
     kept = plan.argv
     has_id = bool(
-        agent.get("resume_id") or agent.get("session_id") or parse_resume(kept)
+        agent.get(ROW_RESUME_ID) or agent.get(RECORD_SESSION_ID) or parse_resume(kept)
     )
     uses_continue = base in CONTINUE_AGENTS and not has_id
     if uses_continue and not any(tok in ("--continue", "-c") for tok in kept[1:]):
@@ -765,15 +793,19 @@ def launch_argv(agent: dict[str, Any]) -> list[str]:
 
 def row_agent_name(row: dict[str, Any]) -> str:
     """The agent binary a row runs: wrapper inner, argv[0], or the agent/name field."""
-    argv = list(row.get("argv") or [])
-    name = effective_agent_name(argv) if argv else str(row.get("agent") or row.get("name") or "")
+    argv = list(row.get(ROW_ARGV) or [])
+    name = (
+        effective_agent_name(argv)
+        if argv
+        else str(row.get(RECORD_AGENT) or row.get(ROW_NAME) or "")
+    )
     return _AGENT_ALIASES.get(name, name)
 
 
 def _same_row(a: dict[str, Any], b: dict[str, Any]) -> bool:
     if a is b:
         return True
-    aa, ba = a.get("address"), b.get("address")
+    aa, ba = a.get(ROW_ADDRESS), b.get(ROW_ADDRESS)
     if aa is not None and ba is not None:
         return str(aa) == str(ba)
     return a == b
@@ -788,11 +820,11 @@ def continue_conflict_reason(row: dict[str, Any], rows: list[dict[str, Any]]) ->
     if not plan.uses_continue:
         return None
     agent = row_agent_name(row)
-    cwd = row.get("cwd") or ""
+    cwd = row.get(ROW_CWD) or ""
     for other in rows:
         if _same_row(row, other):
             continue
-        if (other.get("cwd") or "") != cwd:
+        if (other.get(ROW_CWD) or "") != cwd:
             continue
         if row_agent_name(other) != agent:
             continue
@@ -813,11 +845,15 @@ def launch_block_reason(row: dict[str, Any], rows: list[dict[str, Any]]) -> str 
 
 def row_resume_id(row: dict[str, Any]) -> str | None:
     """The row's resume id: its resume/session id field, else parsed from argv."""
-    return row.get("resume_id") or row.get("session_id") or parse_resume(row.get("argv") or [])
+    return (
+        row.get(ROW_RESUME_ID)
+        or row.get(RECORD_SESSION_ID)
+        or parse_resume(row.get(ROW_ARGV) or [])
+    )
 
 
 def row_has_own_name(row: dict[str, Any]) -> bool:
-    name = row.get("name")
+    name = row.get(ROW_NAME)
     return isinstance(name, str) and name != ""
 
 
@@ -828,12 +864,12 @@ def row_match_requires_labels(row: dict[str, Any]) -> bool:
 
 def _row_program(row: dict[str, Any]) -> tuple[str, bool]:
     """The program the row runs, and whether it is a shell."""
-    agent = str(row.get("agent") or "")
-    if agent == "shell":
+    agent = str(row.get(RECORD_AGENT) or "")
+    if agent == RECORD_SHELL:
         return "", True
-    argv = list(row.get("argv") or [])
+    argv = list(row.get(ROW_ARGV) or [])
     prog = effective_agent_name(argv) if argv else agent
-    if prog == "shell":
+    if prog == RECORD_SHELL:
         return "", True
     return prog, prog in SHELLS
 
@@ -855,16 +891,16 @@ def row_matches_terminal(
     """
     targv = list(argv) if argv is not None else terminal_argv(terminal)
     resume_id = row_resume_id(row)
-    scwd = row.get("cwd") or ""
+    scwd = row.get(ROW_CWD) or ""
     tcwd = terminal_cwd(terminal)
     if scwd:
         if tcwd != scwd:
             return False
     elif not resume_id:
         return False
-    row_name = row.get("name") if isinstance(row.get("name"), str) else ""
+    row_name = row.get(ROW_NAME) if isinstance(row.get(ROW_NAME), str) else ""
     if row_name:
-        live_name = terminal.get("name") if isinstance(terminal.get("name"), str) else ""
+        live_name = terminal.get(ROW_NAME) if isinstance(terminal.get(ROW_NAME), str) else ""
         if live_name != row_name:
             return False
     row_prog, row_is_shell = _row_program(row)
@@ -879,7 +915,7 @@ def row_matches_terminal(
     if resume_id and parse_resume(targv) != resume_id:
         return False
     want_labels = row_match_requires_labels(row) if check_labels is not False else False
-    if want_labels and not labels_match(row.get("labels"), labels_from_terminal(terminal)):
+    if want_labels and not labels_match(row.get(ROW_LABELS), labels_from_terminal(terminal)):
         return False
     return True
 
@@ -901,7 +937,7 @@ def match_row_to_live(
             row, t, argv=argv, check_labels=check_labels
         ),
         resume_id=row_resume_id(row),
-        exact_argv=list(row.get("argv") or []),
+        exact_argv=list(row.get(ROW_ARGV) or []),
         launched_argv=launched,
     )
 
@@ -915,16 +951,16 @@ class RowSpecificity(NamedTuple):
 
 
 def row_specificity(row: dict[str, Any]) -> RowSpecificity:
-    """Claim order for live-terminal matching: resume id, Herdr labels, unchanged launch argv.
+    """Compute the row's claim order as defined on `RowSpecificity`.
 
     Takes one row in the agent shape `launch_argv` expects: a snapshot row as
     it is, or a resume-record row through `resume_row_as_agent(row)`. The
     resume predicate, Herdr label count and launched argv all come from it.
     """
-    raw_labels = row.get("labels")
+    raw_labels = row.get(ROW_LABELS)
     labels = raw_labels if isinstance(raw_labels, dict) else {}
     try:
-        unchanged = launch_argv(row) == list(row.get("argv") or [])
+        unchanged = launch_argv(row) == list(row.get(ROW_ARGV) or [])
     except LaunchArgvError:
         unchanged = False
     return RowSpecificity(
@@ -974,44 +1010,49 @@ def prepare_hc_run_argv(
     snapshot_form: bool = False,
 ) -> list[str]:
     labels = assign_herdr_labels(agents, agent)
-    cwd = agent.get("cwd") or "/config"
+    cwd = agent.get(ROW_CWD) or "/config"
     parts = ["hc", "run", "--bg"]
     if outlive:
         parts.append("--outlive-parent")
     for k, v in sorted(labels.items()):
         parts.extend(["--label", f"{k}={v}"])
     # The terminal's own name; hc refuses a second live terminal with it.
-    name = agent.get("name")
+    name = agent.get(ROW_NAME)
     if name:
         parts.extend(["--name", name])
     parts.extend(["--cwd", cwd, "--"])
     # snapshot_form leaves the row's own argv unchanged for the revive fallback.
-    parts.extend((list(agent.get("argv") or []) or ["bash"]) if snapshot_form else launch_argv(agent))
+    parts.extend(
+        (list(agent.get(ROW_ARGV) or []) or ["bash"]) if snapshot_form else launch_argv(agent)
+    )
     return parts
 
 
-def resume_row_as_agent(row: dict[str, Any]) -> dict[str, Any]:
-    argv = list(row.get("argv") or [])
+def terminal_mode(argv: list[str], agent: str) -> str:
+    """print/tui/shell for a terminal: wrapper inner first, then shell, then print/tui by argv."""
     inner = resume_wrapper_argv(argv)
-    agent_name = row.get("agent") or ""
-    session_id = row.get("session_id") or row.get("resume_id")
+    if inner is not None:
+        return "print" if is_print_job(inner) else "tui"
+    if agent == "shell":
+        return "shell"
+    return "print" if is_print_job(argv) else "tui"
+
+
+def resume_row_as_agent(row: dict[str, Any]) -> dict[str, Any]:
+    argv = list(row.get(RECORD_ARGV) or [])
+    inner = resume_wrapper_argv(argv)
+    agent_name = row.get(RECORD_AGENT) or ""
+    session_id = row.get(RECORD_SESSION_ID) or row.get(ROW_RESUME_ID)
     if inner is not None:
         agent_name = basename_cmd(inner)
         session_id = session_id or parse_resume(inner)
-        mode = "print" if is_print_job(inner) else "tui"
-    elif agent_name == "shell":
-        mode = "shell"
-    elif is_print_job(argv):
-        mode = "print"
-    else:
-        mode = "tui"
     return {
-        "cwd": row.get("cwd") or "",
-        "labels": dict(row.get("labels") or {}),
-        "argv": argv,
-        "mode": mode,
-        "agent": agent_name,
-        "session_id": session_id,
-        "resume_id": session_id,
-        "name": row.get("name") or "",
+        ROW_CWD: row.get(RECORD_CWD) or "",
+        ROW_LABELS: dict(row.get(RECORD_LABELS) or {}),
+        ROW_ARGV: argv,
+        ROW_MODE: terminal_mode(argv, agent_name),
+        RECORD_AGENT: agent_name,
+        RECORD_SESSION_ID: session_id,
+        ROW_RESUME_ID: session_id,
+        ROW_NAME: row.get(RECORD_NAME) or "",
     }

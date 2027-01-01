@@ -4,6 +4,20 @@
 [[ -n ${_AGENT_UPGRADE_LIB_LOADED:-} ]] && return 0
 _AGENT_UPGRADE_LIB_LOADED=1
 
+UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Contract values that must match python (launch result codes and phase names).
+if ! _agent_upgrade_contract_vars="$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" shell-vars)"; then
+  echo "agent-upgrade.sh: upgrade_contract.py shell-vars failed" >&2
+  exit 1
+fi
+eval "$_agent_upgrade_contract_vars" || {
+  echo "agent-upgrade.sh: upgrade_contract.py shell-vars emitted invalid shell" >&2
+  exit 1
+}
+unset _agent_upgrade_contract_vars
+readonly UPGRADE_LAUNCH_NO_FALLBACK UPGRADE_PHASE_REPO_SPACE UPGRADE_PHASE_REST UPGRADE_PHASE_ATTACH
+
 readonly UPGRADE_RC_WAIT=10
 readonly UPGRADE_RC_SNAPSHOT=11
 readonly UPGRADE_RC_BUSY=12
@@ -18,12 +32,9 @@ readonly UPGRADE_LAUNCH_OK=0
 readonly UPGRADE_LAUNCH_FAILED=1
 readonly UPGRADE_LAUNCH_BUILDER_NO_ARGV=2
 readonly UPGRADE_LAUNCH_CORE_DOWN=3
-# Matches NO_FALLBACK_EXIT in upgrade_revive.py.
-readonly UPGRADE_LAUNCH_NO_FALLBACK=4
 readonly UPGRADE_LAUNCH_ADOPTED=5
 readonly UPGRADE_LAUNCH_HOLD_LOST=6
 
-UPGRADE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPGRADE_HOLD_LIB="${UPGRADE_HOLD_LIB:-$(cd "$UPGRADE_LIB_DIR/../.." && pwd)/docker/hc-upgrade-hold.sh}"
 # shellcheck disable=SC1090
 if [ -r "$UPGRADE_HOLD_LIB" ]; then . "$UPGRADE_HOLD_LIB"; fi
@@ -599,25 +610,6 @@ upgrade_rewrite_hc_resume_record() {
   _upgrade_write_resume_record "$c" "$file" "$new" || { echo "cannot write resume record" >&2; return 1; }
 }
 
-upgrade_kepler_csv() {
-  printf '%s' "$1" | python3 -c 'import json,sys
-try: L=json.load(sys.stdin)
-except Exception: L=[]
-excluded=set()
-if len(sys.argv) > 1 and sys.argv[1]:
-    try:
-        with open(sys.argv[1], encoding="utf-8") as f: snap=json.load(f)
-        for a in snap.get("agents", []):
-            if a.get("source") in ("hc", "hc_shell") and a.get("kepler_id"):
-                excluded.add(str(a["kepler_id"]))
-    except Exception:
-        pass
-print("id,adapter,state,label")
-for s in L:
-  if s.get("process") and str(s.get("id")) not in excluded:
-    print(s["id"],s["adapterId"],s["state"],(s.get("label") or "").replace(","," "),sep=",")' "${2:-}"
-}
-
 # _upgrade_hc_ended <container> <user> <address> <dir>
 # True when a fresh hc ls answers and no longer lists <address>. A down core or
 # a failed or unparsable hc ls is false: liveness unknown.
@@ -641,39 +633,35 @@ _upgrade_hc_ended() {
 # "finished"; a body without state is live. lenient and strict keep a finished
 # body. Any other mode fails the call.
 upgrade_write_live_gets() {
-  local c="$1" u="$2" out="$3" mode="${4-lenient}" strict="" dir addr i=0
-  case "$mode" in
-    lenient) ;;
-    strict|strict-skip-ended) strict=strict ;;
-    *) echo "unknown live read mode: '$mode'" >&2; return 1 ;;
-  esac
+  local c="$1" u="$2" out="$3" mode="${4-lenient}" flags strict skip_ended dir addr i=0
+  flags="$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" live-read-mode "$mode")" || return 1
+  read -r strict skip_ended <<<"$flags"
   dir="$(mktemp -d)"
   if ! upgrade_hc_core_running "$c" "$u"; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     : >"$dir/ls"
   elif ! _upgrade_hc_docker_exec "$u" "$c" hc ls --json >"$dir/ls" 2>/dev/null; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     : >"$dir/ls"
   fi
-  # shellcheck disable=SC2086
-  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" ls-addresses "$dir/ls" $strict >"$dir/addresses" \
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" ls-addresses "$dir/ls" "$mode" >"$dir/addresses" \
     || { rm -rf "$dir"; return 1; }
   while IFS= read -r addr; do
     i=$((i + 1))
     if ! upgrade_hc_core_running "$c" "$u"; then
-      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      if [ "$strict" = 1 ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
       : >"$dir/$i"
     elif ! _upgrade_hc_docker_exec "$u" "$c" hc get "$addr" --json </dev/null >"$dir/$i" 2>/dev/null \
-      && [ -n "$strict" ]; then
+      && [ "$strict" = 1 ]; then
       # gets-map leaves out an address without a body file.
-      if [ "$mode" = strict-skip-ended ] && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then rm -f "$dir/$i"; continue; fi
+      if [ "$skip_ended" = 1 ] && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then rm -f "$dir/$i"; continue; fi
       echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1
     fi
   done <"$dir/addresses"
   # The revive launches without --rm, so hc get can still answer for a terminal
   # that finished after hc ls listed it; gets-map leaves out its body in
   # strict-skip-ended.
-  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" gets-map "$dir" ${strict:+"$mode"} >"$out" \
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" gets-map "$dir" "$mode" >"$out" \
     || { rm -rf "$dir"; return 1; }
   rm -rf "$dir"
 }
@@ -684,48 +672,45 @@ upgrade_write_live_gets() {
 # upgrade_write_live_gets. Lenient failures keep the previous list.
 upgrade_refresh_live_gets() {
   local c="$1" u="$2" live="$3" mode="${4-lenient}" wanted="${5:-}"
-  local strict="" dir idx addr
-  case "$mode" in
-    lenient) ;;
-    strict|strict-skip-ended) strict=strict ;;
-    *) echo "unknown live read mode: '$mode'" >&2; return 1 ;;
-  esac
+  local strict skip_ended flags dir idx addr
+  flags="$(python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" live-read-mode "$mode")" || return 1
+  read -r strict skip_ended <<<"$flags"
   dir="$(mktemp -d)"
   if ! upgrade_hc_core_running "$c" "$u"; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     rm -rf "$dir"; return 0
   fi
   if ! _upgrade_hc_docker_exec "$u" "$c" hc ls --json </dev/null >"$dir/ls" 2>/dev/null; then
-    if [ -n "$strict" ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then echo "hc ls failed" >&2; rm -rf "$dir"; return 1; fi
     rm -rf "$dir"; return 0
   fi
   local plan_args=("$live" "$dir/ls" "$dir/need")
   [ -n "$wanted" ] && plan_args+=("$wanted")
   if ! python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" live-refresh-plan \
       "${plan_args[@]}" 2>"$dir/plan.err"; then
-    if [ -n "$strict" ]; then cat "$dir/plan.err" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then cat "$dir/plan.err" >&2; rm -rf "$dir"; return 1; fi
     rm -rf "$dir"; return 0
   fi
   while IFS=$'\t' read -r idx addr; do
     [ -n "$addr" ] || continue
     if ! upgrade_hc_core_running "$c" "$u"; then
-      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      if [ "$strict" = 1 ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
       : >"$dir/$idx"
       continue
     fi
     if ! _upgrade_hc_docker_exec "$u" "$c" hc get "$addr" --json </dev/null >"$dir/$idx" 2>/dev/null; then
-      if [ -n "$strict" ] && [ "$mode" = strict-skip-ended ] \
+      if [ "$strict" = 1 ] && [ "$skip_ended" = 1 ] \
         && _upgrade_hc_ended "$c" "$u" "$addr" "$dir"; then
         rm -f "$dir/$idx"
         continue
       fi
-      if [ -n "$strict" ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
+      if [ "$strict" = 1 ]; then echo "hc get $addr failed" >&2; rm -rf "$dir"; return 1; fi
       : >"$dir/$idx"
     fi
   done <"$dir/need"
   if ! python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" live-refresh-merge \
       "$live" "$dir/ls" "$dir/need" "$dir" "$dir/out" "$mode" 2>"$dir/merge.err"; then
-    if [ -n "$strict" ]; then cat "$dir/merge.err" >&2; rm -rf "$dir"; return 1; fi
+    if [ "$strict" = 1 ]; then cat "$dir/merge.err" >&2; rm -rf "$dir"; return 1; fi
     rm -rf "$dir"; return 0
   fi
   mv "$dir/out" "$live"
@@ -881,7 +866,7 @@ upgrade_plan_unknown_add() {
 # input files for build_snapshot and upgrade_plan.py.
 upgrade_collect_plan_inputs() {
   local c="$1" u="$2" bk="$3" unknown="$4"
-  local hcdir addr i=0 cause cause_file port_rc=0 proc_rc=0 body_rc
+  local hcdir addr i=0 cause cause_file port_rc=0 proc_rc=0
   mkdir -p "$bk"
   : >"$unknown"
   rm -f "$bk/docker-pids"
@@ -925,14 +910,7 @@ upgrade_collect_plan_inputs() {
           upgrade_plan_unknown_add "$unknown" hc "hc get $addr failed"
           continue
         fi
-        python3 -c 'import json,sys
-try:
-    d=json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-sys.exit(0 if isinstance(d, dict) else 1)' "$hcdir/$i"
-        body_rc=$?
-        if [ "$body_rc" -ne 0 ]; then
+        if ! python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" validate-hc-get "$hcdir/$i"; then
           rm -f "$hcdir/$i"
           upgrade_plan_unknown_add "$unknown" hc "hc get $addr printed unparsable output"
         fi
@@ -958,12 +936,7 @@ sys.exit(0 if isinstance(d, dict) else 1)' "$hcdir/$i"
     if [ "$proc_rc" -eq 0 ]; then
       cause_file="$(mktemp)"
       upgrade_sessions_json "$c" "$u" >"$cause_file"
-      if python3 -c 'import json,sys
-try:
-    d=json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception:
-    sys.exit(1)
-sys.exit(0 if isinstance(d, list) and all(isinstance(x, dict) for x in d) else 1)' "$cause_file"; then
+      if python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" validate-kepler "$cause_file"; then
         cp "$cause_file" "$UPGRADE_KEPLER_FILE"
       else
         upgrade_plan_unknown_add "$unknown" kepler "kepler-server: did not answer with a session list"
@@ -1000,10 +973,8 @@ upgrade_build_snapshot_plan() {
     echo "${cause:-snapshot build failed}" >&2
     return 1
   fi
-  if ! python3 -c 'import json,sys
-d=json.load(open(sys.argv[1], encoding="utf-8"))
-assert isinstance(d,dict) and isinstance(d.get("agents"),list)' "$work/agents.json" 2>/dev/null; then
-    echo "agents.json is empty or invalid" >&2
+  if ! cause="$(python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" validate-snapshot "$work/agents.json" 2>&1 >/dev/null)"; then
+    echo "agents.json is empty or invalid${cause:+: $cause}" >&2
     return 1
   fi
   if ! upgrade_write_snapshot_files "$bk" "$(cat "$work/agents.json")" \
@@ -1017,9 +988,8 @@ assert isinstance(d,dict) and isinstance(d.get("agents"),list)' "$work/agents.js
     echo "unrevivable report: ${cause:-failed}" >&2
     return 1
   fi
-  if ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' \
-    "$work/issues.json" 2>/dev/null; then
-    echo "unrevivable report is not JSON" >&2
+  if ! cause="$(python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" validate-issues "$work/issues.json" 2>&1 >/dev/null)"; then
+    echo "unrevivable report is not JSON${cause:+: $cause}" >&2
     return 1
   fi
   if ! python3 "$UPGRADE_LIB_DIR/upgrade_plan.py" build "$c" "$work/agents.json" \
@@ -1028,9 +998,8 @@ assert isinstance(d,dict) and isinstance(d.get("agents"),list)' "$work/agents.js
     echo "plan failed: ${cause:-cannot build plan}" >&2
     return 1
   fi
-  if ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' \
-    "$work/plan.json" 2>/dev/null; then
-    echo "plan failed: empty plan" >&2
+  if ! cause="$(python3 "$UPGRADE_LIB_DIR/upgrade_plan.py" check-plan "$work/plan.json" 2>&1 >/dev/null)"; then
+    echo "plan failed: empty plan${cause:+: $cause}" >&2
     return 1
   fi
   return 0
@@ -1065,7 +1034,8 @@ upgrade_write_snapshot_files() {
     rm -f "$bk/agents.json" "$bk/live-sessions.csv"
   else
     printf '%s\n' "$json" >"$bk/agents.json" || return 1
-    upgrade_kepler_csv "$kepler" "$bk/agents.json" >"$bk/live-sessions.csv" || return 1
+    printf '%s' "$kepler" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" kepler-csv "$bk/agents.json" \
+      >"$bk/live-sessions.csv" || return 1
   fi
   printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" txt "$bk/agents.txt" || return 1
 }
@@ -1074,7 +1044,7 @@ upgrade_write_snapshot_files() {
 # returns non-zero; agents.json is then absent or empty.
 upgrade_collect_snapshot() {
   local c="$1" u="$2" bk="$3" stamp="$4" J="$5" keep_top="${6:-}"
-  local vol db json
+  local vol db json cause
   rm -f "$bk/agents.json" "$bk/snapshot-warnings.txt" "$bk/docker-pids"
   printf '%s' "$J" >"$bk/kepler-sessions.json"
   if ! _upgrade_docker inspect "$c" >"$bk/inspect.json" 2>/dev/null; then
@@ -1113,10 +1083,8 @@ upgrade_collect_snapshot() {
   json="$(python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" build "$c" "$stamp")" || { rm -f "$top_file"; return 1; }
   [ -n "$keep_top" ] || rm -f "$top_file"
   unset UPGRADE_DOCKER_TOP_FILE
-  if ! printf '%s' "$json" | python3 -c 'import json,sys
-d=json.load(sys.stdin)
-assert isinstance(d,dict) and isinstance(d.get("agents"),list)' 2>/dev/null; then
-    echo "agents.json is empty or invalid" >&2
+  if ! cause="$(printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" validate-snapshot - 2>&1 >/dev/null)"; then
+    echo "agents.json is empty or invalid${cause:+: $cause}" >&2
     return 1
   fi
   # A Kepler session hc won (its own or absorbed process) is not reconnected.
@@ -1142,28 +1110,23 @@ upgrade_tmp_handoffs() {
 
 upgrade_report_unrevivable() {
   local c="$1" u="$2" stamp="$3" json="$4"
-  local handoffs argv_tmp cwd_file cwd
+  local handoffs argv_tmp cwds cwd_file cwd cwd_ok
   handoffs="$(upgrade_tmp_handoffs "$c" "$u")"
   export UPGRADE_TMP_HANDOFFS="$handoffs"
   argv_tmp="$(printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" argv-tmp)"
   export UPGRADE_TMP_ARGV="$argv_tmp"
+  cwds="$(printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" snapshot-cwds)" || return 1
   cwd_file="$(mktemp)"
   while read -r cwd; do
     [ -z "$cwd" ] && continue
     if upgrade_cwd_exists "$c" "$u" "$cwd"; then echo "$cwd	1"; else echo "$cwd	0"; fi
-  done >"$cwd_file" < <(printf '%s' "$json" | python3 -c 'import json,sys
-for a in json.load(sys.stdin).get("agents",[]):
-    cwd=a.get("cwd") or ""
-    if cwd: print(cwd)')
-  export UPGRADE_CWD_OK_JSON="$(python3 -c 'import json,sys
-out={}
-for line in open(sys.argv[1]):
-    line=line.strip()
-    if not line: continue
-    cwd,ok=line.split("\t",1)
-    out[cwd]=ok=="1"
-print(json.dumps(out))' "$cwd_file")"
+  done >"$cwd_file" <<<"$cwds"
+  if ! cwd_ok="$(python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" cwd-ok-json "$cwd_file")"; then
+    rm -f "$cwd_file"
+    return 1
+  fi
   rm -f "$cwd_file"
+  export UPGRADE_CWD_OK_JSON="$cwd_ok"
   printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" issues "$c" "$stamp" "$u"
 }
 
@@ -1229,9 +1192,7 @@ upgrade_copy_tmp_files() {
 # copy fails still fails the call.
 upgrade_copy_issue_files() {
   local c="$1" u="$2" owner="$3" issues="$4" rows kind old new err
-  rows="$(printf '%s' "$issues" | python3 -c 'import json,sys
-for i in json.load(sys.stdin):
-  if i.get("old") and i.get("new"): print((i.get("kind") or "")+"\t"+i["old"]+"\t"+i["new"])')" || return 1
+  rows="$(printf '%s' "$issues" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" copy-issue-rows)" || return 1
   while IFS=$'\t' read -r kind old new; do
     [ -n "$old" ] || continue
     _upgrade_docker exec -u "$u" "$c" mkdir -p "${new%/*}" || return 1
@@ -1398,17 +1359,17 @@ upgrade_list_instances() {
 # upgrade_git_worktree_map <container> <user> <json-with-agents>
 # Prints {cwd: main checkout} for every agent cwd that is inside a git repo.
 upgrade_git_worktree_map() {
-  local c="$1" u="$2" json="$3" cwd main
+  local c="$1" u="$2" json="$3" cwd main cwds
   local -a pairs=()
+  cwds="$(printf '%s' "$json" | python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" snapshot-cwds --unique)" || return 1
   while IFS= read -r cwd; do
+    [ -n "$cwd" ] || continue
     main="$(_upgrade_docker exec -u "$u" -e HOME=/config "$c" \
       git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || continue
     [ -n "$main" ] || continue
     pairs+=("$cwd" "${main%/.git}")
-  done < <(printf '%s' "$json" | python3 -c 'import json,sys
-for cwd in dict.fromkeys(a.get("cwd") or "" for a in json.load(sys.stdin).get("agents",[])):
-    if cwd: print(cwd)')
-  python3 -c 'import json,sys; a=sys.argv[1:]; print(json.dumps(dict(zip(a[::2],a[1::2]))))' "${pairs[@]}"
+  done <<<"$cwds"
+  python3 "$UPGRADE_LIB_DIR/upgrade_snapshot.py" cwd-main-map "${pairs[@]}"
 }
 
 # _upgrade_refresh_live_strict <container> <user> <live-file> <caller> <error-var>
@@ -1633,22 +1594,7 @@ _upgrade_revive_matched_labels() {
 
 # _upgrade_revive_write_reserved <snapshot-file> <out-file>
 _upgrade_revive_write_reserved() {
-  python3 - "$1" >"$2" <<'PY'
-import json, sys
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        snap = json.load(f)
-except Exception:
-    snap = {}
-out = {}
-for a in snap.get("agents", []) if isinstance(snap, dict) else []:
-    if not isinstance(a, dict):
-        continue
-    la = a.get("live_address")
-    if a.get("address") and la:
-        out[str(a["address"])] = str(la)
-print(json.dumps(out))
-PY
+  python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" reserved-map "$1" >"$2"
 }
 
 # _upgrade_revive_prelaunch_adopt <container> <user> <row> <live> <claimed> <reserved> <launched> <fallback> [already-refreshed] [label-kv]
@@ -1799,7 +1745,7 @@ _upgrade_revive_launch_phase_row() {
   _upgrade_launch_hc_row "$1" "$2" "$3" "$4" "$5" hc-cmd "$6" "$7" --nul
 }
 
-# upgrade_revive_hc_agents <container> <user> <snapshot-file> <errors-file> <repo-space|rest>
+# upgrade_revive_hc_agents <container> <user> <snapshot-file> <errors-file> <phase>
 # Revives the snapshot rows of one generic phase (upgrade_revive.py revive-rows; reads UPGRADE_GIT_MAP).
 # A row that assign-labels matched to a live terminal (live_address) only gets the
 # row's labels that terminal does not carry; any other row is launched. A failed
@@ -1937,7 +1883,7 @@ upgrade_revive_attach_agents() {
       _UPGRADE_ADOPTED_ADDR=""
     fi
   done < <(UPGRADE_ATTACH_PLAN="$attach_plan" \
-    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows attach <"$snap_file")
+    python3 "$UPGRADE_LIB_DIR/upgrade_revive.py" revive-rows "$UPGRADE_PHASE_ATTACH" <"$snap_file")
   _upgrade_revive_phase_teardown "$c" "$u" "$snap_file" "$outlive" "$errors" \
     "$live" "$launched" "$fallback_launched" --incremental "$reserved" "$claimed" "$attach_plan"
 }

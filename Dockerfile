@@ -366,6 +366,7 @@ COPY docker/hc-resume-record.sh /usr/local/lib/dev-server/hc-resume-record.sh
 COPY scripts/lib/hc_resume_watcher.py /usr/local/lib/dev-server/hc_resume_watcher.py
 COPY scripts/lib/upgrade_hc_shared.py /usr/local/lib/dev-server/upgrade_hc_shared.py
 COPY scripts/lib/upgrade_layout_doc.py /usr/local/lib/dev-server/upgrade_layout_doc.py
+COPY scripts/lib/upgrade_contract.py /usr/local/lib/dev-server/upgrade_contract.py
 COPY docker/hc-resume-watcher.sh /usr/local/bin/hc-resume-watcher
 COPY docker/environment-AGENTS.md /usr/local/share/dev-server/environment-AGENTS.md
 COPY scripts/extract-agent-keys.sh /usr/local/lib/dev-server/extract-agent-keys.sh

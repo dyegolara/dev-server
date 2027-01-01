@@ -36,10 +36,10 @@ revive_hc_from_snapshot() {
   fi
   mv "$snap.new" "$snap"
   : >"$errors"
-  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" repo-space
+  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" "$UPGRADE_PHASE_REPO_SPACE"
   repo_claimed="$work/repo-space-claimed"
   upgrade_revive_repo_spaces "$c" "$u" "$snap" "$live" "$repo_claimed"
-  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" rest
+  upgrade_revive_hc_agents "$c" "$u" "$snap" "$errors" "$UPGRADE_PHASE_REST"
   upgrade_revive_attach_agents "$c" "$u" "$snap" "$errors"
   [ "${DEVSERVER_ACK_UNREVIVABLE:-}" = "$c" ] && acked_print=1
   upgrade_write_live_gets "$c" "$u" "$live"
@@ -76,7 +76,7 @@ if [ "${REVIVE_SESSIONS_SKIP_HC:-0}" != 1 ] && [ -n "$BK" ]; then
 fi
 IDS="$(_upgrade_sudo tail -n +2 "$CSV" 2>/dev/null | cut -d, -f1 | tr '\n' ' ')"
 [ -n "$IDS" ] || {
-  echo "revived 0/0"
+  python3 "$UPGRADE_LIB_DIR/upgrade_contract.py" revived-line 0 0
   [ "$hc_rc" -eq 0 ] || exit "$hc_rc"
   exit 0
 }
@@ -157,8 +157,11 @@ revive_report_kepler_model_diff() {
 
 revive_report_kepler_model_diff "$BK" "$C"
 
-python3 - "$CSV" "$_out" <<'EOF'
+python3 - "$CSV" "$_out" "$UPGRADE_LIB_DIR" <<'EOF'
 import json, os, sys, subprocess
+
+sys.path.insert(0, sys.argv[3])
+from upgrade_contract import format_revived_line
 
 def read_ids(csv_path):
     out = subprocess.run(["tail", "-n", "+2", csv_path], capture_output=True, text=True).stdout
@@ -196,7 +199,7 @@ if result_path:
             json.dump(payload, f, sort_keys=True)
     except OSError:
         pass
-print(f"revived {ok}/{len(expected)}")
+print(format_revived_line(ok, len(expected)))
 EOF
 kepler_rc=$?
 [ "$hc_rc" -eq 0 ] || exit "$hc_rc"

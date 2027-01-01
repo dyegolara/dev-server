@@ -1014,9 +1014,12 @@ revived, including a chain stage, is removed:
 - A terminal that had no `herdr.space` label in the snapshot takes its
   folder's space, so the upgrade does not split a folder across two spaces.
   That is the space the snapshot had for a terminal in the folder; else the
-  space of a document tab that held one of the folder's panes; else the space
-  a live terminal there already has. If the snapshot already had the folder
-  in two spaces, the terminal takes its pane's space when it is one of them.
+  space of a document tab that held a pane of the folder, when the snapshot
+  recorded that pane's terminal without `herdr.tab`; else the space a live
+  terminal there already has. If the snapshot already had the folder in two
+  spaces, the terminal takes its pane's space when it is one of them and the
+  snapshot recorded it without `herdr.tab`. The document-tab fallback only
+  considers panes of terminals the snapshot recorded without `herdr.tab`.
 - A terminal takes no tab from the document if the snapshot had its
   `herdr.tab`, if its `herdr.space` differs from the space of that document
   tab, or if the document has no pane for it. When the upgrade launches a
