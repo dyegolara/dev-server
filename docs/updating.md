@@ -54,7 +54,7 @@ An update runs `scripts/deploy.sh` again with the same settings file. The build 
 
 5. Backups land under `/opt/dev-servers/<container>-preupgrade-<stamp>/`. `UPGRADE_BACKUP_BASE` overrides the base. A backup holds `agents.json`, `live-sessions.csv` (the Kepler CSV), `app.db` when present, `inspect.json` (docker inspect), and `herdr-layout.json`.
 
-6. After a recreate, run the `hc machine rm` and `hc machine add` commands that `upgrade-instance.sh` prints. See [Machine commands after a recreate](upgrade-reference.md#machine-commands-after-a-recreate).
+6. After a recreate, run the `hc machine rm` and `hc machine add` commands. Only `upgrade-instance.sh` prints them, on every exit after a recreate. A plain `deploy.sh` does not print them. See [Machine commands after a recreate](upgrade-reference.md#machine-commands-after-a-recreate).
 
 ## Verify an update
 
