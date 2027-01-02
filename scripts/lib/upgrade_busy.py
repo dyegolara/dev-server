@@ -106,25 +106,18 @@ def _stage_from_argv(argv: list[str]) -> str | None:
             and re.fullmatch(r"[A-Za-z0-9_-]+", toks[2])
         ):
             return toks[2].lower()
-    for idx, arg in enumerate(args):
-        text = arg.strip().strip("\"'")
-        if not text or any(ch.isspace() for ch in text):
-            continue
-        candidates = [text]
-        if text.startswith("-") and "=" in text:
-            candidates.append(text.split("=", 1)[1])
-        for candidate in candidates:
-            candidate = candidate.strip().strip("\"'")
-            if not candidate or any(ch.isspace() for ch in candidate):
+    for arg in args:
+        texts = [arg]
+        if arg.startswith("-") and "=" in arg:
+            texts.append(arg.split("=", 1)[1])
+        for text in texts:
+            text = text.strip().strip("\"'")
+            if not text or any(ch.isspace() for ch in text):
                 continue
-            m = STAGE_TOKEN_RE.search(candidate)
-            if not m:
+            if "/" not in text and "\\" not in text:
                 continue
-            if "/" in candidate or "\\" in candidate:
-                return m.group(1)
-            if text.startswith("-") and "=" in text:
-                return m.group(1)
-            if idx > 0 and args[idx - 1].startswith("-") and "=" not in args[idx - 1]:
+            m = STAGE_TOKEN_RE.search(text)
+            if m:
                 return m.group(1)
     return None
 
