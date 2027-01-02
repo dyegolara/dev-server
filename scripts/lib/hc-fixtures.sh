@@ -191,6 +191,8 @@ hc_print_job_cases() {
   cat <<'CASES'
 claude -p|claude|print|["claude","-p","fix the login bug"]|["claude","-p","fix the login bug"]
 claude --print|claude|print|["claude","--print","fix the login bug"]|["claude","--print","fix the login bug"]
+claude -p remote-control|claude|print|["claude","-p","remote-control"]|["claude","-p","remote-control"]
+claude --print remote-control|claude|print|["claude","--print","remote-control"]|["claude","--print","remote-control"]
 claude -p resume id|claude|print|["claude","-p","fix the login bug","--resume","sess-1"]|["claude","-p","fix the login bug","--resume","sess-1"]
 grok -p|grok|print|["grok","-p","fix the login bug"]|["grok","-p","fix the login bug"]
 grok --single|grok|print|["grok","--single","fix the login bug"]|["grok","--single","fix the login bug"]
@@ -243,6 +245,9 @@ claude unknown option=value|claude|tui|["claude","--newopt=x"]|-|0|unknown optio
 claude missing option value|claude|tui|["claude","--model"]|-|0|option --model has no value
 claude print job|claude|print|["claude","-p","fix the login bug","--resume","sess-p"]|["claude","-p","fix the login bug","--resume","sess-p"]|0|-
 claude print job --print|claude|print|["claude","--print","fix the login bug"]|["claude","--print","fix the login bug"]|0|-
+claude print job remote-control prompt|claude|print|["claude","-p","remote-control"]|["claude","-p","remote-control"]|0|-
+claude print job --print remote-control prompt|claude|print|["claude","--print","remote-control"]|["claude","--print","remote-control"]|0|-
+claude remote-control|claude|tui|["claude","remote-control","--name","rc-1","--spawn","worktree"]|["claude","remote-control","--name","rc-1","--spawn","worktree"]|0|-
 grok prompt last|grok|tui|["grok","--model","grok-1","fix the login bug"]|["grok","--continue","--model","grok-1"]|1|-
 grok prompt before options|grok|tui|["grok","fix the login bug","--model","grok-1"]|["grok","--continue","--model","grok-1"]|1|-
 grok multi-word prompt|grok|tui|["grok","fix","the","login","bug"]|["grok","--continue"]|1|-

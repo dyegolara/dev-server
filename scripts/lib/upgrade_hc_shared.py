@@ -366,13 +366,23 @@ def is_shell_name(name: str | None) -> bool:
     return os.path.basename(name or "") in SHELLS
 
 
-def _subcommand_after_options(argv: list[str], table: dict[str, str]) -> str | None:
-    """The first non-option token after the table's options, or None when not reached."""
+def _subcommand_after_options(
+    argv: list[str],
+    table: dict[str, str],
+    *,
+    reject_names: frozenset[str] = frozenset(),
+) -> str | None:
+    """The first non-option token after the table's options, or None when not reached.
+
+    Returns None when an option in reject_names comes before that token.
+    """
     for step in _walk_option_table(argv, table):
         if step.token == "--":
             return None
         if step.name is None:
             return step.token
+        if step.name in reject_names:
+            return None
         if step.kind is None:
             return None
         if (
@@ -412,7 +422,12 @@ def is_remote_control_argv(argv: list[str]) -> bool:
     """
     if not argv or basename_cmd(argv) != "claude":
         return False
-    return _subcommand_after_options(argv, CLAUDE_OPTIONS) == "remote-control"
+    return (
+        _subcommand_after_options(
+            argv, CLAUDE_OPTIONS, reject_names=_PRINT_FLAGS["claude"]
+        )
+        == "remote-control"
+    )
 
 
 def is_print_job(argv: list[str]) -> bool:
