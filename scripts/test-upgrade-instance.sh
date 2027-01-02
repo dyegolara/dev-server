@@ -1007,6 +1007,23 @@ for argv, want in remote_control:
     got = h.is_remote_control_argv(argv)
     assert got is want, ("remote-control", argv, got, want)
 
+reaches_remote_control = [
+    (["claude", "remote-control"], True),
+    (["claude", "--model", "opus", "remote-control"], True),
+    (["claude", "--debug", "remote-control"], False),
+    (["claude", "--debug", "x", "remote-control"], True),
+    (["claude", "--unknown", "remote-control"], True),
+    (["claude", "--unknown=1", "remote-control"], True),
+    (["claude", "--", "remote-control"], False),
+    (["claude", "--model", "remote-control"], False),
+    (["claude", "-p", "remote-control"], False),
+    (["claude", "--print", "remote-control"], False),
+    (["grok", "remote-control"], False),
+]
+for argv, want in reaches_remote_control:
+    got = h.reaches_remote_control_subcommand(argv)
+    assert got is want, ("reaches remote-control", argv, got, want)
+
 print_job = [
     (["claude", "-p", "hi"], True),
     (["claude", "-p", "remote-control"], True),
@@ -3688,6 +3705,22 @@ want_rc="claude remote-control --name rc-1 --spawn worktree"
 [ "$watch_argv" = "$want_rc" ] && [ "$watch_typed" = "$want_rc" ] \
   && ok "watcher relaunches remote-control with the same argv and no --continue" \
   || bad "watcher remote-control argv=[$watch_argv] typed=[$watch_typed]"
+
+echo "== busy check: unrecognized remote-control argv stays busy =="
+for rc_bad in '["claude","--unknown","remote-control"]' '["claude","--unknown=1","remote-control"]'; do
+  for status in idle done; do
+    init_fixtures
+    write_hc_term t1 /config/wt remote "$sp" "$tb" "$rc_bad" 99 "$status"
+    printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+    write_record_deploy
+    rc=0
+    out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+    [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+      && echo "$out" | grep -q 'busy: hc terminal t1: remote-control' \
+      && ok "unrecognized remote-control argv is busy ($rc_bad, $status)" \
+      || bad "unrecognized remote-control $status $rc_bad rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+  done
+done
 
 echo "== busy check: remote-control child using CPU is busy, idle child is free and listed in the plan =="
 init_fixtures

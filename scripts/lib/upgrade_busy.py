@@ -25,6 +25,7 @@ from upgrade_hc_shared import (  # noqa: E402
     is_remote_control_argv,
     labels_from_terminal,
     launch_argv_plan,
+    reaches_remote_control_subcommand,
     status_state,
     terminal_argv,
 )
@@ -502,7 +503,12 @@ def _hc_busy(
         ):
             items.append(f"busy: hc terminal {addr}: remote-control child running")
             continue
-        if is_remote_control_argv(argc) and _remote_control_equals_argv(argc):
+        if reaches_remote_control_subcommand(argc):
+            if _remote_control_equals_argv(argc):
+                continue
+            items.append(
+                f"busy: hc terminal {addr}: remote-control argv cannot be relaunched unchanged"
+            )
             continue
         if record["chain_launch"]:
             launch_procs = _launch_procs_for_record(record, graph, procs)
