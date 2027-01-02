@@ -9,7 +9,7 @@ import shlex
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_contract import (  # noqa: E402
@@ -366,69 +366,40 @@ def is_shell_name(name: str | None) -> bool:
     return os.path.basename(name or "") in SHELLS
 
 
+def _subcommand_after_options(argv: list[str], table: dict[str, str]) -> str | None:
+    """The first non-option token after the table's options, or None when not reached."""
+    for step in _walk_option_table(argv, table):
+        if step.token == "--":
+            return None
+        if step.name is None:
+            return step.token
+        if step.kind is None:
+            return None
+        if (
+            step.inline_value is None
+            and step.kind in (_VALUE, _PROMPT)
+            and not step.values
+        ):
+            return None
+    return None
+
+
 def _opencode_runs(argv: list[str]) -> bool:
     """True when `run` is opencode's subcommand, skipping known global options and their values."""
-    table = OPENCODE_OPTIONS
-    i, n = 1, len(argv)
-    while i < n:
-        tok = argv[i]
-        if tok == "--":
-            return False
-        if not _is_option_token(tok):
-            return tok == "run"
-        name, eq_value = _split_opt_value(tok)
-        kind = table.get(name)
-        if kind is None:
-            return False
-        if kind == _FLAG or eq_value is not None:
-            i += 1
-        elif kind in (_VALUE, _PROMPT):
-            if i + 1 >= n or argv[i + 1] == "--":
-                return False
-            i += 2
-        elif kind == _OPTIONAL:
-            i += 1 if i + 1 >= n or _is_option_token(argv[i + 1]) else 2
-        else:
-            i += 1
-            while i < n and not _is_option_token(argv[i]):
-                i += 1
-    return False
+    return _subcommand_after_options(argv, OPENCODE_OPTIONS) == "run"
 
 
 def _print_flag_in_argv(
     argv: list[str], table: dict[str, str], names: frozenset[str]
 ) -> bool:
     """True when a print flag is an actual option, walking tokens like launch_argv."""
-    i, n = 1, len(argv)
-    while i < n:
-        tok = argv[i]
-        if tok == "--":
+    for step in _walk_option_table(argv, table):
+        if step.token == "--":
             return False
-        if not _is_option_token(tok):
-            i += 1
+        if step.name is None:
             continue
-        name, eq_value = _split_opt_value(tok)
-        if name in names:
+        if step.name in names:
             return True
-        kind = table.get(name)
-        if eq_value is not None or kind is None or kind == _FLAG:
-            i += 1
-            continue
-        if kind == _OPTIONAL:
-            i += 1
-            if i < n and argv[i] != "--" and not _is_option_token(argv[i]):
-                i += 1
-            continue
-        if kind == _VARIADIC:
-            i += 1
-            while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
-                i += 1
-            continue
-        # Value and prompt options consume the next token even when it looks
-        # like an option (`--model -p`, `--rules --single`).
-        i += 1
-        if i < n and argv[i] != "--":
-            i += 1
     return False
 
 
@@ -441,31 +412,7 @@ def is_remote_control_argv(argv: list[str]) -> bool:
     """
     if not argv or basename_cmd(argv) != "claude":
         return False
-    table = CLAUDE_OPTIONS
-    i, n = 1, len(argv)
-    while i < n:
-        tok = argv[i]
-        if tok == "--":
-            return False
-        if not _is_option_token(tok):
-            return tok == "remote-control"
-        name, eq_value = _split_opt_value(tok)
-        kind = table.get(name)
-        if kind is None:
-            return False
-        if kind == _FLAG or eq_value is not None:
-            i += 1
-        elif kind in (_VALUE, _PROMPT):
-            if i + 1 >= n or argv[i + 1] == "--":
-                return False
-            i += 2
-        elif kind == _OPTIONAL:
-            i += 1 if i + 1 >= n or _is_option_token(argv[i + 1]) else 2
-        else:
-            i += 1
-            while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
-                i += 1
-    return False
+    return _subcommand_after_options(argv, CLAUDE_OPTIONS) == "remote-control"
 
 
 def is_print_job(argv: list[str]) -> bool:
@@ -591,49 +538,21 @@ def parse_resume(argv: list[str]) -> str | None:
     argv = effective_argv(argv)
     base = basename_cmd(argv)
     names = _LONG_RESUME_OPTIONS + _SHORT_RESUME_OPTIONS.get(base, ())
-    table = OPTION_TABLES.get(base)
-    i = 1
-    n = len(argv)
-    while i < n:
-        tok = argv[i]
-        if tok == "--":
+    table = OPTION_TABLES.get(base) or {}
+    for step in _walk_option_table(argv, table, custom_names=frozenset(names)):
+        if step.token == "--":
             break
-        if not _is_option_token(tok):
-            i += 1
+        if step.name is None:
             continue
-        name, eq_value = _split_opt_value(tok)
-        if name in names:
-            if eq_value is not None:
-                if eq_value:
-                    return eq_value
-                i += 1
+        if step.name in names:
+            if step.inline_value is not None:
+                if step.inline_value:
+                    return step.inline_value
                 continue
-            if i + 1 < n and not _is_option_token(argv[i + 1]) and argv[i + 1]:
-                return argv[i + 1]
-            i += 1
+            j = step.index + 1
+            if j < len(argv) and not _is_option_token(argv[j]) and argv[j]:
+                return argv[j]
             continue
-        if table is not None:
-            kind = table.get(name)
-            if eq_value is not None or kind is None or kind == _FLAG:
-                i += 1
-                continue
-            if kind == _OPTIONAL:
-                i += 1
-                if i < n and argv[i] != "--" and not _is_option_token(argv[i]):
-                    i += 1
-                continue
-            if kind == _VARIADIC:
-                i += 1
-                while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
-                    i += 1
-                continue
-            # A value or prompt option takes the next token as its value, even
-            # when that value looks like an option (`--model --resume id`).
-            i += 1
-            if i < n and argv[i] != "--":
-                i += 1
-            continue
-        i += 1
     return None
 
 
@@ -713,72 +632,105 @@ def _is_option_token(tok: str) -> bool:
     return tok.startswith("-") and tok != "-"
 
 
+class _OptionStep(NamedTuple):
+    """One argv token from the option-table walk."""
+
+    index: int
+    token: str
+    name: str | None
+    inline_value: str | None
+    kind: str | None
+    values: tuple[str, ...]
+
+
+def _walk_option_table(
+    argv: list[str],
+    table: dict[str, str],
+    *,
+    custom_names: frozenset[str] = frozenset(),
+) -> Iterator[_OptionStep]:
+    """Walk argv[1:] with the option table's kinds and `--` handling.
+
+    Each option token carries its split name, inline value and table kind, and
+    the following tokens its kind consumes (`values`). A name in
+    `custom_names` yields its option token without consuming values, so the
+    caller can handle it itself. A value or prompt option with no value left
+    (end or before `--`) yields `values=()`; callers decide whether that is an
+    error, a stop or ignored. Unknown options consume no values.
+    """
+    i, n = 1, len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--" or not _is_option_token(tok):
+            yield _OptionStep(i, tok, None, None, None, ())
+            i += 1
+            continue
+        name, inline_value = _split_opt_value(tok)
+        kind = table.get(name)
+        values: list[str] = []
+        if name not in custom_names and kind is not None and inline_value is None:
+            if kind == _OPTIONAL:
+                if i + 1 < n and not _is_option_token(argv[i + 1]):
+                    values.append(argv[i + 1])
+            elif kind == _VARIADIC:
+                j = i + 1
+                while j < n and not _is_option_token(argv[j]):
+                    values.append(argv[j])
+                    j += 1
+            elif kind in (_VALUE, _PROMPT):
+                if i + 1 < n and argv[i + 1] != "--":
+                    values.append(argv[i + 1])
+        yield _OptionStep(i, tok, name, inline_value, kind, tuple(values))
+        i += 1 + len(values)
+
+
 def _parse_table_argv(argv: list[str], table: dict[str, str]) -> LaunchArgv:
     out = [argv[0]]
     had_prompt = False
-    i = 1
-    n = len(argv)
-    while i < n:
-        tok = argv[i]
+    for step in _walk_option_table(argv, table):
+        tok = step.token
         if tok == "--":
-            had_prompt = had_prompt or i + 1 < n
+            had_prompt = had_prompt or step.index + 1 < len(argv)
             break
-        if not _is_option_token(tok):
+        if step.name is None:
             had_prompt = True
-            i += 1
             continue
-        name, eq_value = _split_opt_value(tok)
-        kind = table.get(name)
+        name, kind = step.name, step.kind
         if kind is None:
             raise LaunchArgvError(
                 f"prompt cannot be told apart with certainty: unknown option {name}"
             )
         if kind == _PROMPT:
             had_prompt = True
-            if eq_value is None:
-                if i + 1 >= n or argv[i + 1] == "--":
-                    raise LaunchArgvError(
-                        f"prompt cannot be told apart with certainty: option {name} has no value"
-                    )
-                i += 2
-            else:
-                i += 1
+            if step.inline_value is None and not step.values:
+                raise LaunchArgvError(
+                    f"prompt cannot be told apart with certainty: option {name} has no value"
+                )
             continue
         if kind == _FLAG:
             out.append(tok)
-            i += 1
             continue
-        if eq_value is not None:
+        if step.inline_value is not None:
             out.append(tok)
-            i += 1
             continue
         if kind == _VALUE:
-            if i + 1 >= n or argv[i + 1] == "--":
+            if not step.values:
                 raise LaunchArgvError(
                     f"prompt cannot be told apart with certainty: option {name} has no value"
                 )
-            out.extend([tok, argv[i + 1]])
-            i += 2
+            out.extend([tok, step.values[0]])
             continue
         if kind == _OPTIONAL:
             out.append(tok)
-            if i + 1 < n and not _is_option_token(argv[i + 1]):
-                out.append(argv[i + 1])
-                i += 2
-            else:
-                i += 1
+            out.extend(step.values)
             continue
         if kind == _VARIADIC:
             out.append(tok)
-            j = i + 1
-            while j < n and not _is_option_token(argv[j]):
-                out.append(argv[j])
-                j += 1
-            if j == i + 1:
+            if not step.values:
                 raise LaunchArgvError(
                     f"prompt cannot be told apart with certainty: option {name} has no value"
                 )
-            i = j
+            out.extend(step.values)
             continue
         raise AssertionError(kind)
     return LaunchArgv(out, had_prompt, False)
