@@ -371,10 +371,12 @@ def _subcommand_after_options(
     table: dict[str, str],
     *,
     reject_names: frozenset[str] = frozenset(),
+    skip_unknown: bool = False,
 ) -> str | None:
     """The first non-option token after the table's options, or None when not reached.
 
-    Returns None when an option in reject_names comes before that token.
+    Returns None when an option in reject_names comes before that token. With
+    skip_unknown, an option not in the table is skipped instead of ending the walk.
     """
     for step in _walk_option_table(argv, table):
         if step.token == "--":
@@ -384,6 +386,8 @@ def _subcommand_after_options(
         if step.name in reject_names:
             return None
         if step.kind is None:
+            if skip_unknown:
+                continue
             return None
         if (
             step.inline_value is None
@@ -425,6 +429,26 @@ def is_remote_control_argv(argv: list[str]) -> bool:
     return (
         _subcommand_after_options(
             argv, CLAUDE_OPTIONS, reject_names=_PRINT_FLAGS["claude"]
+        )
+        == "remote-control"
+    )
+
+
+def reaches_remote_control_subcommand(argv: list[str]) -> bool:
+    """True when a claude argv reaches the remote-control subcommand.
+
+    Unlike is_remote_control_argv, an unknown option before the subcommand is
+    skipped instead of ending the walk, so the busy check keeps an argv that
+    launch planning refuses on the remote-control path.
+    """
+    if not argv or basename_cmd(argv) != "claude":
+        return False
+    return (
+        _subcommand_after_options(
+            argv,
+            CLAUDE_OPTIONS,
+            reject_names=_PRINT_FLAGS["claude"],
+            skip_unknown=True,
         )
         == "remote-control"
     )
