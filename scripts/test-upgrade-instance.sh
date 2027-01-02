@@ -3498,6 +3498,68 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "babysit-pr launcher prompt under launch.sh is not busy" \
   || bad "babysit prompt rc=$rc out=$out"
 
+echo "== busy check: babysit-pr started from Kepler with an explicit skill path is not busy =="
+for bs_path_argv in "--add-dir /skills/babysit-pr" "--add-dir=/skills/babysit-pr"; do
+  init_fixtures
+  write_hc_live_fixture
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100300 4100001 501
+    hc_descendant_top_row 4100301 4100300 claude --resume sess-kbs $bs_path_argv
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100300 300; map_pid 4100301 301
+  write_proc_stat 4100301 7 300
+  write_record_deploy
+  rc=0
+  out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && ok "babysit-pr started from Kepler with an explicit skill path is not busy ($bs_path_argv)" \
+    || bad "kepler babysit path $bs_path_argv rc=$rc out=$out"
+done
+
+echo "== busy check: a bare stage word in argv does not identify a stage =="
+for stage_argv in \
+  "claude --resume s do this - babysit-pr later" \
+  "claude --name babysit-pr" \
+  "claude --name=babysit-pr" \
+  "claude --add-dir babysit-pr"; do
+  init_fixtures
+  write_hc_live_fixture
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+    hc_descendant_top_row 4100101 4100100 $stage_argv
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100; map_pid 4100101 101
+  write_proc_stat 4100101 0 60
+  write_record_deploy
+  rc=0
+  out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+    && echo "$out" | grep -q 'busy: process 100: chain stage running' \
+    && ok "bare stage word in argv stays busy under the launch.sh rule ($stage_argv)" \
+    || bad "bare stage argv $stage_argv rc=$rc out=$out"
+done
+
+echo "== busy check: a bare stage word in argv follows the launch.sh free rule =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100100 4100001 501
+  hc_descendant_top_row 4100101 4100100 claude --name babysit-pr
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100100 100; map_pid 4100101 101
+write_proc_stat 4100101 0 2400
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "bare stage word in argv is free when old at 0 CPU" \
+  || bad "bare stage argv free rc=$rc out=$out"
+
 echo "== busy check: empty status shell is free, empty status agent is busy =="
 init_fixtures
 write_hc_live_fixture t1
