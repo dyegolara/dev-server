@@ -591,16 +591,26 @@ proc_stat_line() {
     "$1" "$2" "$3" "$4"
 }
 
+# proc_start_ticks AGE_SECONDS: /proc/HOST/stat start time ticks for a
+# process that started AGE_SECONDS ago, floored at 0.
+PROC_BTIME=1000000000
+proc_start_ticks() {
+  local age="$1"
+  local ticks=$(( ($(date +%s) - age - PROC_BTIME) * 100 ))
+  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  printf '%s' "$ticks"
+}
+
 # write_proc_stat HOST CPU_TICKS AGE_SECONDS [STATE]: fake /proc/HOST/stat
 # with process STATE (default S), utime CPU_TICKS, a start time AGE_SECONDS
 # ago, and the shared /proc/stat btime.
 write_proc_stat() {
-  local host="$1" cpu="$2" age="$3" state="${4:-S}" btime=1000000000
-  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
-  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  local host="$1" cpu="$2" age="$3" state="${4:-S}"
+  local ticks
+  ticks="$(proc_start_ticks "$age")"
   mkdir -p "$FIX/proc/$host"
   proc_stat_line "$host" "$state" "$cpu" "$ticks" >"$FIX/proc/$host/stat"
-  printf 'btime %s\n' "$btime" >"$FIX/proc/stat"
+  printf 'btime %s\n' "$PROC_BTIME" >"$FIX/proc/stat"
 }
 
 # start_proc_stat_growth HOST CPU_TICKS AGE_SECONDS: keep increasing utime in
@@ -608,9 +618,9 @@ write_proc_stat() {
 PROC_GROWTH_PIDS=""
 start_proc_stat_growth() {
   write_proc_stat "$1" "$2" "$3"
-  local host="$1" cpu="$2" age="$3" btime=1000000000
-  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
-  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  local host="$1" cpu="$2" age="$3"
+  local ticks
+  ticks="$(proc_start_ticks "$age")"
   (
     local stop="$FIX/proc/$host/stat.stop"
     while [ ! -e "$stop" ]; do
@@ -1013,6 +1023,9 @@ reaches_remote_control = [
     (["claude", "--debug", "remote-control"], False),
     (["claude", "--debug", "x", "remote-control"], True),
     (["claude", "--unknown", "remote-control"], True),
+    (["claude", "--unknown", "value", "remote-control"], True),
+    (["claude", "--unknown", "value"], False),
+    (["claude", "--unknown", "value", "-p", "remote-control"], False),
     (["claude", "--unknown=1", "remote-control"], True),
     (["claude", "--", "remote-control"], False),
     (["claude", "--model", "remote-control"], False),
@@ -3533,7 +3546,9 @@ echo "== busy check: a stage prompt mentioning another stage does not free it ==
 for stage_prompt in \
   "Run the implement-spec skill in this worktree. create-pr opens babysit-pr later" \
   "Run the implement-spec skill in this worktree. grill-with-spec did not run" \
-  "create-pr opens babysit-pr later"; do
+  "create-pr opens babysit-pr later" \
+  "Do this work first. Later, Run the babysit-pr skill for the PR." \
+  "Do this work first. Later, Run the grill-with-spec skill for this change."; do
   for with_hc in no yes; do
     init_fixtures
     write_record_deploy
@@ -3762,7 +3777,7 @@ want_rc="claude remote-control --name rc-1 --spawn worktree"
   || bad "watcher remote-control argv=[$watch_argv] typed=[$watch_typed]"
 
 echo "== busy check: unrecognized remote-control argv stays busy =="
-for rc_bad in '["claude","--unknown","remote-control"]' '["claude","--unknown=1","remote-control"]'; do
+for rc_bad in '["claude","--unknown","remote-control"]' '["claude","--unknown","value","remote-control"]' '["claude","--unknown=1","remote-control"]'; do
   for status in idle done; do
     init_fixtures
     write_hc_term t1 /config/wt remote "$sp" "$tb" "$rc_bad" 99 "$status"

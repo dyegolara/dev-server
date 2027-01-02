@@ -25,6 +25,7 @@ from upgrade_hc_shared import (  # noqa: E402
     is_remote_control_argv,
     labels_from_terminal,
     launch_argv_plan,
+    prompt_start_index,
     reaches_remote_control_subcommand,
     status_state,
     terminal_argv,
@@ -36,8 +37,14 @@ FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
 THIRTY_MIN_MS = 30 * 60 * 1000
 MS_THRESHOLD = 1e11  # epoch values above this are milliseconds, not seconds
 CPU_SAMPLE_SEC = 0.05
-STAGE_PROMPT_RE = re.compile(r"(?:^|\s)Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
-STAGE_TOKEN_RE = re.compile(r"(?:^|[/\\])(babysit-pr|grill-with-spec)(?:[/\\]|$)")
+# Wrappers can put the agent name a token or two past argv[0] (e.g. `bash -lc claude`).
+AGENT_ARGV_SCAN = 3
+BABYSIT_PR_STAGE = "babysit-pr"
+GRILL_WITH_SPEC_STAGE = "grill-with-spec"
+STAGE_PROMPT_RE = re.compile(r"^Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
+STAGE_TOKEN_RE = re.compile(
+    rf"(?:^|[/\\])({re.escape(BABYSIT_PR_STAGE)}|{re.escape(GRILL_WITH_SPEC_STAGE)})(?:[/\\]|$)"
+)
 CHAIN_STAGE_TITLE_RE = re.compile(r"^chain #\d+: (\S+)$")
 CHAIN_STAGE_NAME_RE = re.compile(r"^chain-\d+-(.+)$")
 
@@ -96,10 +103,19 @@ def _stage_from_argv(argv: list[str]) -> str | None:
     """
     if not argv:
         return None
-    args = [str(a) for a in argv[1:]]
-    m = STAGE_PROMPT_RE.search(" ".join(a.strip().strip("\"'") for a in args))
-    if m:
-        return m.group(1).lower()
+    raw_args = [str(a) for a in argv]
+    args = raw_args[1:]
+    start = prompt_start_index(raw_args)
+    if start is not None and start < len(raw_args):
+        prompt = " ".join(a.strip().strip("\"'") for a in raw_args[start:]).strip()
+        m = STAGE_PROMPT_RE.match(prompt)
+        if m:
+            return m.group(1).lower()
+    elif start is None:
+        for arg in args:
+            m = STAGE_PROMPT_RE.match(arg.strip().strip("\"'"))
+            if m:
+                return m.group(1).lower()
     for arg in args:
         texts = [arg]
         if arg.startswith("-") and "=" in arg:
@@ -175,7 +191,7 @@ def _is_agent_process(proc: dict[str, Any]) -> bool:
     if effective_agent_name(argv) in AGENTS:
         return True
     return any(
-        basename_cmd([str(arg)]) in AGENTS for arg in argv[:3]
+        basename_cmd([str(arg)]) in AGENTS for arg in argv[:AGENT_ARGV_SCAN]
     )
 
 
@@ -218,6 +234,14 @@ def _process_context(procs: list[dict[str, Any]]) -> ProcessContext:
         btime=_read_btime(proc_root),
         now_ms=int(time.time() * 1000),
     )
+
+
+def _read_docker_top() -> tuple[list[dict[str, Any]], Exception | None]:
+    """The docker top process list and its read failure, if any."""
+    try:
+        return docker_top_processes(), None
+    except Exception as e:  # noqa: BLE001 - an unreadable top is busy
+        return [], e
 
 
 def _read_proc_metrics(
@@ -293,9 +317,8 @@ def _associated_procs_for_record(
     hosts: set[int] = set()
     pid = record.get("pid")
     if pid is not None:
-        for proc in ctx.procs:
-            if proc["pid"] == pid:
-                hosts.update(ctx.graph.neighborhood_host(proc["host_pid"]))
+        for proc in ctx.graph.container_processes(pid):
+            hosts.update(ctx.graph.neighborhood_host(proc["host_pid"]))
     paths = record.get("paths") or set()
     if paths:
         for proc in ctx.procs:
@@ -381,15 +404,15 @@ def _chain_stage_busy(
     records: list[dict[str, Any]],
 ) -> bool:
     """One busy decision for a chain stage in the hc and docker-top checks."""
-    if stage.name == "babysit-pr" or any(
-        r["stage"].name == "babysit-pr" for r in records
+    if stage.name == BABYSIT_PR_STAGE or any(
+        r["stage"].name == BABYSIT_PR_STAGE for r in records
     ):
         return False
-    if stage.name == "grill-with-spec" or any(
-        r["stage"].name == "grill-with-spec" for r in records
+    if stage.name == GRILL_WITH_SPEC_STAGE or any(
+        r["stage"].name == GRILL_WITH_SPEC_STAGE for r in records
     ):
         return any(
-            r["stage"].name == "grill-with-spec"
+            r["stage"].name == GRILL_WITH_SPEC_STAGE
             and str(r.get("status") or "") == "working"
             for r in records
         )
@@ -437,9 +460,8 @@ def _remote_control_children_busy(
     if not rc_hosts and is_remote_control_argv(list(record.get("argv") or [])):
         pid = record.get("pid")
         if pid is not None:
-            for proc in ctx.graph.by_host.values():
-                if proc["pid"] == pid:
-                    rc_hosts.add(proc["host_pid"])
+            for proc in ctx.graph.container_processes(pid):
+                rc_hosts.add(proc["host_pid"])
     for host in rc_hosts:
         for child_host in ctx.graph.descendants_host(host):
             if child_host == host:
@@ -461,19 +483,24 @@ def _launch_procs_for_record(
     found: list[dict[str, Any]] = []
     seen: set[int] = set()
     procs = ctx.procs
+    pid_hosts = (
+        {proc["host_pid"] for proc in ctx.graph.container_processes(pid)}
+        if pid is not None
+        else set()
+    )
     for proc in procs:
         if proc["host_pid"] <= 1:
             continue
         if not is_chain_launch_argv(proc["argv"]):
             continue
-        if (pid is not None and proc["pid"] == pid) or (_chain_paths(proc["argv"]) & paths):
+        if proc["host_pid"] in pid_hosts or (_chain_paths(proc["argv"]) & paths):
             if proc["host_pid"] not in seen:
                 seen.add(proc["host_pid"])
                 found.append(proc)
     if found or pid is None:
         return found
-    for proc in procs:
-        if proc["pid"] == pid and proc["host_pid"] not in seen:
+    for proc in ctx.graph.container_processes(pid):
+        if proc["host_pid"] not in seen:
             found.append(proc)
     return found
 
@@ -496,7 +523,7 @@ def _hc_busy(
         argc = record["argv"]
         state = record["status"]
         stage = record["stage"]
-        if stage.name == "babysit-pr":
+        if stage.name == BABYSIT_PR_STAGE:
             continue
         if _remote_control_children_busy(
             record, record.get("assoc_procs") or [], ctx
@@ -519,7 +546,7 @@ def _hc_busy(
                     f"busy: hc terminal {addr}: {_chain_stage_reason(argc)}"
                 )
             continue
-        if stage.name == "grill-with-spec":
+        if stage.name == GRILL_WITH_SPEC_STAGE:
             if state == "working":
                 items.append(f"busy: hc terminal {addr}: working")
             continue
@@ -660,12 +687,7 @@ def main() -> int:
     kepler_error = os.environ.get("UPGRADE_BUSY_KEPLER_ERROR", "")
     items: list[str] = []
     chain_terminals: list[dict[str, Any]] = []
-    procs: list[dict[str, Any]] = []
-    top_failure: Exception | None = None
-    try:
-        procs = docker_top_processes()
-    except Exception as e:  # noqa: BLE001 - an unreadable top is busy
-        top_failure = e
+    procs, top_failure = _read_docker_top()
     ctx = _process_context(procs)
     if hc_error:
         if "core down" in hc_error:

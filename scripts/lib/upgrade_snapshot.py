@@ -215,12 +215,18 @@ class ProcessTree:
     def __init__(self, processes: list[dict[str, Any]]):
         self.by_host = {p["host_pid"]: p for p in processes}
         self.host_by_container: dict[int, int] = {}
+        self.by_container_pid: dict[int, list[dict[str, Any]]] = {}
         self.children: dict[int, list[int]] = {}
         for p in processes:
             self.host_by_container.setdefault(p["pid"], p["host_pid"])
+            self.by_container_pid.setdefault(p["pid"], []).append(p)
             ppid = p.get("host_ppid")
             if ppid is not None:
                 self.children.setdefault(ppid, []).append(p["host_pid"])
+
+    def container_processes(self, container_pid: int) -> list[dict[str, Any]]:
+        """Every `docker top` process carrying that container pid."""
+        return self.by_container_pid.get(container_pid, [])
 
     def ancestors_host(self, host_pid: int) -> list[int]:
         """Host pids from the process itself up the known parent chain."""

@@ -371,12 +371,10 @@ def _subcommand_after_options(
     table: dict[str, str],
     *,
     reject_names: frozenset[str] = frozenset(),
-    skip_unknown: bool = False,
 ) -> str | None:
     """The first non-option token after the table's options, or None when not reached.
 
-    Returns None when an option in reject_names comes before that token. With
-    skip_unknown, an option not in the table is skipped instead of ending the walk.
+    Returns None when an option in reject_names comes before that token.
     """
     for step in _walk_option_table(argv, table):
         if step.token == "--":
@@ -386,8 +384,6 @@ def _subcommand_after_options(
         if step.name in reject_names:
             return None
         if step.kind is None:
-            if skip_unknown:
-                continue
             return None
         if (
             step.inline_value is None
@@ -439,19 +435,35 @@ def reaches_remote_control_subcommand(argv: list[str]) -> bool:
 
     Unlike is_remote_control_argv, an unknown option before the subcommand is
     skipped instead of ending the walk, so the busy check keeps an argv that
-    launch planning refuses on the remote-control path.
+    launch planning refuses on the remote-control path. After an unknown
+    option, a value token cannot be told apart from the subcommand, so keep
+    looking for `remote-control` past positional tokens.
     """
     if not argv or basename_cmd(argv) != "claude":
         return False
-    return (
-        _subcommand_after_options(
-            argv,
-            CLAUDE_OPTIONS,
-            reject_names=_PRINT_FLAGS["claude"],
-            skip_unknown=True,
-        )
-        == "remote-control"
-    )
+    reject = _PRINT_FLAGS["claude"]
+    unknown_seen = False
+    for step in _walk_option_table(argv, CLAUDE_OPTIONS):
+        if step.token == "--":
+            return False
+        if step.name is None:
+            if step.token == "remote-control":
+                return True
+            if not unknown_seen:
+                return False
+            continue
+        if step.name in reject:
+            return False
+        if step.kind is None:
+            unknown_seen = True
+            continue
+        if (
+            step.inline_value is None
+            and step.kind in (_VALUE, _PROMPT)
+            and not step.values
+        ):
+            return False
+    return False
 
 
 def is_print_job(argv: list[str]) -> bool:
@@ -721,6 +733,34 @@ def _walk_option_table(
                     values.append(argv[i + 1])
         yield _OptionStep(i, tok, name, inline_value, kind, tuple(values))
         i += 1 + len(values)
+
+
+def prompt_start_index(argv: list[str]) -> int | None:
+    """Index in argv where the first prompt token starts, or None when absent.
+
+    Uses the known option table so option values are not taken for prompt
+    tokens; for agents without a table the first argument that starts with a
+    non-option token counts only in callers' per-argument checks.
+    """
+    table = OPTION_TABLES.get(basename_cmd(argv))
+    if table is None or len(argv) < 2:
+        return None
+    for step in _walk_option_table(argv, table):
+        if step.token == "--":
+            return step.index + 1 if step.index + 1 < len(argv) else None
+        if step.name is None:
+            return step.index
+        if step.kind == _PROMPT:
+            if step.inline_value is None:
+                return step.index + 1 if step.index + 1 < len(argv) else None
+            return None
+        if (
+            step.inline_value is None
+            and step.kind in (_VALUE, _OPTIONAL, _VARIADIC)
+            and not step.values
+        ):
+            return None
+    return None
 
 
 def _parse_table_argv(argv: list[str], table: dict[str, str]) -> LaunchArgv:

@@ -32,6 +32,7 @@ from upgrade_busy import (  # noqa: E402
     _hc_busy,
     _kepler_busy,
     _process_context,
+    _read_docker_top,
     _top_chain_busy,
 )
 from upgrade_hc_shared import (  # noqa: E402
@@ -202,12 +203,8 @@ def _parse_unknown(path: str) -> list[dict[str, str]]:
 
 def _busy_lines(unknown: list[dict[str, str]]) -> list[str]:
     items: list[str] = []
-    procs: list[dict[str, Any]] = []
-    top_failed = False
-    try:
-        procs = docker_top_processes()
-    except Exception:  # noqa: BLE001 - an unreadable top is busy
-        top_failed = True
+    procs, top_failure = _read_docker_top()
+    top_failed = top_failure is not None
     ctx = _process_context(procs)
     hc_unknown = [u for u in unknown if u["part"] == SOURCE_HC]
     for u in hc_unknown:
