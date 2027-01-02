@@ -585,29 +585,22 @@ map_pid() {
   printf 'Name:\tagent\nPid:\t%s\nNSpid:\t%s\t%s\n' "$1" "$1" "$2" >"$FIX/proc/$1/status"
 }
 
+# proc_stat_line HOST STATE CPU_TICKS START_TICKS: one /proc/HOST/stat line.
+proc_stat_line() {
+  printf '%s (fixture) %s 1 1 1 1 0 -1 0 0 0 0 %s 0 0 0 20 0 0 0 %s 0\n' \
+    "$1" "$2" "$3" "$4"
+}
+
 # write_proc_stat HOST CPU_TICKS AGE_SECONDS [STATE]: fake /proc/HOST/stat
 # with process STATE (default S), utime CPU_TICKS, a start time AGE_SECONDS
 # ago, and the shared /proc/stat btime.
 write_proc_stat() {
-  python3 - "$FIX/proc" "$1" "$2" "$3" "${4:-S}" <<'PY'
-import pathlib
-import sys
-import time
-
-root, host, cpu, age, state = sys.argv[1:]
-btime = 1000000000
-ticks = (int(time.time()) - int(age) - btime) * 100
-if ticks < 0:
-    ticks = 0
-rest = [
-    state, "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
-    str(int(cpu)), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
-]
-p = pathlib.Path(root, host)
-p.mkdir(parents=True, exist_ok=True)
-(p / "stat").write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
-pathlib.Path(root, "stat").write_text(f"btime {btime}\n")
-PY
+  local host="$1" cpu="$2" age="$3" state="${4:-S}" btime=1000000000
+  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
+  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  mkdir -p "$FIX/proc/$host"
+  proc_stat_line "$host" "$state" "$cpu" "$ticks" >"$FIX/proc/$host/stat"
+  printf 'btime %s\n' "$btime" >"$FIX/proc/stat"
 }
 
 # start_proc_stat_growth HOST CPU_TICKS AGE_SECONDS: keep increasing utime in
@@ -615,26 +608,17 @@ PY
 PROC_GROWTH_PIDS=""
 start_proc_stat_growth() {
   write_proc_stat "$1" "$2" "$3"
-  python3 - "$FIX/proc/$1/stat" "$FIX/proc/$1/stat.stop" "$1" "$2" "$3" <<'PY' &
-import pathlib
-import sys
-import time
-
-stat_path, stop_path, host, cpu, age = sys.argv[1:]
-btime = 1000000000
-ticks = max(0, (int(time.time()) - int(age) - btime) * 100)
-cpu = int(cpu)
-p = pathlib.Path(stat_path)
-stop = pathlib.Path(stop_path)
-while not stop.exists():
-    rest = [
-        "S", "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
-        str(cpu), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
-    ]
-    p.write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
-    cpu += 1
-    time.sleep(0.005)
-PY
+  local host="$1" cpu="$2" age="$3" btime=1000000000
+  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
+  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  (
+    local stop="$FIX/proc/$host/stat.stop"
+    while [ ! -e "$stop" ]; do
+      proc_stat_line "$host" S "$cpu" "$ticks" >"$FIX/proc/$host/stat"
+      cpu=$((cpu + 1))
+      sleep 0.005
+    done
+  ) &
   PROC_GROWTH_PIDS="$PROC_GROWTH_PIDS $!"
 }
 
