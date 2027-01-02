@@ -3773,6 +3773,8 @@ cases = [
     (["claude", "--resume", "sess", "Do this work first. Later, Run the babysit-pr skill for the PR."], None),
     (["claude", "--foo", "Run the babysit-pr skill"], None),
     (["claude", "--unknown", "Run the grill-with-spec skill for spec #129"], None),
+    (["claude", "--foo", "--resume", "sess", "Run the babysit-pr skill"], None),
+    (["claude", "--foo", "--append-system-prompt", "Run the babysit-pr skill"], "babysit-pr"),
     (["claude", "--foo", "value", "Run the babysit-pr skill"], "babysit-pr"),
     (["claude", "--foo=value", "Run the babysit-pr skill"], "babysit-pr"),
     (["codex", "Run", "the", "babysit-pr", "skill"], "babysit-pr"),

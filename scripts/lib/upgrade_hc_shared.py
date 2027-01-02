@@ -680,6 +680,7 @@ def _walk_option_table(
     table: dict[str, str],
     *,
     custom_names: frozenset[str] = frozenset(),
+    unknown_takes_next: bool = False,
 ) -> Iterator[_OptionStep]:
     """Walk argv[1:] with the option table's kinds and `--` handling.
 
@@ -688,7 +689,9 @@ def _walk_option_table(
     `custom_names` yields its option token without consuming values, so the
     caller can handle it itself. A value or prompt option with no value left
     (end or before `--`) yields `values=()`; callers decide whether that is an
-    error, a stop or ignored. Unknown options consume no values.
+    error, a stop or ignored. Unknown options consume no values, except with
+    `unknown_takes_next`, where a bare unknown option consumes the next single
+    argv token.
     """
     i, n = 1, len(argv)
     while i < n:
@@ -700,7 +703,10 @@ def _walk_option_table(
         name, inline_value = _split_opt_value(tok)
         kind = table.get(name)
         values: list[str] = []
-        if name not in custom_names and kind is not None and inline_value is None:
+        if kind is None and unknown_takes_next and inline_value is None:
+            if i + 1 < n:
+                values.append(argv[i + 1])
+        elif name not in custom_names and kind is not None and inline_value is None:
             if kind == _OPTIONAL:
                 if i + 1 < n and not _is_option_token(argv[i + 1]):
                     values.append(argv[i + 1])
@@ -758,17 +764,12 @@ def prompt_start_index(argv: list[str]) -> int | None:
     table = OPTION_TABLES.get(basename_cmd(argv))
     if table is None or len(argv) < 2:
         return None
-    skip_value = False
-    for step in _walk_option_table(argv, table):
-        if skip_value:
-            skip_value = False
-            continue
+    for step in _walk_option_table(argv, table, unknown_takes_next=True):
         if step.token == "--":
             return step.index + 1 if step.index + 1 < len(argv) else None
         if step.name is None:
             return step.index
         if step.kind is None:
-            skip_value = step.inline_value is None
             continue
         if step.kind == _PROMPT:
             if step.inline_value is None:
