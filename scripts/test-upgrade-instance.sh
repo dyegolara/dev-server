@@ -4107,6 +4107,45 @@ for kcase in busy sent-later free received-later free-old-active busy-recent-act
   esac
 done
 
+echo "== busy check: numeric and ISO timestamps share one parsing path =="
+if python3 - "$DIR" <<'EOPY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from upgrade_busy import _parse_time_ms as p
+
+iso_ms = 1767312000000
+cases = [
+    (p(1767312000), iso_ms),
+    (p(1767312000000), iso_ms),
+    (p(1767312000.5), 1767312000500),
+    (p(1767312000000.0), iso_ms),
+    (p("1767312000"), iso_ms),
+    (p("1767312000000"), iso_ms),
+    (p(" 1767312000 "), iso_ms),
+    (p(100_000_000_000), 100_000_000_000_000),
+    (p(100_000_000_001), 100_000_000_001),
+    (p("100000000000"), 100_000_000_000_000),
+    (p("100000000001"), 100_000_000_001),
+    (p(float("nan")), None),
+    (p("nan"), None),
+    (p(True), None),
+    (p(False), None),
+    (p(None), None),
+    (p(""), None),
+    (p("  "), None),
+    (p([]), None),
+    (p("2026-01-02T00:00:00+00:00"), iso_ms),
+    (p("2026-01-02T00:00:00Z"), iso_ms),
+    (p("2026-01-02T00:00:00"), iso_ms),
+    (p("not a time"), None),
+]
+mismatches = [(got, want) for got, want in cases if got != want]
+if mismatches:
+    print("mismatches:", mismatches)
+    sys.exit(1)
+EOPY
+then ok "numeric and ISO timestamps parse to the same ms"; else bad "timestamp parsing"; fi
+
 echo "== busy check: an unresponsive running kepler-server is busy =="
 for body in '' '{"error":"not a list"}' 'not json'; do
   init_fixtures

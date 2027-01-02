@@ -33,6 +33,7 @@ from upgrade_snapshot import ProcessTree, _pid_int, docker_top_processes  # noqa
 FREE_HC_STATES = frozenset({"idle", "done"})
 FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
 THIRTY_MIN_MS = 30 * 60 * 1000
+MS_THRESHOLD = 1e11  # epoch values above this are milliseconds, not seconds
 CPU_SAMPLE_SEC = 0.05
 STAGE_PROMPT_RE = re.compile(r"^Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
 STAGE_TOKEN_RE = re.compile(r"(?:^|[/\\])(babysit-pr|grill-with-spec)(?:[/\\]|$)")
@@ -539,25 +540,22 @@ def _top_chain_busy(
 def _parse_time_ms(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            value = text
     if isinstance(value, (int, float)):
         if value != value:  # NaN
             return None
-        seconds = value / 1000 if abs(value) > 1e11 else value
+        seconds = value / 1000 if abs(value) > MS_THRESHOLD else value
         return int(seconds * 1000)
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not text:
-        return None
-    try:
-        seconds = float(text)
-    except ValueError:
-        seconds = None
-    if seconds is not None:
-        if seconds != seconds:
-            return None
-        return int((seconds / 1000 if abs(seconds) > 1e11 else seconds) * 1000)
-    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    iso = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
         dt = datetime.fromisoformat(iso)
     except ValueError:
