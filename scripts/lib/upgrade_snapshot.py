@@ -215,8 +215,50 @@ class ProcessTree:
     def __init__(self, processes: list[dict[str, Any]]):
         self.by_host = {p["host_pid"]: p for p in processes}
         self.host_by_container: dict[int, int] = {}
+        self.children: dict[int, list[int]] = {}
         for p in processes:
             self.host_by_container.setdefault(p["pid"], p["host_pid"])
+            ppid = p.get("host_ppid")
+            if ppid is not None:
+                self.children.setdefault(ppid, []).append(p["host_pid"])
+
+    def ancestors_host(self, host_pid: int) -> list[int]:
+        """Host pids from the process itself up the known parent chain."""
+        out: list[int] = []
+        seen: set[int] = set()
+        current: int | None = host_pid
+        while current is not None and current in self.by_host and current not in seen:
+            seen.add(current)
+            out.append(current)
+            current = self.by_host[current].get("host_ppid")
+        return out
+
+    def descendants_host(self, host_pid: int) -> list[int]:
+        """Known host pids below the process, including the process itself."""
+        out: list[int] = []
+        seen: set[int] = set()
+        stack = [host_pid]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if current in self.by_host:
+                out.append(current)
+            for child in self.children.get(current, []):
+                if child not in seen:
+                    stack.append(child)
+        return out
+
+    def neighborhood_host(self, host_pid: int) -> set[int]:
+        return set(self.ancestors_host(host_pid)) | set(self.descendants_host(host_pid))
+
+    def neighborhood_pids(self, host_pid: int) -> set[int]:
+        return {
+            self.by_host[host]["pid"]
+            for host in self.neighborhood_host(host_pid)
+            if host in self.by_host
+        }
 
     def container_ancestors(
         self, *, host_pid: int | None = None, container_pid: int | None = None
@@ -228,15 +270,7 @@ class ProcessTree:
                 return [container_pid]
         if host_pid is None or host_pid not in self.by_host:
             return [container_pid] if container_pid is not None else []
-        out: list[int] = []
-        seen: set[int] = set()
-        current: int | None = host_pid
-        while current is not None and current in self.by_host and current not in seen:
-            seen.add(current)
-            proc = self.by_host[current]
-            out.append(proc["pid"])
-            current = proc.get("host_ppid")
-        return out
+        return [self.by_host[host]["pid"] for host in self.ancestors_host(host_pid)]
 
 
 def _stage_child_entry(entry: dict[str, Any]) -> bool:
