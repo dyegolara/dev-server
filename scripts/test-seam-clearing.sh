@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-seam-clearing.sh - the entrypoint clears internal test seams through
 # the generated artifact of the seam registry, and check-consistency keeps the
-# committed artifact fresh without parsing entrypoint bash or README.
+# committed artifact fresh without parsing entrypoint bash or docs/api.md.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 if ! command -v node >/dev/null 2>&1; then

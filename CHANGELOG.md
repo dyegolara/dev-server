@@ -21,6 +21,15 @@ unchanged by the revive and the boot-time watcher, and is busy only when that
 relaunch is not possible or one of its child sessions is using CPU; its child
 print sessions are listed in the plan as sessions that stop.
 
+## 2.6.3
+
+The README is now a short overview of what dev-server is and how to start it.
+The install, update, upgrade reference, tools and troubleshooting guides moved
+to `docs/`, and the Settings API reference, including `GET /v1/chains`, moved
+to `docs/api.md`. Contribution rules and internal test overrides moved to
+`CONTRIBUTING.md`. A new check verifies that relative links, heading anchors
+and named scripts in the documentation exist.
+
 ## 2.6.2
 
 Upgrade data contracts now live in one Python module: the snapshot row schema,
@@ -131,6 +140,15 @@ First-boot deploy-env import advances an existing saved revision by one when it
 imports values instead of resetting it. On a corrupt database the settings API
 writes only the status file, while the boot writer still writes unmanaged
 deploy values so SSH can start.
+
+## 2.4.3
+
+The README is now a short overview of what dev-server is and how to start it.
+The install, update, upgrade reference, tools and troubleshooting guides moved
+to `docs/`, and the Settings API reference, including `GET /v1/chains`, moved
+to `docs/api.md`. Contribution rules and internal test overrides moved to
+`CONTRIBUTING.md`. A new check verifies that relative links, heading anchors
+and named scripts in the documentation exist.
 
 ## 2.4.1
 

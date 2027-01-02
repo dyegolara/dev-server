@@ -44,9 +44,9 @@ grep -qF 'has("untangle-codebase")' "$dockerfile" \
   && ok "Dockerfile asserts untangle-codebase in OpenCode command registry" \
   || bad "Dockerfile missing untangle-codebase command registry assertion"
 
-grep -qF 'caldoai/skills' "$DIR/README.md" \
-  && ok "README skill packs paragraph names caldoai/skills" \
-  || bad "README missing caldoai/skills in skill packs paragraph"
+grep -qF 'caldoai/skills' "$DIR/docs/tools.md" \
+  && ok "docs/tools.md skill packs section names caldoai/skills" \
+  || bad "docs/tools.md missing caldoai/skills in skill packs section"
 
 if command -v node >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   mkdir -p "$FIX/skills/untangle-codebase"
