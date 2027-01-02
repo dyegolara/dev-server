@@ -3544,7 +3544,7 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "bare stage word in argv is free when old at 0 CPU" \
   || bad "bare stage argv free rc=$rc out=$out"
 
-echo "== busy check: empty status shell is free, empty status agent is busy =="
+echo "== busy check: empty status shell is free, agent and other foregrounds are busy =="
 init_fixtures
 write_hc_live_fixture t1
 hc_plain_shell_get_body t1 /config/wt '{"herdr.space":"sp1","herdr.tab":"tb1"}' 99 \
@@ -3564,6 +3564,16 @@ out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
 [ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: state missing' \
   && ok "empty status agent terminal is busy" \
   || bad "empty agent rc=$rc out=$out"
+init_fixtures
+write_hc_live_fixture t1
+write_hc_term t1 /config/wt vim sp11111111111111111111111111111111 tb11111111 '["vim"]' 99 none
+write_record_deploy
+rc=0
+out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: state missing' \
+  && ok "empty status non-shell non-agent foreground terminal is busy" \
+  || bad "empty other rc=$rc out=$out"
 
 echo "== busy check: launch.sh busy by agent age, CPU and matching hc working =="
 for launch_case in old-idle old-unchanged young old-growth working suspended-old suspended-young outside-old-idle; do
@@ -4723,7 +4733,7 @@ out="$(env -u UPGRADE_NO_SUDO UPGRADE_BACKUP_BASE="$FIX/bk" UPGRADE_INSTANCES_BA
 
 echo "== hc terminal running npm is relaunched =="
 init_fixtures
-jq -n '{address:"t2",cwd:"/config/wt",name:"web",labels:{"herdr.space":"sp11111111111111111111111111111111","herdr.tab":"tb22222222"},
+jq -n '{address:"t2",cwd:"/config/wt",name:"web",status:{state:"idle"},labels:{"herdr.space":"sp11111111111111111111111111111111","herdr.tab":"tb22222222"},
   foreground:{name:"npm",cwd:"/config/wt",argv:["npm","run","dev"],pid:101}}' >"$FIX/fixtures/hc/get/t2.json"
 jq -n '{terminals:[{address:"t1"},{address:"t2"}]}' >"$FIX/fixtures/hc/ls.json"
 printf '%s\n' 'PID ARGS' '99 claude --resume sess-abc-1' '101 npm run dev' >"$FIX/fixtures/docker-top.txt"
