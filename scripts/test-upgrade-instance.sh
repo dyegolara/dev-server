@@ -3315,24 +3315,42 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/rec
   && ok "babysit-pr descendant proceeds with the ack" \
   || bad "babysit ack rc=$rc out=$out"
 
-echo "== busy check: ambiguous babysit-pr identity is busy =="
-init_fixtures
-jq -n '{terminals:[{address:"t1"}]}' >"$FIX/fixtures/hc/ls.json"
-hc_chain_stage_get_body t1 /config/wt 501 implement-spec 100 \
-  | jq '.labels.title = "chain #501: implement-spec" | .name = "chain-501-babysit-pr"' \
-  >"$FIX/fixtures/hc/get/t1.json"
-{
-  hc_top_header
-  hc_chain_launch_top_row 4100100 4100001 501
-} >"$FIX/fixtures/docker-top.txt"
-map_pid 4100100 100
-write_record_deploy
-rc=0
-out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
-[ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
-  && echo "$out" | grep -q 'busy: hc terminal t1: chain stage' \
-  && ok "conflicting babysit-pr title and name is busy" \
-  || bad "ambiguous babysit rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+echo "== busy check: conflicting babysit-pr title and name follows the launch.sh rule =="
+for conflict_case in old-idle young old-growth; do
+  init_fixtures
+  write_record_deploy
+  hc_chain_stage_get_body t1 /config/wt 501 implement-spec 100 \
+    | jq '.labels.title = "chain #501: implement-spec" | .name = "chain-501-babysit-pr"
+      | .status = {state:"idle"}' >"$FIX/fixtures/hc/get/t1.json"
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+    hc_descendant_top_row 4100101 4100100 claude --resume sess-flow
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100; map_pid 4100101 101
+  grow_host=""
+  case "$conflict_case" in
+    old-idle) write_proc_stat 4100101 0 2400 ;;
+    young) write_proc_stat 4100101 0 300 ;;
+    old-growth) start_proc_stat_growth 4100101 50 2400; grow_host=4100101 ;;
+  esac
+  rc=0
+  if [ "$conflict_case" = old-idle ]; then
+    out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+      run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+      && ok "conflicting babysit-pr title and name is free when old at 0 CPU ($conflict_case)" \
+      || bad "conflict free rc=$rc out=$out"
+  else
+    out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+      run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+    [ -n "$grow_host" ] && stop_proc_stat_growth "$grow_host"
+    [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+      && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
+      && ok "conflicting babysit-pr title and name is busy ($conflict_case)" \
+      || bad "conflict busy $conflict_case rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+  fi
+done
 
 echo "== busy check: babysit-pr stage is never busy through its launch tree =="
 for bs_mode in terminal-title agent-skill shell-parent; do
