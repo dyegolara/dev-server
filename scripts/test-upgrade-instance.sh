@@ -585,6 +585,30 @@ map_pid() {
   printf 'Name:\tagent\nPid:\t%s\nNSpid:\t%s\t%s\n' "$1" "$1" "$2" >"$FIX/proc/$1/status"
 }
 
+# write_proc_stat HOST CPU_TICKS AGE_SECONDS: fake /proc/HOST/stat with utime
+# CPU_TICKS, a start time AGE_SECONDS ago, and the shared /proc/stat btime.
+write_proc_stat() {
+  python3 - "$FIX/proc" "$1" "$2" "$3" <<'PY'
+import pathlib
+import sys
+import time
+
+root, host, cpu, age = sys.argv[1:]
+btime = 1000000000
+ticks = (int(time.time()) - int(age) - btime) * 100
+if ticks < 0:
+    ticks = 0
+rest = [
+    "S", "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
+    str(int(cpu)), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
+]
+p = pathlib.Path(root, host)
+p.mkdir(parents=True, exist_ok=True)
+(p / "stat").write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
+pathlib.Path(root, "stat").write_text(f"btime {btime}\n")
+PY
+}
+
 init_fixtures() {
   while IFS= read -r v; do unset "$v"; done < <(env | sed -n 's/^\(UPGRADE_[^=]*\)=.*/\1/p')
   export UPGRADE_HC_SETTLE_SEC="$SETTLE_SEC"
@@ -3221,6 +3245,158 @@ out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fa
   && ok "conflicting babysit-pr title and name is busy" \
   || bad "ambiguous babysit rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
 
+echo "== busy check: babysit-pr stage is never busy through its launch tree =="
+for bs_mode in terminal-title agent-skill shell-parent; do
+  init_fixtures
+  write_record_deploy
+  if [ "$bs_mode" = terminal-title ]; then
+    jq -n '{address:"t1",cwd:"/config/wt",name:"chain-501-babysit-pr",
+      labels:{title:"chain #501: babysit-pr","herdr.space":"sp1","herdr.tab":"tb1"},
+      status:{state:"working"},
+      foreground:{name:"claude",cwd:"/config/wt",argv:["claude","--resume","sess-bs"],pid:101}}' \
+      >"$FIX/fixtures/hc/get/t1.json"
+  else
+    jq -n '{address:"t1",cwd:"/config/wt",name:null,
+      labels:{"herdr.space":"sp1","herdr.tab":"tb1"},
+      status:{state:"working"},
+      foreground:{name:"claude",cwd:"/config/wt",
+        argv:["claude","--resume","sess-bs","--add-dir","/skills/babysit-pr"],pid:101}}' \
+      >"$FIX/fixtures/hc/get/t1.json"
+  fi
+  write_hc_live_fixture t1
+  if [ "$bs_mode" = shell-parent ]; then
+    {
+      hc_top_header
+      hc_chain_launch_top_row 4100099 4100001 501
+      hc_chain_launch_top_row 4100100 4100099 501
+      hc_descendant_top_row 4100101 4100100 claude --resume sess-bs --add-dir /skills/babysit-pr
+    } >"$FIX/fixtures/docker-top.txt"
+    map_pid 4100099 99; map_pid 4100100 100; map_pid 4100101 101
+  else
+    {
+      hc_top_header
+      hc_chain_launch_top_row 4100100 4100001 501
+      hc_descendant_top_row 4100101 4100100 claude --resume sess-bs --add-dir /skills/babysit-pr
+    } >"$FIX/fixtures/docker-top.txt"
+    map_pid 4100100 100; map_pid 4100101 101
+  fi
+  rc=0
+  out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && ok "babysit-pr stage is not busy ($bs_mode)" \
+    || bad "babysit tree $bs_mode rc=$rc out=$out"
+done
+
+echo "== busy check: grill-with-spec is busy only while its hc status is working =="
+for gstate in blocked none; do
+  init_fixtures
+  write_record_deploy
+  if [ "$gstate" = none ]; then
+    hc_chain_stage_get_body t1 /config/wt 501 grill-with-spec 100 \
+      | jq 'del(.status)' >"$FIX/fixtures/hc/get/t1.json"
+  else
+    hc_chain_stage_get_body t1 /config/wt 501 grill-with-spec 100 \
+      | jq --arg st "$gstate" '.status = {state:$st}' >"$FIX/fixtures/hc/get/t1.json"
+  fi
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100
+  rc=0
+  out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && ok "grill-with-spec waiting is not busy ($gstate)" \
+    || bad "grill $gstate rc=$rc out=$out"
+done
+init_fixtures
+write_record_deploy
+hc_chain_stage_get_body t1 /config/wt 501 grill-with-spec 100 \
+  | jq '.status = {state:"working"}' >"$FIX/fixtures/hc/get/t1.json"
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100100 4100001 501
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100100 100
+rc=0
+out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
+  && ok "grill-with-spec working is busy" \
+  || bad "grill working rc=$rc out=$out"
+
+echo "== busy check: empty status shell is free, empty status agent is busy =="
+init_fixtures
+write_hc_live_fixture t1
+hc_plain_shell_get_body t1 /config/wt '{"herdr.space":"sp1","herdr.tab":"tb1"}' 99 \
+  >"$FIX/fixtures/hc/get/t1.json"
+write_record_deploy
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "empty status shell terminal is free" \
+  || bad "empty shell rc=$rc out=$out"
+init_fixtures
+hc_set_status t1 none
+write_record_deploy
+rc=0
+out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: state missing' \
+  && ok "empty status agent terminal is busy" \
+  || bad "empty agent rc=$rc out=$out"
+
+echo "== busy check: launch.sh busy by agent age, CPU and matching hc working =="
+for launch_case in old-idle young old-cpu working outside-old-idle; do
+  init_fixtures
+  write_record_deploy
+  if [ "$launch_case" = outside-old-idle ]; then
+    write_hc_live_fixture
+    {
+      hc_top_header
+      hc_chain_launch_top_row 4100200 4100001 501
+      hc_descendant_top_row 4100201 4100200 claude --resume sess-out
+    } >"$FIX/fixtures/docker-top.txt"
+    map_pid 4100200 200; map_pid 4100201 201
+    write_proc_stat 4100201 0 2400
+  else
+    hc_chain_stage_get_body t1 /config/wt 501 implement-spec 100 \
+      | jq --arg st "$([ "$launch_case" = working ] && echo working || echo idle)" \
+        '.status = {state:$st}' >"$FIX/fixtures/hc/get/t1.json"
+    {
+      hc_top_header
+      hc_chain_launch_top_row 4100100 4100001 501
+      hc_descendant_top_row 4100101 4100100 claude --resume sess-flow
+    } >"$FIX/fixtures/docker-top.txt"
+    map_pid 4100100 100; map_pid 4100101 101
+    case "$launch_case" in
+      old-idle|working) write_proc_stat 4100101 0 2400 ;;
+      young) write_proc_stat 4100101 0 300 ;;
+      old-cpu) write_proc_stat 4100101 7 2400 ;;
+    esac
+  fi
+  case "$launch_case" in
+    old-idle|outside-old-idle)
+      rc=0
+      out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+        run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+      [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+        && ok "launch.sh is free when old at 0 CPU ($launch_case)" \
+        || bad "launch free $launch_case rc=$rc out=$out"
+      ;;
+    *)
+      rc=0
+      out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+        run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+      [ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
+        && ok "launch.sh is busy ($launch_case)" \
+        || bad "launch busy $launch_case rc=$rc out=$out"
+      ;;
+  esac
+done
+
 echo "== busy check: one busy poll still leaves Kepler sessions JSON intact =="
 init_fixtures
 hc_set_status t1 working
@@ -3535,6 +3711,56 @@ for kcase in \
     && echo "$out" | grep -q "busy: kepler session sess-$name: $want" \
     && ok "Kepler session $name is busy ($want)" \
     || bad "Kepler $name rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+done
+
+echo "== busy check: Kepler running follows turn timestamps =="
+k_old="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=40)).isoformat())')"
+k_recent="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(minutes=5)).isoformat())')"
+k_now="$(python3 -c 'import datetime; print(datetime.datetime.now(datetime.timezone.utc).isoformat())')"
+for kcase in busy sent-later free received-later free-old-active busy-recent-active; do
+  init_fixtures
+  write_record_deploy
+  touch "$FIX/fixtures/kepler-running"
+  printf '%s\n' 'PID ARGS' '1 /sbin/init' >"$FIX/fixtures/docker-top.txt"
+  case "$kcase" in
+    busy|sent-later)
+      jq -n --arg sent "$k_now" --arg recv "$k_old" --arg act "$k_old" \
+        '[{id:"sess-k",adapterId:"grok",state:"running",lastSentAt:$sent,
+           lastReceivedAt:$recv,lastActiveAt:$act,label:"",process:{pid:42}}]' \
+        >"$FIX/fixtures/kepler-sessions.json" ;;
+    free|received-later)
+      jq -n --arg sent "$k_old" --arg recv "$k_now" --arg act "$k_recent" \
+        '[{id:"sess-k",adapterId:"grok",state:"running",lastSentAt:$sent,
+           lastReceivedAt:$recv,lastActiveAt:$act,label:"",process:{pid:42}}]' \
+        >"$FIX/fixtures/kepler-sessions.json" ;;
+    free-old-active)
+      jq -n --arg sent "$k_now" --arg act "$k_old" \
+        '[{id:"sess-k",adapterId:"grok",state:"running",lastSentAt:$sent,
+           lastActiveAt:$act,label:"",process:{pid:42}}]' \
+        >"$FIX/fixtures/kepler-sessions.json" ;;
+    busy-recent-active)
+      jq -n --arg act "$k_recent" \
+        '[{id:"sess-k",adapterId:"grok",state:"running",lastActiveAt:$act,
+           label:"",process:{pid:42}}]' \
+        >"$FIX/fixtures/kepler-sessions.json" ;;
+  esac
+  case "$kcase" in
+    free|received-later|free-old-active)
+      rc=0
+      out="$(UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+      [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:.*kepler' \
+        && ok "Kepler running is free ($kcase)" \
+        || bad "Kepler $kcase rc=$rc out=$out"
+      ;;
+    *)
+      rc=0
+      out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+        run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+      [ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: kepler session sess-k: running' \
+        && ok "Kepler running is busy ($kcase)" \
+        || bad "Kepler $kcase rc=$rc out=$out"
+      ;;
+  esac
 done
 
 echo "== busy check: an unresponsive running kepler-server is busy =="

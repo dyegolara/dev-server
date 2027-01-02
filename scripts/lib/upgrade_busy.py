@@ -4,24 +4,35 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_hc_shared import (  # noqa: E402
+    AGENTS,
+    basename_cmd,
     chain_launch_paths as _chain_paths,
     classify_argv,
+    effective_agent_name,
     is_babysit_pr_terminal,
     is_chain_launch_argv,
+    labels_from_terminal,
     status_state,
     terminal_argv,
 )
-from upgrade_snapshot import ProcessTree, _pid_int, docker_top_processes  # noqa: E402
+from upgrade_snapshot import _pid_int, docker_top_processes  # noqa: E402
 
 FREE_HC_STATES = frozenset({"idle", "done"})
 FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
+THIRTY_MIN_MS = 30 * 60 * 1000
+CHAIN_TITLE_RE = re.compile(r"^chain #\d+: ")
+CHAIN_NAME_RE = re.compile(r"^chain-\d+-")
 
 
 def _terminal_status_state(t: dict[str, Any]) -> str:
@@ -33,33 +44,368 @@ def _terminal_status_state(t: dict[str, Any]) -> str:
     return status_state(raw).strip()
 
 
-def _hc_busy(gets: dict[str, dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
+def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
+    """True only when title label and name don't conflict on the stage."""
+    labels = labels_from_terminal(entry)
+    title = labels.get("title")
+    if isinstance(title, str):
+        title = title.strip()
+    else:
+        raw = entry.get("title")
+        title = raw.strip() if isinstance(raw, str) else ""
+    name = entry.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    title_stage = re.compile(rf"^chain #\d+: {re.escape(stage)}$")
+    name_stage = re.compile(rf"^chain-\d+-{re.escape(stage)}$")
+    yes = False
+    if title:
+        if title_stage.match(title):
+            yes = True
+        elif CHAIN_TITLE_RE.match(title):
+            return False
+    if name:
+        if name_stage.match(name):
+            yes = True
+        elif CHAIN_NAME_RE.match(name):
+            return False
+    return yes
+
+
+def _is_grill_with_spec_terminal(entry: dict[str, Any]) -> bool:
+    return _stage_terminal(entry, "grill-with-spec")
+
+
+def _argv_has_skill(argv: list[str], skill: str) -> bool:
+    needle = skill.lower()
+    return any(needle in str(arg).lower() for arg in argv)
+
+
+def _names_babysit_argv(argv: list[str]) -> bool:
+    return _argv_has_skill(argv, "babysit-pr")
+
+
+def _names_grill_argv(argv: list[str]) -> bool:
+    return _argv_has_skill(argv, "grill-with-spec")
+
+
+def _is_agent_process(proc: dict[str, Any]) -> bool:
+    argv = list(proc.get("argv") or [])
+    if not argv:
+        return False
+    if effective_agent_name(argv) in AGENTS:
+        return True
+    return any(
+        basename_cmd([str(arg)]) in AGENTS for arg in argv[:3]
+    )
+
+
+class _ProcGraph:
+    def __init__(self, procs: list[dict[str, Any]]):
+        self.procs = procs
+        self.by_host = {p["host_pid"]: p for p in procs}
+        self.children: dict[int, list[int]] = defaultdict(list)
+        for p in procs:
+            ppid = p.get("host_ppid")
+            if ppid is not None:
+                self.children[ppid].append(p["host_pid"])
+
+    def ancestors_host(self, host_pid: int) -> list[int]:
+        out: list[int] = []
+        seen: set[int] = set()
+        current: int | None = host_pid
+        while current is not None and current in self.by_host and current not in seen:
+            seen.add(current)
+            out.append(current)
+            current = self.by_host[current].get("host_ppid")
+        return out
+
+    def descendants_host(self, host_pid: int) -> list[int]:
+        out: list[int] = []
+        seen: set[int] = set()
+        stack = [host_pid]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if current in self.by_host:
+                out.append(current)
+            for child in self.children.get(current, []):
+                if child not in seen:
+                    stack.append(child)
+        return out
+
+    def neighborhood_host(self, host_pid: int) -> set[int]:
+        return set(self.ancestors_host(host_pid)) | set(self.descendants_host(host_pid))
+
+    def neighborhood_pids(self, host_pid: int) -> set[int]:
+        return {
+            self.by_host[host]["pid"]
+            for host in self.neighborhood_host(host_pid)
+            if host in self.by_host
+        }
+
+    def hosts_pids(self, hosts: set[int]) -> set[int]:
+        return {self.by_host[h]["pid"] for h in hosts if h in self.by_host}
+
+
+def _load_procs() -> list[dict[str, Any]]:
+    try:
+        return docker_top_processes()
+    except Exception:  # noqa: BLE001 - no readable top means no process evidence
+        return []
+
+
+def _proc_root() -> str:
+    return os.environ.get("UPGRADE_HOST_PROC") or "/proc"
+
+
+def _read_btime(proc_root: str) -> int | None:
+    try:
+        text = Path(proc_root, "stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("btime "):
+            continue
+        try:
+            return int(line.split()[1])
+        except (IndexError, ValueError):
+            return None
+    return None
+
+
+def _read_proc_metrics(host_pid: int, proc_root: str, btime: int | None) -> tuple[int, int | None] | None:
+    try:
+        text = Path(proc_root, str(host_pid), "stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    close = text.rfind(")")
+    if close < 0:
+        return None
+    rest = text[close + 1 :].strip().split()
+    if len(rest) < 20:
+        return None
+    try:
+        utime = int(rest[11])
+        stime = int(rest[12])
+        start_ticks = int(rest[19])
+    except (IndexError, ValueError):
+        return None
+    start_ms = None
+    if btime is not None:
+        start_ms = btime * 1000 + start_ticks * 10
+    return utime + stime, start_ms
+
+
+def _terminal_pid(t: dict[str, Any]) -> int | None:
+    fg = t.get("foreground") or {}
+    return _pid_int(fg.get("pid") or t.get("pid"))
+
+
+def _base_terminal_record(addr: str, t: dict[str, Any]) -> dict[str, Any]:
+    argc = terminal_argv(t)
+    pid = _terminal_pid(t)
+    return {
+        "address": addr,
+        "pid": pid,
+        "paths": _chain_paths(argc),
+        "argv": list(argc),
+        "program": (t.get("foreground") or {}).get("name") or "",
+        "status": _terminal_status_state(t),
+        "babysit": is_babysit_pr_terminal(t) or _names_babysit_argv(argc),
+        "grill": _is_grill_with_spec_terminal(t) or _names_grill_argv(argc),
+        "chain_launch": is_chain_launch_argv(argc),
+    }
+
+
+def _associated_procs_for_record(
+    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    hosts: set[int] = set()
+    pid = record.get("pid")
+    if pid is not None:
+        for proc in procs:
+            if proc["pid"] == pid:
+                hosts.update(graph.neighborhood_host(proc["host_pid"]))
+    paths = record.get("paths") or set()
+    if paths:
+        for proc in procs:
+            if not is_chain_launch_argv(proc["argv"]):
+                continue
+            if _chain_paths(proc["argv"]) & paths:
+                hosts.update(graph.neighborhood_host(proc["host_pid"]))
+    return [graph.by_host[h] for h in hosts if h in graph.by_host]
+
+
+def _records_for_launch(
+    records: list[dict[str, Any]],
+    graph: _ProcGraph,
+    host_pid: int,
+    paths: set[str],
+) -> list[dict[str, Any]]:
+    pids = graph.neighborhood_pids(host_pid)
+    out: list[dict[str, Any]] = []
+    for record in records:
+        rpid = record.get("pid")
+        rpaths = record.get("paths") or set()
+        if (rpid is not None and rpid in pids) or (rpaths & paths):
+            out.append(record)
+    return out
+
+
+def _record_is_babysit(record: dict[str, Any]) -> bool:
+    return bool(record.get("babysit"))
+
+
+def _record_is_grill(record: dict[str, Any]) -> bool:
+    return bool(record.get("grill"))
+
+
+def _record_is_chain_launch(record: dict[str, Any]) -> bool:
+    if "chain_launch" in record:
+        return bool(record.get("chain_launch"))
+    # Old callers only passed chain-stage records.
+    return True
+
+
+def _neighborhood_has_skill(
+    graph: _ProcGraph, host_pid: int, matcher
+) -> bool:
+    for host in graph.neighborhood_host(host_pid):
+        proc = graph.by_host.get(host)
+        if proc is not None and matcher(list(proc.get("argv") or [])):
+            return True
+    return False
+
+
+def _launch_rule_busy(
+    graph: _ProcGraph,
+    proc: dict[str, Any],
+    records: list[dict[str, Any]],
+    proc_root: str,
+    btime: int | None,
+    now_ms: int,
+) -> bool:
+    if any(str(r.get("status") or "") == "working" for r in records):
+        return True
+    host_pid = proc["host_pid"]
+    descendants = graph.descendants_host(host_pid)
+    agents = [
+        graph.by_host[h]
+        for h in descendants
+        if h in graph.by_host and _is_agent_process(graph.by_host[h])
+    ]
+    if not agents:
+        agents = [proc]
+    for agent in agents:
+        metrics = _read_proc_metrics(agent["host_pid"], proc_root, btime)
+        if metrics is None:
+            return True
+        cpu_ticks, start_ms = metrics
+        if cpu_ticks > 0:
+            return True
+        if start_ms is None:
+            return True
+        if now_ms - start_ms < THIRTY_MIN_MS:
+            return True
+    return False
+
+
+def _launch_procs_for_record(
+    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    pid = record.get("pid")
+    paths = record.get("paths") or set()
+    found: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for proc in procs:
+        if proc["host_pid"] <= 1:
+            continue
+        if not is_chain_launch_argv(proc["argv"]):
+            continue
+        if (pid is not None and proc["pid"] == pid) or (_chain_paths(proc["argv"]) & paths):
+            if proc["host_pid"] not in seen:
+                seen.add(proc["host_pid"])
+                found.append(proc)
+    if found or pid is None:
+        return found
+    for proc in procs:
+        if proc["pid"] == pid and proc["host_pid"] not in seen:
+            found.append(proc)
+    return found
+
+
+def _hc_busy(
+    gets: dict[str, dict[str, Any]],
+    procs: list[dict[str, Any]] | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
     items: list[str] = []
-    chain_terminals: list[dict[str, Any]] = []
+    if procs is None:
+        procs = _load_procs()
+    graph = _ProcGraph(procs)
+    proc_root = _proc_root()
+    btime = _read_btime(proc_root)
+    now_ms = int(time.time() * 1000)
+
+    records: list[dict[str, Any]] = []
     for addr, t in gets.items():
-        argc = terminal_argv(t)
-        fg = t.get("foreground") or {}
-        program = fg.get("name") or ""
-        pid = _pid_int(fg.get("pid") or t.get("pid"))
-        babysit = is_babysit_pr_terminal(t)
-        if babysit:
-            chain_terminals.append(
-                {"pid": pid, "paths": _chain_paths(argc), "babysit": True}
-            )
+        record = _base_terminal_record(addr, t)
+        assoc_procs = _associated_procs_for_record(record, graph, procs)
+        if any(_names_babysit_argv(list(p.get("argv") or [])) for p in assoc_procs):
+            record["babysit"] = True
+        if any(_names_grill_argv(list(p.get("argv") or [])) for p in assoc_procs):
+            record["grill"] = True
+        records.append(record)
+
+    for record in records:
+        addr = record["address"]
+        argc = record["argv"]
+        state = record["status"]
+        if _record_is_babysit(record):
             continue
-        if is_chain_launch_argv(argc):
-            chain_terminals.append(
-                {"pid": pid, "paths": _chain_paths(argc), "babysit": False}
-            )
-            items.append(f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}")
+        if record["chain_launch"]:
+            launch_procs = _launch_procs_for_record(record, graph, procs)
+            if _record_is_grill(record):
+                working = state == "working" or any(
+                    str(r.get("status") or "") == "working"
+                    for lp in launch_procs
+                    for r in _records_for_launch(
+                        records, graph, lp["host_pid"], _chain_paths(lp["argv"])
+                    )
+                    if _record_is_grill(r)
+                )
+                if working:
+                    items.append(
+                        f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
+                    )
+                continue
+            busy = False
+            if not launch_procs:
+                busy = True
+            else:
+                for lp in launch_procs:
+                    rel = _records_for_launch(
+                        records, graph, lp["host_pid"], _chain_paths(lp["argv"])
+                    )
+                    if _launch_rule_busy(graph, lp, rel, proc_root, btime, now_ms):
+                        busy = True
+                        break
+            if busy:
+                items.append(
+                    f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
+                )
             continue
-        mode, _ = classify_argv(argc, program)
+        if _record_is_grill(record):
+            if state == "working":
+                items.append(f"busy: hc terminal {addr}: working")
+            continue
+        mode, _ = classify_argv(argc, record.get("program") or "")
         if mode == "print":
             items.append(f"busy: hc terminal {addr}: print job running: {' '.join(argc)}")
             continue
         if mode != "tui":
             continue
-        state = _terminal_status_state(t)
         if state in FREE_HC_STATES:
             continue
         if not state:
@@ -73,7 +419,7 @@ def _hc_busy(gets: dict[str, dict[str, Any]]) -> tuple[list[str], list[dict[str,
         else:
             reason = f"state unknown ({state})"
         items.append(f"busy: hc terminal {addr}: {reason}")
-    return items, chain_terminals
+    return items, records
 
 
 def _top_chain_busy(
@@ -82,28 +428,69 @@ def _top_chain_busy(
     items: list[str] = []
     if not procs:
         return items
-    tree = ProcessTree(procs)
-    exempt_pids = {ct["pid"] for ct in chain_terminals if ct["babysit"] and ct["pid"] is not None}
-    exempt_paths: set[str] = set()
-    hc_pids: set[int] = set()
-    hc_paths: set[str] = set()
-    for ct in chain_terminals:
-        hc_paths.update(ct["paths"])
-        if ct["pid"] is not None:
-            hc_pids.add(ct["pid"])
-        if ct["babysit"]:
-            exempt_paths.update(ct["paths"])
+    graph = _ProcGraph(procs)
+    proc_root = _proc_root()
+    btime = _read_btime(proc_root)
+    now_ms = int(time.time() * 1000)
     for proc in procs:
         if proc["host_pid"] <= 1 or not is_chain_launch_argv(proc["argv"]):
             continue
+        host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
-        chain = set(tree.container_ancestors(host_pid=proc["host_pid"]))
-        if exempt_pids.intersection(chain) or exempt_paths.intersection(paths):
+        records = _records_for_launch(chain_terminals, graph, host_pid, paths)
+        babysit = any(_record_is_babysit(r) for r in records) or _neighborhood_has_skill(
+            graph, host_pid, _names_babysit_argv
+        )
+        if babysit:
             continue
-        if hc_pids.intersection(chain) or hc_paths.intersection(paths):
+        if any(_record_is_chain_launch(r) for r in records):
             continue
-        items.append(f"busy: process {proc['pid']}: chain stage running: {proc['args']}")
+        grill = any(_record_is_grill(r) for r in records) or _neighborhood_has_skill(
+            graph, host_pid, _names_grill_argv
+        )
+        if grill:
+            if any(
+                _record_is_grill(r) and str(r.get("status") or "") == "working"
+                for r in records
+            ):
+                items.append(
+                    f"busy: process {proc['pid']}: chain stage running: {proc['args']}"
+                )
+            continue
+        if _launch_rule_busy(graph, proc, records, proc_root, btime, now_ms):
+            items.append(f"busy: process {proc['pid']}: chain stage running: {proc['args']}")
     return items
+
+
+def _parse_time_ms(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if value != value:  # NaN
+            return None
+        seconds = value / 1000 if abs(value) > 1e11 else value
+        return int(seconds * 1000)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        if seconds != seconds:
+            return None
+        return int((seconds / 1000 if abs(seconds) > 1e11 else seconds) * 1000)
+    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
 
 
 def _kepler_busy(raw: str) -> list[str]:
@@ -114,6 +501,7 @@ def _kepler_busy(raw: str) -> list[str]:
     if not isinstance(rows, list) or not all(isinstance(s, dict) for s in rows):
         return ["busy: kepler-server: did not answer with a session list"]
     items: list[str] = []
+    now_ms = int(time.time() * 1000)
     for session in rows:
         if not session.get("process"):
             continue
@@ -123,8 +511,18 @@ def _kepler_busy(raw: str) -> list[str]:
         if state in FREE_KEPLER_STATES:
             continue
         if state == "running":
-            reason = "running"
-        elif state == "spawning":
+            sent = _parse_time_ms(session.get("lastSentAt"))
+            received = _parse_time_ms(session.get("lastReceivedAt"))
+            if sent is not None and received is not None:
+                if sent > received:
+                    items.append(f"busy: kepler session {sid}: running")
+                continue
+            active = _parse_time_ms(session.get("lastActiveAt"))
+            if active is not None and now_ms - active > THIRTY_MIN_MS:
+                continue
+            items.append(f"busy: kepler session {sid}: running")
+            continue
+        if state == "spawning":
             reason = "spawning"
         elif not state or not isinstance(state, str):
             reason = "state missing"
