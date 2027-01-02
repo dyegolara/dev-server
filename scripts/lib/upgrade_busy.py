@@ -113,9 +113,16 @@ def _stage_from_argv(argv: list[str]) -> str | None:
         if m:
             return m.group(1).lower()
     if basename_cmd(raw_args) not in OPTION_TABLES:
-        m = STAGE_PROMPT_RE.match(" ".join(args))
-        if m:
-            return m.group(1).lower()
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] == "--":
+                i += 1
+                break
+            i += 1 if "=" in args[i] else 2
+        if i < len(args):
+            m = STAGE_PROMPT_RE.match(" ".join(args[i:]))
+            if m:
+                return m.group(1).lower()
     for arg in args:
         texts = [arg]
         if arg.startswith("-") and "=" in arg:
@@ -404,21 +411,21 @@ def _chain_print_busy(
     records: list[dict[str, Any]],
 ) -> bool:
     """A live print job in the chain launch tree keeps the stage busy."""
-    for record in records:
-        mode, _ = classify_argv(
-            list(record.get("argv") or []), record.get("program") or ""
-        )
-        if mode == "print":
-            return True
-    for proc in launch_procs:
-        for host in ctx.graph.descendants_host(proc["host_pid"]):
-            child = ctx.graph.by_host.get(host)
-            if child is None:
-                continue
-            mode, _ = classify_argv(list(child.get("argv") or []), None)
-            if mode == "print":
-                return True
-    return False
+    candidates = [
+        (list(record.get("argv") or []), record.get("program") or "")
+        for record in records
+    ]
+    candidates += [
+        (list(child.get("argv") or []), None)
+        for proc in launch_procs
+        for host in ctx.graph.descendants_host(proc["host_pid"])
+        for child in [ctx.graph.by_host.get(host)]
+        if child is not None
+    ]
+    return any(
+        classify_argv(argv, program)[0] == "print"
+        for argv, program in candidates
+    )
 
 
 def _chain_stage_busy(
