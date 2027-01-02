@@ -8,6 +8,7 @@ import re
 import sys
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -49,8 +50,16 @@ def _terminal_status_state(t: dict[str, Any]) -> str:
     return status_state(raw).strip()
 
 
-def _terminal_stage(entry: dict[str, Any]) -> str | None:
-    """The stage named by title label and name, or '__conflict__' when they differ."""
+@dataclass(frozen=True)
+class Stage:
+    """A stage identified by name, a title/name conflict, or no stage."""
+
+    name: str | None = None
+    conflict: bool = False
+
+
+def _terminal_stage(entry: dict[str, Any]) -> Stage:
+    """The stage named by title label and name, or a conflict when they differ."""
     labels = labels_from_terminal(entry)
     title = labels.get("title")
     if isinstance(title, str):
@@ -70,15 +79,10 @@ def _terminal_stage(entry: dict[str, Any]) -> str | None:
         if m:
             stages.add(m.group(1).lower())
     if len(stages) == 1:
-        return next(iter(stages))
+        return Stage(next(iter(stages)))
     if len(stages) > 1:
-        return "__conflict__"
-    return None
-
-
-def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
-    """True only when title label and name don't conflict on the stage."""
-    return _terminal_stage(entry) == stage
+        return Stage(conflict=True)
+    return Stage()
 
 
 def _stage_from_argv(argv: list[str]) -> str | None:
@@ -124,11 +128,11 @@ def _stage_from_argv(argv: list[str]) -> str | None:
 
 def _record_stage(
     record: dict[str, Any], assoc_procs: list[dict[str, Any]]
-) -> str | None:
-    term_stage = record.get("terminal_stage")
-    if term_stage == "__conflict__":
-        return None
-    if isinstance(term_stage, str) and term_stage:
+) -> Stage:
+    term_stage = record.get("terminal_stage") or Stage()
+    if term_stage.conflict:
+        return Stage()
+    if term_stage.name:
         return term_stage
     stages: set[str] = set()
     for argv in [record.get("argv") or []] + [
@@ -138,11 +142,11 @@ def _record_stage(
         if stage:
             stages.add(stage)
     if len(stages) == 1:
-        return next(iter(stages))
-    return None
+        return Stage(next(iter(stages)))
+    return Stage()
 
 
-def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
+def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> Stage:
     stages: set[str] = set()
     for host in graph.neighborhood_host(host_pid):
         proc = graph.by_host.get(host)
@@ -152,8 +156,8 @@ def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
         if stage:
             stages.add(stage)
     if len(stages) == 1:
-        return next(iter(stages))
-    return None
+        return Stage(next(iter(stages)))
+    return Stage()
 
 
 def _is_agent_process(proc: dict[str, Any]) -> bool:
@@ -212,9 +216,6 @@ class _ProcGraph:
             for host in self.neighborhood_host(host_pid)
             if host in self.by_host
         }
-
-    def hosts_pids(self, hosts: set[int]) -> set[int]:
-        return {self.by_host[h]["pid"] for h in hosts if h in self.by_host}
 
 
 def _load_procs() -> list[dict[str, Any]]:
@@ -345,21 +346,6 @@ def _records_for_launch(
     return out
 
 
-def _record_is_babysit(record: dict[str, Any]) -> bool:
-    return bool(record.get("babysit"))
-
-
-def _record_is_grill(record: dict[str, Any]) -> bool:
-    return bool(record.get("grill"))
-
-
-def _record_is_chain_launch(record: dict[str, Any]) -> bool:
-    if "chain_launch" in record:
-        return bool(record.get("chain_launch"))
-    # Old callers only passed chain-stage records.
-    return True
-
-
 def _launch_rule_busy(
     graph: _ProcGraph,
     proc: dict[str, Any],
@@ -476,10 +462,7 @@ def _hc_busy(
     for addr, t in gets.items():
         record = _base_terminal_record(addr, t)
         assoc_procs = _associated_procs_for_record(record, graph, procs)
-        stage = _record_stage(record, assoc_procs)
-        record["stage"] = stage
-        record["babysit"] = stage == "babysit-pr"
-        record["grill"] = stage == "grill-with-spec"
+        record["stage"] = _record_stage(record, assoc_procs)
         record["assoc_procs"] = assoc_procs
         records.append(record)
 
@@ -487,7 +470,8 @@ def _hc_busy(
         addr = record["address"]
         argc = record["argv"]
         state = record["status"]
-        if _record_is_babysit(record):
+        stage = record["stage"]
+        if stage.name == "babysit-pr":
             continue
         if _remote_control_children_busy(
             record, record.get("assoc_procs") or [], graph, proc_root, btime
@@ -498,14 +482,14 @@ def _hc_busy(
             continue
         if record["chain_launch"]:
             launch_procs = _launch_procs_for_record(record, graph, procs)
-            if _record_is_grill(record):
+            if stage.name == "grill-with-spec":
                 working = state == "working" or any(
                     str(r.get("status") or "") == "working"
                     for lp in launch_procs
                     for r in _records_for_launch(
                         records, graph, lp["host_pid"], _chain_paths(lp["argv"])
                     )
-                    if _record_is_grill(r)
+                    if r["stage"].name == "grill-with-spec"
                 )
                 if working:
                     items.append(
@@ -528,7 +512,7 @@ def _hc_busy(
                     f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
                 )
             continue
-        if _record_is_grill(record):
+        if stage.name == "grill-with-spec":
             if state == "working":
                 items.append(f"busy: hc terminal {addr}: working")
             continue
@@ -570,25 +554,25 @@ def _top_chain_busy(
         host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
         records = _records_for_launch(chain_terminals, graph, host_pid, paths)
-        record_stages = {r.get("stage") for r in records if r.get("stage")}
-        stage = next(iter(record_stages)) if len(record_stages) == 1 else None
-        if not record_stages:
+        record_stages = {r["stage"] for r in records if r["stage"].name}
+        if len(record_stages) == 1:
+            stage = next(iter(record_stages))
+        elif not record_stages:
             stage = _neighborhood_stage(graph, host_pid)
-        babysit = (
-            stage == "babysit-pr"
-            or any(_record_is_babysit(r) for r in records)
-        )
-        if babysit:
+        else:
+            stage = Stage()
+        if stage.name == "babysit-pr" or any(
+            r["stage"].name == "babysit-pr" for r in records
+        ):
             continue
-        if any(_record_is_chain_launch(r) for r in records):
+        if any(r["chain_launch"] for r in records):
             continue
-        grill = (
-            stage == "grill-with-spec"
-            or any(_record_is_grill(r) for r in records)
-        )
-        if grill:
+        if stage.name == "grill-with-spec" or any(
+            r["stage"].name == "grill-with-spec" for r in records
+        ):
             if any(
-                _record_is_grill(r) and str(r.get("status") or "") == "working"
+                r["stage"].name == "grill-with-spec"
+                and str(r.get("status") or "") == "working"
                 for r in records
             ):
                 items.append(
