@@ -999,6 +999,8 @@ remote_control = [
     (["claude", "--unknown", "remote-control"], False),
     (["claude", "--model", "remote-control"], False),
     (["claude", "--model"], False),
+    (["claude", "-p", "remote-control"], False),
+    (["claude", "--print", "remote-control"], False),
     (["grok", "remote-control"], False),
 ]
 for argv, want in remote_control:
@@ -1007,6 +1009,9 @@ for argv, want in remote_control:
 
 print_job = [
     (["claude", "-p", "hi"], True),
+    (["claude", "-p", "remote-control"], True),
+    (["claude", "--print", "remote-control"], True),
+    (["claude", "remote-control", "--name", "rc-1"], False),
     (["claude", "--", "-p"], False),
     (["claude", "--model", "-p", "hi"], False),
     (["claude", "--model=-p"], False),
