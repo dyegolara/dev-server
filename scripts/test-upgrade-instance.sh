@@ -3755,7 +3755,7 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "bare stage word in argv is free when old at 0 CPU" \
   || bad "bare stage argv free rc=$rc out=$out"
 
-echo "== busy check: an option value does not identify a stage =="
+echo "== busy check: agent argv stage recognition (option values and no-table prompts) =="
 if python3 - "$DIR" <<'EOPY'
 import sys
 sys.dont_write_bytecode = True
@@ -3771,27 +3771,6 @@ cases = [
     (["claude", "--resume", "sess", "--add-dir", "/skills/babysit-pr"], "babysit-pr"),
     (["claude", "--resume", "sess", "--add-dir=/skills/grill-with-spec"], "grill-with-spec"),
     (["claude", "--resume", "sess", "Do this work first. Later, Run the babysit-pr skill for the PR."], None),
-]
-mismatches = [
-    (argv, have, want)
-    for argv, want in cases
-    for have in [_stage_from_argv(argv)]
-    if have != want
-]
-if mismatches:
-    print("mismatches:", mismatches)
-    sys.exit(1)
-EOPY
-then ok "an option value does not identify a stage"; else bad "option value stage recognition"; fi
-
-echo "== busy check: a tokenized launcher prompt identifies a stage for an agent without an option table =="
-if python3 - "$DIR" <<'EOPY'
-import sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, sys.argv[1] + "/scripts/lib")
-from upgrade_busy import _stage_from_argv
-
-cases = [
     (["codex", "Run", "the", "babysit-pr", "skill"], "babysit-pr"),
     (["codex", "Run", "the", "grill-with-spec", "skill", "for", "spec #129"], "grill-with-spec"),
     (["codex", "Run the babysit-pr skill for this PR"], "babysit-pr"),
@@ -3799,6 +3778,8 @@ cases = [
     (["codex", "--name", "Run the babysit-pr skill"], None),
     (["codex", "--name", "Run", "the", "babysit-pr", "skill"], None),
     (["codex", "--add-dir", "/skills/babysit-pr"], "babysit-pr"),
+    (["codex", "--", "Run", "the", "babysit-pr", "skill"], "babysit-pr"),
+    (["codex", "--model=gpt", "Run", "the", "babysit-pr", "skill"], "babysit-pr"),
 ]
 mismatches = [
     (argv, have, want)
@@ -3810,7 +3791,7 @@ if mismatches:
     print("mismatches:", mismatches)
     sys.exit(1)
 EOPY
-then ok "tokenized launcher prompt identifies a stage for a no-table agent"; else bad "no-table stage recognition"; fi
+then ok "agent argv stage recognition"; else bad "agent argv stage recognition"; fi
 
 echo "== busy check: empty status shell is free, agent and other foregrounds are busy =="
 init_fixtures
