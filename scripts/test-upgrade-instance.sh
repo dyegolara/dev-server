@@ -3456,6 +3456,61 @@ out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
   && ok "grill-with-spec working is busy" \
   || bad "grill working rc=$rc out=$out"
 
+echo "== busy check: grill-with-spec with no hc terminal is recognized from its launcher prompt or skill path =="
+for gcase in prompt path path-equals; do
+  init_fixtures
+  write_hc_live_fixture
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100300 4100001 501
+    case "$gcase" in
+      prompt) hc_descendant_top_row 4100301 4100300 claude --resume sess-kbg "Run the grill-with-spec skill for this change" ;;
+      path) hc_descendant_top_row 4100301 4100300 claude --resume sess-kbg --add-dir /skills/grill-with-spec ;;
+      path-equals) hc_descendant_top_row 4100301 4100300 claude --resume sess-kbg --add-dir=/skills/grill-with-spec ;;
+    esac
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100300 300; map_pid 4100301 301
+  write_proc_stat 4100301 7 300
+  write_record_deploy
+  rc=0
+  out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && ok "grill-with-spec with no hc terminal is free ($gcase)" \
+    || bad "grill no hc $gcase rc=$rc out=$out"
+done
+
+echo "== busy check: grill-with-spec recognized from its argv on an hc terminal is busy only while working =="
+for gstate in working blocked; do
+  init_fixtures
+  write_hc_term t1 /config/wt stage sp11111111111111111111111111111111 tb11111111 \
+    '["bash","/opt/skillbook-chain-501/launch.sh"]' 100 "$gstate"
+  write_hc_live_fixture t1
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+    hc_descendant_top_row 4100101 4100100 claude --resume sess-grill "Run the grill-with-spec skill for this change"
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100; map_pid 4100101 101
+  write_proc_stat 4100101 7 60
+  write_record_deploy
+  rc=0
+  if [ "$gstate" = working ]; then
+    out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+      run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+    [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+      && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
+      && ok "grill-with-spec recognized from its argv is busy while working" \
+      || bad "grill argv working rc=$rc out=$out"
+  else
+    out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+      run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+      && ok "grill-with-spec recognized from its argv is free while waiting on a person" \
+      || bad "grill argv waiting rc=$rc out=$out"
+  fi
+done
+
 echo "== busy check: babysit-pr started from Kepler under launch.sh is not busy =="
 init_fixtures
 write_hc_live_fixture
