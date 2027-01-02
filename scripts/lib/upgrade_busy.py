@@ -111,11 +111,6 @@ def _stage_from_argv(argv: list[str]) -> str | None:
         m = STAGE_PROMPT_RE.match(prompt)
         if m:
             return m.group(1).lower()
-    elif start is None:
-        for arg in args:
-            m = STAGE_PROMPT_RE.match(arg.strip().strip("\"'"))
-            if m:
-                return m.group(1).lower()
     for arg in args:
         texts = [arg]
         if arg.startswith("-") and "=" in arg:
