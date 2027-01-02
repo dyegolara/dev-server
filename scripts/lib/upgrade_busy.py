@@ -135,10 +135,10 @@ def _record_stage(
     return Stage()
 
 
-def _neighborhood_stage(graph: ProcessTree, host_pid: int) -> Stage:
+def _neighborhood_stage(ctx: ProcessContext, host_pid: int) -> Stage:
     stages: set[str] = set()
-    for host in graph.neighborhood_host(host_pid):
-        proc = graph.by_host.get(host)
+    for host in ctx.graph.neighborhood_host(host_pid):
+        proc = ctx.graph.by_host.get(host)
         if proc is None:
             continue
         stage = _stage_from_argv(list(proc.get("argv") or []))
@@ -150,7 +150,7 @@ def _neighborhood_stage(graph: ProcessTree, host_pid: int) -> Stage:
 
 
 def _chain_stage(
-    graph: ProcessTree,
+    ctx: ProcessContext,
     launch_procs: list[dict[str, Any]],
     records: list[dict[str, Any]],
 ) -> Stage:
@@ -161,7 +161,7 @@ def _chain_stage(
     if stages:
         return Stage()
     for proc in launch_procs:
-        stage = _neighborhood_stage(graph, proc["host_pid"])
+        stage = _neighborhood_stage(ctx, proc["host_pid"])
         if stage.name:
             return stage
     return Stage()
@@ -176,13 +176,6 @@ def _is_agent_process(proc: dict[str, Any]) -> bool:
     return any(
         basename_cmd([str(arg)]) in AGENTS for arg in argv[:3]
     )
-
-
-def _load_procs() -> list[dict[str, Any]]:
-    try:
-        return docker_top_processes()
-    except Exception:  # noqa: BLE001 - no readable top means no process evidence
-        return []
 
 
 def _proc_root() -> str:
@@ -204,11 +197,33 @@ def _read_btime(proc_root: str) -> int | None:
     return None
 
 
+@dataclass(frozen=True)
+class ProcessContext:
+    """The process graph, proc root, boot time and clock one busy check reads."""
+
+    procs: list[dict[str, Any]]
+    graph: ProcessTree
+    proc_root: str
+    btime: int | None
+    now_ms: int
+
+
+def _process_context(procs: list[dict[str, Any]]) -> ProcessContext:
+    proc_root = _proc_root()
+    return ProcessContext(
+        procs=procs,
+        graph=ProcessTree(procs),
+        proc_root=proc_root,
+        btime=_read_btime(proc_root),
+        now_ms=int(time.time() * 1000),
+    )
+
+
 def _read_proc_metrics(
-    host_pid: int, proc_root: str, btime: int | None
+    host_pid: int, ctx: ProcessContext
 ) -> tuple[str, int, int | None] | None:
     try:
-        text = Path(proc_root, str(host_pid), "stat").read_text(encoding="utf-8")
+        text = Path(ctx.proc_root, str(host_pid), "stat").read_text(encoding="utf-8")
     except OSError:
         return None
     close = text.rfind(")")
@@ -225,24 +240,24 @@ def _read_proc_metrics(
     except (IndexError, ValueError):
         return None
     start_ms = None
-    if btime is not None:
-        start_ms = btime * 1000 + start_ticks * 10
+    if ctx.btime is not None:
+        start_ms = ctx.btime * 1000 + start_ticks * 10
     return state, utime + stime, start_ms
 
 
-def _cpu_active_now(host_pid: int, proc_root: str, btime: int | None) -> bool | None:
+def _cpu_active_now(host_pid: int, ctx: ProcessContext) -> bool | None:
     """Whether the process is using CPU now, None when unreadable.
 
     Compare two readings over a short interval; process state T is 0%.
     """
-    first = _read_proc_metrics(host_pid, proc_root, btime)
+    first = _read_proc_metrics(host_pid, ctx)
     if first is None:
         return None
     state, cpu, _start = first
     if state in ("T", "t"):
         return False
     time.sleep(CPU_SAMPLE_SEC)
-    second = _read_proc_metrics(host_pid, proc_root, btime)
+    second = _read_proc_metrics(host_pid, ctx)
     if second is None:
         return None
     state2, cpu2, _start2 = second
@@ -272,31 +287,31 @@ def _base_terminal_record(addr: str, t: dict[str, Any]) -> dict[str, Any]:
 
 
 def _associated_procs_for_record(
-    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
+    record: dict[str, Any], ctx: ProcessContext
 ) -> list[dict[str, Any]]:
     hosts: set[int] = set()
     pid = record.get("pid")
     if pid is not None:
-        for proc in procs:
+        for proc in ctx.procs:
             if proc["pid"] == pid:
-                hosts.update(graph.neighborhood_host(proc["host_pid"]))
+                hosts.update(ctx.graph.neighborhood_host(proc["host_pid"]))
     paths = record.get("paths") or set()
     if paths:
-        for proc in procs:
+        for proc in ctx.procs:
             if not is_chain_launch_argv(proc["argv"]):
                 continue
             if _chain_paths(proc["argv"]) & paths:
-                hosts.update(graph.neighborhood_host(proc["host_pid"]))
-    return [graph.by_host[h] for h in hosts if h in graph.by_host]
+                hosts.update(ctx.graph.neighborhood_host(proc["host_pid"]))
+    return [ctx.graph.by_host[h] for h in hosts if h in ctx.graph.by_host]
 
 
 def _records_for_launch(
     records: list[dict[str, Any]],
-    graph: ProcessTree,
+    ctx: ProcessContext,
     host_pid: int,
     paths: set[str],
 ) -> list[dict[str, Any]]:
-    pids = graph.neighborhood_pids(host_pid)
+    pids = ctx.graph.neighborhood_pids(host_pid)
     out: list[dict[str, Any]] = []
     for record in records:
         rpid = record.get("pid")
@@ -309,7 +324,7 @@ def _records_for_launch(
 def _records_for_chain(
     record: dict[str, Any],
     launch_procs: list[dict[str, Any]],
-    graph: ProcessTree,
+    ctx: ProcessContext,
     records: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The hc record plus the hc records its chain launch processes match."""
@@ -317,7 +332,7 @@ def _records_for_chain(
     seen = {record.get("address")}
     for lp in launch_procs:
         for other in _records_for_launch(
-            records, graph, lp["host_pid"], _chain_paths(lp["argv"])
+            records, ctx, lp["host_pid"], _chain_paths(lp["argv"])
         ):
             addr = other.get("address")
             if addr in seen:
@@ -328,47 +343,41 @@ def _records_for_chain(
 
 
 def _launch_rule_busy(
-    graph: ProcessTree,
+    ctx: ProcessContext,
     proc: dict[str, Any],
     records: list[dict[str, Any]],
-    proc_root: str,
-    btime: int | None,
-    now_ms: int,
 ) -> bool:
     if any(str(r.get("status") or "") == "working" for r in records):
         return True
     host_pid = proc["host_pid"]
-    descendants = graph.descendants_host(host_pid)
+    descendants = ctx.graph.descendants_host(host_pid)
     agents = [
-        graph.by_host[h]
+        ctx.graph.by_host[h]
         for h in descendants
-        if h in graph.by_host and _is_agent_process(graph.by_host[h])
+        if h in ctx.graph.by_host and _is_agent_process(ctx.graph.by_host[h])
     ]
     if not agents:
         agents = [proc]
     for agent in agents:
-        metrics = _read_proc_metrics(agent["host_pid"], proc_root, btime)
+        metrics = _read_proc_metrics(agent["host_pid"], ctx)
         if metrics is None:
             return True
         _state, _cpu, start_ms = metrics
         if start_ms is None:
             return True
-        if now_ms - start_ms < THIRTY_MIN_MS:
+        if ctx.now_ms - start_ms < THIRTY_MIN_MS:
             return True
-        active = _cpu_active_now(agent["host_pid"], proc_root, btime)
+        active = _cpu_active_now(agent["host_pid"], ctx)
         if active is None or active:
             return True
     return False
 
 
 def _chain_stage_busy(
-    graph: ProcessTree,
+    ctx: ProcessContext,
     stage: Stage,
     launch_procs: list[dict[str, Any]],
     records: list[dict[str, Any]],
-    proc_root: str,
-    btime: int | None,
-    now_ms: int,
 ) -> bool:
     """One busy decision for a chain stage in the hc and docker-top checks."""
     if stage.name == "babysit-pr" or any(
@@ -387,12 +396,11 @@ def _chain_stage_busy(
         return True
     return any(
         _launch_rule_busy(
-            graph,
+            ctx,
             lp,
-            _records_for_launch(records, graph, lp["host_pid"], _chain_paths(lp["argv"])),
-            proc_root,
-            btime,
-            now_ms,
+            _records_for_launch(
+                records, ctx, lp["host_pid"], _chain_paths(lp["argv"])
+            ),
         )
         for lp in launch_procs
     )
@@ -419,9 +427,7 @@ def _remote_control_equals_argv(argv: list[str]) -> bool:
 def _remote_control_children_busy(
     record: dict[str, Any],
     assoc_procs: list[dict[str, Any]],
-    graph: ProcessTree,
-    proc_root: str,
-    btime: int | None,
+    ctx: ProcessContext,
 ) -> bool:
     rc_hosts: set[int] = set()
     for proc in assoc_procs:
@@ -430,29 +436,30 @@ def _remote_control_children_busy(
     if not rc_hosts and is_remote_control_argv(list(record.get("argv") or [])):
         pid = record.get("pid")
         if pid is not None:
-            for proc in graph.by_host.values():
+            for proc in ctx.graph.by_host.values():
                 if proc["pid"] == pid:
                     rc_hosts.add(proc["host_pid"])
     for host in rc_hosts:
-        for child_host in graph.descendants_host(host):
+        for child_host in ctx.graph.descendants_host(host):
             if child_host == host:
                 continue
-            child = graph.by_host.get(child_host)
+            child = ctx.graph.by_host.get(child_host)
             if child is None or not _is_agent_process(child):
                 continue
-            active = _cpu_active_now(child_host, proc_root, btime)
+            active = _cpu_active_now(child_host, ctx)
             if active is None or active:
                 return True
     return False
 
 
 def _launch_procs_for_record(
-    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
+    record: dict[str, Any], ctx: ProcessContext
 ) -> list[dict[str, Any]]:
     pid = record.get("pid")
     paths = record.get("paths") or set()
     found: list[dict[str, Any]] = []
     seen: set[int] = set()
+    procs = ctx.procs
     for proc in procs:
         if proc["host_pid"] <= 1:
             continue
@@ -472,20 +479,13 @@ def _launch_procs_for_record(
 
 def _hc_busy(
     gets: dict[str, dict[str, Any]],
-    procs: list[dict[str, Any]] | None = None,
+    ctx: ProcessContext,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     items: list[str] = []
-    if procs is None:
-        procs = _load_procs()
-    graph = ProcessTree(procs)
-    proc_root = _proc_root()
-    btime = _read_btime(proc_root)
-    now_ms = int(time.time() * 1000)
-
     records: list[dict[str, Any]] = []
     for addr, t in gets.items():
         record = _base_terminal_record(addr, t)
-        assoc_procs = _associated_procs_for_record(record, graph, procs)
+        assoc_procs = _associated_procs_for_record(record, ctx)
         record["stage"] = _record_stage(record, assoc_procs)
         record["assoc_procs"] = assoc_procs
         records.append(record)
@@ -498,19 +498,17 @@ def _hc_busy(
         if stage.name == "babysit-pr":
             continue
         if _remote_control_children_busy(
-            record, record.get("assoc_procs") or [], graph, proc_root, btime
+            record, record.get("assoc_procs") or [], ctx
         ):
             items.append(f"busy: hc terminal {addr}: remote-control child running")
             continue
         if is_remote_control_argv(argc) and _remote_control_equals_argv(argc):
             continue
         if record["chain_launch"]:
-            launch_procs = _launch_procs_for_record(record, graph, procs)
-            chain_records = _records_for_chain(record, launch_procs, graph, records)
-            chain_stage = _chain_stage(graph, launch_procs, chain_records)
-            if _chain_stage_busy(
-                graph, chain_stage, launch_procs, chain_records, proc_root, btime, now_ms
-            ):
+            launch_procs = _launch_procs_for_record(record, ctx)
+            chain_records = _records_for_chain(record, launch_procs, ctx, records)
+            chain_stage = _chain_stage(ctx, launch_procs, chain_records)
+            if _chain_stage_busy(ctx, chain_stage, launch_procs, chain_records):
                 items.append(
                     f"busy: hc terminal {addr}: {_chain_stage_reason(argc)}"
                 )
@@ -544,25 +542,21 @@ def _hc_busy(
 
 
 def _top_chain_busy(
-    procs: list[dict[str, Any]], chain_terminals: list[dict[str, Any]]
+    ctx: ProcessContext, chain_terminals: list[dict[str, Any]]
 ) -> list[str]:
     items: list[str] = []
-    if not procs:
+    if not ctx.procs:
         return items
-    graph = ProcessTree(procs)
-    proc_root = _proc_root()
-    btime = _read_btime(proc_root)
-    now_ms = int(time.time() * 1000)
-    for proc in procs:
+    for proc in ctx.procs:
         if proc["host_pid"] <= 1 or not is_chain_launch_argv(proc["argv"]):
             continue
         host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
-        records = _records_for_launch(chain_terminals, graph, host_pid, paths)
+        records = _records_for_launch(chain_terminals, ctx, host_pid, paths)
         if any(r["chain_launch"] for r in records):
             continue
-        stage = _chain_stage(graph, [proc], records)
-        if _chain_stage_busy(graph, stage, [proc], records, proc_root, btime, now_ms):
+        stage = _chain_stage(ctx, [proc], records)
+        if _chain_stage_busy(ctx, stage, [proc], records):
             items.append(
                 f"busy: process {proc['pid']}: {_chain_stage_reason(proc['args'])}"
             )
@@ -660,6 +654,13 @@ def main() -> int:
     kepler_error = os.environ.get("UPGRADE_BUSY_KEPLER_ERROR", "")
     items: list[str] = []
     chain_terminals: list[dict[str, Any]] = []
+    procs: list[dict[str, Any]] = []
+    top_failure: Exception | None = None
+    try:
+        procs = docker_top_processes()
+    except Exception as e:  # noqa: BLE001 - an unreadable top is busy
+        top_failure = e
+    ctx = _process_context(procs)
     if hc_error:
         if "core down" in hc_error:
             items.append("busy: hc core down")
@@ -671,13 +672,15 @@ def main() -> int:
         except (OSError, json.JSONDecodeError) as e:
             items.append(f"busy: hc read failed: {e}")
         else:
-            hc_items, chain_terminals = _hc_busy(gets)
+            hc_items, chain_terminals = _hc_busy(gets, ctx)
             items.extend(hc_items)
     if top_error:
         items.append(f"busy: {top_error}")
+    elif top_failure is not None:
+        items.append(f"busy: docker top failed: {top_failure}")
     else:
         try:
-            items.extend(_top_chain_busy(docker_top_processes(), chain_terminals))
+            items.extend(_top_chain_busy(ctx, chain_terminals))
         except Exception as e:  # noqa: BLE001 - an unreadable top is busy
             items.append(f"busy: docker top failed: {e}")
     if kepler_error:
