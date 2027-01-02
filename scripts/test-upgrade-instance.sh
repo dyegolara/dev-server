@@ -3524,6 +3524,71 @@ for gstate in working blocked; do
   fi
 done
 
+echo "== busy check: a live print job with the grill launcher prompt is busy whatever its hc status =="
+for pstate in working idle done none; do
+  init_fixtures
+  write_hc_live_fixture t1
+  hc_get_body t1 /config/wt \
+    '["claude","-p","--model","X","Run the grill-with-spec skill for spec #129"]' \
+    '{"herdr.space":"sp1","herdr.tab":"tb1"}' "$pstate" \
+    >"$FIX/fixtures/hc/get/t1.json"
+  write_record_deploy
+  rc=0
+  out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+    && echo "$out" | grep -q 'busy: hc terminal t1: print job' \
+    && ok "hc terminal print job with grill prompt is busy ($pstate)" \
+    || bad "hc print grill $pstate rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+done
+
+echo "== busy check: a chain stage print job with the grill launcher prompt stays busy =="
+for pstate in working idle done none; do
+  init_fixtures
+  hc_chain_stage_get_body t1 /config/wt 501 grill-with-spec 100 \
+    >"$FIX/fixtures/hc/get/t1.json"
+  if [ "$pstate" != none ]; then
+    jq --arg st "$pstate" '.status = {state:$st}' \
+      "$FIX/fixtures/hc/get/t1.json" >"$FIX/fixtures/hc/get/t1.json.tmp" \
+      && mv "$FIX/fixtures/hc/get/t1.json.tmp" "$FIX/fixtures/hc/get/t1.json"
+  fi
+  write_hc_live_fixture t1
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+    hc_descendant_top_row 4100101 4100100 claude -p --model X "Run the grill-with-spec skill for spec #129"
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100; map_pid 4100101 101
+  write_proc_stat 4100101 0 2400
+  write_record_deploy
+  rc=0
+  out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+    && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
+    && ok "chain stage print job with grill prompt is busy ($pstate)" \
+    || bad "chain print grill $pstate rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+done
+
+echo "== busy check: a docker-top chain stage print job with the grill launcher prompt stays busy =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100300 4100001 501
+  hc_descendant_top_row 4100301 4100300 claude -p --model X "Run the grill-with-spec skill for spec #129"
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100300 300; map_pid 4100301 301
+write_proc_stat 4100301 0 2400
+write_record_deploy
+rc=0
+out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+  && echo "$out" | grep -q 'busy: process 300: chain stage running' \
+  && ok "docker-top chain stage print job with grill prompt is busy" \
+  || bad "top print grill rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+
 echo "== busy check: babysit-pr started from Kepler under launch.sh is not busy =="
 init_fixtures
 write_hc_live_fixture
