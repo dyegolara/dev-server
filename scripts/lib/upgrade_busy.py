@@ -160,6 +160,24 @@ def _neighborhood_stage(graph: ProcessTree, host_pid: int) -> Stage:
     return Stage()
 
 
+def _chain_stage(
+    graph: ProcessTree,
+    launch_procs: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+) -> Stage:
+    """One stage classifier for a chain launch tree: hc records first, else argv."""
+    stages = {r["stage"] for r in records if r["stage"].name}
+    if len(stages) == 1:
+        return next(iter(stages))
+    if stages:
+        return Stage()
+    for proc in launch_procs:
+        stage = _neighborhood_stage(graph, proc["host_pid"])
+        if stage.name:
+            return stage
+    return Stage()
+
+
 def _is_agent_process(proc: dict[str, Any]) -> bool:
     argv = list(proc.get("argv") or [])
     if not argv:
@@ -299,6 +317,27 @@ def _records_for_launch(
     return out
 
 
+def _records_for_chain(
+    record: dict[str, Any],
+    launch_procs: list[dict[str, Any]],
+    graph: ProcessTree,
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The hc record plus the hc records its chain launch processes match."""
+    out = [record]
+    seen = {record.get("address")}
+    for lp in launch_procs:
+        for other in _records_for_launch(
+            records, graph, lp["host_pid"], _chain_paths(lp["argv"])
+        ):
+            addr = other.get("address")
+            if addr in seen:
+                continue
+            seen.add(addr)
+            out.append(other)
+    return out
+
+
 def _launch_rule_busy(
     graph: ProcessTree,
     proc: dict[str, Any],
@@ -331,6 +370,49 @@ def _launch_rule_busy(
         if active is None or active:
             return True
     return False
+
+
+def _chain_stage_busy(
+    graph: ProcessTree,
+    stage: Stage,
+    launch_procs: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    proc_root: str,
+    btime: int | None,
+    now_ms: int,
+) -> bool:
+    """One busy decision for a chain stage in the hc and docker-top checks."""
+    if stage.name == "babysit-pr" or any(
+        r["stage"].name == "babysit-pr" for r in records
+    ):
+        return False
+    if stage.name == "grill-with-spec" or any(
+        r["stage"].name == "grill-with-spec" for r in records
+    ):
+        return any(
+            r["stage"].name == "grill-with-spec"
+            and str(r.get("status") or "") == "working"
+            for r in records
+        )
+    if not launch_procs:
+        return True
+    return any(
+        _launch_rule_busy(
+            graph,
+            lp,
+            _records_for_launch(records, graph, lp["host_pid"], _chain_paths(lp["argv"])),
+            proc_root,
+            btime,
+            now_ms,
+        )
+        for lp in launch_procs
+    )
+
+
+def _chain_stage_reason(args: str | list[str]) -> str:
+    """The one "chain stage running:" busy reason builder."""
+    text = " ".join(args) if isinstance(args, list) else args
+    return f"chain stage running: {text}"
 
 
 def _remote_control_equals_argv(argv: list[str]) -> bool:
@@ -435,34 +517,13 @@ def _hc_busy(
             continue
         if record["chain_launch"]:
             launch_procs = _launch_procs_for_record(record, graph, procs)
-            if stage.name == "grill-with-spec":
-                working = state == "working" or any(
-                    str(r.get("status") or "") == "working"
-                    for lp in launch_procs
-                    for r in _records_for_launch(
-                        records, graph, lp["host_pid"], _chain_paths(lp["argv"])
-                    )
-                    if r["stage"].name == "grill-with-spec"
-                )
-                if working:
-                    items.append(
-                        f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
-                    )
-                continue
-            busy = False
-            if not launch_procs:
-                busy = True
-            else:
-                for lp in launch_procs:
-                    rel = _records_for_launch(
-                        records, graph, lp["host_pid"], _chain_paths(lp["argv"])
-                    )
-                    if _launch_rule_busy(graph, lp, rel, proc_root, btime, now_ms):
-                        busy = True
-                        break
-            if busy:
+            chain_records = _records_for_chain(record, launch_procs, graph, records)
+            chain_stage = _chain_stage(graph, launch_procs, chain_records)
+            if _chain_stage_busy(
+                graph, chain_stage, launch_procs, chain_records, proc_root, btime, now_ms
+            ):
                 items.append(
-                    f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
+                    f"busy: hc terminal {addr}: {_chain_stage_reason(argc)}"
                 )
             continue
         if stage.name == "grill-with-spec":
@@ -507,33 +568,13 @@ def _top_chain_busy(
         host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
         records = _records_for_launch(chain_terminals, graph, host_pid, paths)
-        record_stages = {r["stage"] for r in records if r["stage"].name}
-        if len(record_stages) == 1:
-            stage = next(iter(record_stages))
-        elif not record_stages:
-            stage = _neighborhood_stage(graph, host_pid)
-        else:
-            stage = Stage()
-        if stage.name == "babysit-pr" or any(
-            r["stage"].name == "babysit-pr" for r in records
-        ):
-            continue
         if any(r["chain_launch"] for r in records):
             continue
-        if stage.name == "grill-with-spec" or any(
-            r["stage"].name == "grill-with-spec" for r in records
-        ):
-            if any(
-                r["stage"].name == "grill-with-spec"
-                and str(r.get("status") or "") == "working"
-                for r in records
-            ):
-                items.append(
-                    f"busy: process {proc['pid']}: chain stage running: {proc['args']}"
-                )
-            continue
-        if _launch_rule_busy(graph, proc, records, proc_root, btime, now_ms):
-            items.append(f"busy: process {proc['pid']}: chain stage running: {proc['args']}")
+        stage = _chain_stage(graph, [proc], records)
+        if _chain_stage_busy(graph, stage, [proc], records, proc_root, btime, now_ms):
+            items.append(
+                f"busy: process {proc['pid']}: {_chain_stage_reason(proc['args'])}"
+            )
     return items
 
 
