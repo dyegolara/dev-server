@@ -543,9 +543,11 @@ def _hc_busy(
         if mode == "print":
             items.append(f"busy: hc terminal {addr}: print job running: {' '.join(argc)}")
             continue
-        if mode != "tui":
+        if mode == "shell":
             continue
-        if state in FREE_HC_STATES:
+        if mode == "other" and state:
+            continue
+        if mode == "tui" and state in FREE_HC_STATES:
             continue
         if not state:
             reason = "state missing"

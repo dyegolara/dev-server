@@ -11,7 +11,8 @@ with no hc terminal is recognized the same way. A grill-with-spec stage is busy
 only while its hc status is `working`. A running Kepler session is busy only
 when `lastSentAt` is later than `lastReceivedAt`, or, with a turn timestamp
 missing, when `lastActiveAt` is recent. An hc terminal with an empty status is
-busy only for an agent foreground, not a shell. Any other `launch.sh` stays
+free only with a shell foreground; an agent or other non-shell foreground is
+busy. Any other `launch.sh` stays
 busy while its agent is under 30 minutes old, uses CPU now (two readings over a
 short interval; state `T` counts as 0%), or has a matching hc terminal that is
 `working`; an older agent at 0% CPU without that is free, and an unreadable

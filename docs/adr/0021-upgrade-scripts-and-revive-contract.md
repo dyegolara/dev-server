@@ -44,8 +44,9 @@ The operator `upgrade-instance.sh` and `revive-sessions.sh` lived outside this r
    means a turn is being generated now. Hc agents are free when hc reports
    status `idle` or `done`; `working`, `blocked`, `error`, a missing or unknown
    state, and a live print job are busy, except that an hc terminal with an
-   empty status is free when its foreground is a shell and busy only for an
-   agent. A `claude remote-control` terminal is free only when its argv can be
+   empty status is free only when its foreground is a shell; an empty-status
+   terminal with an agent foreground or any other non-shell foreground is
+   busy. A `claude remote-control` terminal is free only when its argv can be
    relaunched unchanged and none of its child agent processes (such as
    `claude --print --sdk-url ...` sessions the recreate ends) is using CPU;
    otherwise it stays busy. Its child print sessions are listed in the plan as
