@@ -376,21 +376,9 @@ def _subcommand_after_options(
 
     Returns None when an option in reject_names comes before that token.
     """
-    for step in _walk_option_table(argv, table):
-        if step.token == "--":
-            return None
+    for step in _walk_guarded_option_table(argv, table, reject_names=reject_names):
         if step.name is None:
             return step.token
-        if step.name in reject_names:
-            return None
-        if step.kind is None:
-            return None
-        if (
-            step.inline_value is None
-            and step.kind in (_VALUE, _PROMPT)
-            and not step.values
-        ):
-            return None
     return None
 
 
@@ -441,27 +429,20 @@ def reaches_remote_control_subcommand(argv: list[str]) -> bool:
     """
     if not argv or basename_cmd(argv) != "claude":
         return False
-    reject = _PRINT_FLAGS["claude"]
     unknown_seen = False
-    for step in _walk_option_table(argv, CLAUDE_OPTIONS):
-        if step.token == "--":
-            return False
-        if step.name is None:
-            if step.token == "remote-control":
-                return True
-            if not unknown_seen:
-                return False
+    for step in _walk_guarded_option_table(
+        argv,
+        CLAUDE_OPTIONS,
+        reject_names=_PRINT_FLAGS["claude"],
+        skip_unknown=True,
+    ):
+        if step.name is not None:
+            if step.kind is None:
+                unknown_seen = True
             continue
-        if step.name in reject:
-            return False
-        if step.kind is None:
-            unknown_seen = True
-            continue
-        if (
-            step.inline_value is None
-            and step.kind in (_VALUE, _PROMPT)
-            and not step.values
-        ):
+        if step.token == "remote-control":
+            return True
+        if not unknown_seen:
             return False
     return False
 
@@ -733,6 +714,38 @@ def _walk_option_table(
                     values.append(argv[i + 1])
         yield _OptionStep(i, tok, name, inline_value, kind, tuple(values))
         i += 1 + len(values)
+
+
+def _walk_guarded_option_table(
+    argv: list[str],
+    table: dict[str, str],
+    *,
+    reject_names: frozenset[str] = frozenset(),
+    skip_unknown: bool = False,
+) -> Iterator[_OptionStep]:
+    """Walk argv[1:] and stop at the guards shared by subcommand walks.
+
+    `--`, a name in reject_names and a value or prompt option with no value
+    end the walk. An unknown option ends it too unless skip_unknown yields it
+    so the caller can keep looking past the ambiguity.
+    """
+    for step in _walk_option_table(argv, table):
+        if step.token == "--" or (
+            step.name is not None and step.name in reject_names
+        ):
+            return
+        if step.name is not None and step.kind is None:
+            if skip_unknown:
+                yield step
+                continue
+            return
+        if (
+            step.inline_value is None
+            and step.kind in (_VALUE, _PROMPT)
+            and not step.values
+        ):
+            return
+        yield step
 
 
 def prompt_start_index(argv: list[str]) -> int | None:
