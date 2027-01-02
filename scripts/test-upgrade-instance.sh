@@ -3670,6 +3670,35 @@ while IFS='|' read -r what agent mode argv launch; do
     || bad "tui busy $what rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
 done < <(hc_print_job_cases)
 
+echo "== busy check: shared process tree walks keep neighborhood semantics =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from upgrade_snapshot import ProcessTree
+
+tree = ProcessTree([
+    {"host_pid": 10, "pid": 1, "host_ppid": 5},
+    {"host_pid": 11, "pid": 2, "host_ppid": 10},
+    {"host_pid": 12, "pid": 3, "host_ppid": 11},
+    {"host_pid": 20, "pid": 4, "host_ppid": 21},
+    {"host_pid": 21, "pid": 5, "host_ppid": 20},
+])
+assert tree.ancestors_host(12) == [12, 11, 10]
+assert tree.ancestors_host(10) == [10]
+assert set(tree.descendants_host(10)) == {10, 11, 12}
+assert tree.descendants_host(99) == []
+assert tree.neighborhood_host(11) == {10, 11, 12}
+assert tree.neighborhood_pids(11) == {1, 2, 3}
+assert tree.ancestors_host(20) == [20, 21]
+assert tree.descendants_host(20) == [20, 21]
+assert tree.neighborhood_host(99) == set()
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "shared process tree walks keep neighborhood semantics" \
+  || bad "process tree walks: $got"
+
 echo "== busy check: chain stage in hc is busy =="
 init_fixtures
 write_hc_live_fixture t1

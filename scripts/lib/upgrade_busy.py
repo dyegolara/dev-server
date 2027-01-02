@@ -7,7 +7,6 @@ import os
 import re
 import sys
 import time
-from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,7 +27,7 @@ from upgrade_hc_shared import (  # noqa: E402
     status_state,
     terminal_argv,
 )
-from upgrade_snapshot import _pid_int, docker_top_processes  # noqa: E402
+from upgrade_snapshot import ProcessTree, _pid_int, docker_top_processes  # noqa: E402
 
 FREE_HC_STATES = frozenset({"idle", "done"})
 FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
@@ -149,7 +148,7 @@ def _record_stage(
     return None
 
 
-def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
+def _neighborhood_stage(graph: ProcessTree, host_pid: int) -> str | None:
     stages: set[str] = set()
     for host in graph.neighborhood_host(host_pid):
         proc = graph.by_host.get(host)
@@ -172,56 +171,6 @@ def _is_agent_process(proc: dict[str, Any]) -> bool:
     return any(
         basename_cmd([str(arg)]) in AGENTS for arg in argv[:3]
     )
-
-
-class _ProcGraph:
-    def __init__(self, procs: list[dict[str, Any]]):
-        self.procs = procs
-        self.by_host = {p["host_pid"]: p for p in procs}
-        self.children: dict[int, list[int]] = defaultdict(list)
-        for p in procs:
-            ppid = p.get("host_ppid")
-            if ppid is not None:
-                self.children[ppid].append(p["host_pid"])
-
-    def ancestors_host(self, host_pid: int) -> list[int]:
-        out: list[int] = []
-        seen: set[int] = set()
-        current: int | None = host_pid
-        while current is not None and current in self.by_host and current not in seen:
-            seen.add(current)
-            out.append(current)
-            current = self.by_host[current].get("host_ppid")
-        return out
-
-    def descendants_host(self, host_pid: int) -> list[int]:
-        out: list[int] = []
-        seen: set[int] = set()
-        stack = [host_pid]
-        while stack:
-            current = stack.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            if current in self.by_host:
-                out.append(current)
-            for child in self.children.get(current, []):
-                if child not in seen:
-                    stack.append(child)
-        return out
-
-    def neighborhood_host(self, host_pid: int) -> set[int]:
-        return set(self.ancestors_host(host_pid)) | set(self.descendants_host(host_pid))
-
-    def neighborhood_pids(self, host_pid: int) -> set[int]:
-        return {
-            self.by_host[host]["pid"]
-            for host in self.neighborhood_host(host_pid)
-            if host in self.by_host
-        }
-
-    def hosts_pids(self, hosts: set[int]) -> set[int]:
-        return {self.by_host[h]["pid"] for h in hosts if h in self.by_host}
 
 
 def _load_procs() -> list[dict[str, Any]]:
@@ -318,7 +267,7 @@ def _base_terminal_record(addr: str, t: dict[str, Any]) -> dict[str, Any]:
 
 
 def _associated_procs_for_record(
-    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     hosts: set[int] = set()
     pid = record.get("pid")
@@ -338,7 +287,7 @@ def _associated_procs_for_record(
 
 def _records_for_launch(
     records: list[dict[str, Any]],
-    graph: _ProcGraph,
+    graph: ProcessTree,
     host_pid: int,
     paths: set[str],
 ) -> list[dict[str, Any]]:
@@ -368,7 +317,7 @@ def _record_is_chain_launch(record: dict[str, Any]) -> bool:
 
 
 def _launch_rule_busy(
-    graph: _ProcGraph,
+    graph: ProcessTree,
     proc: dict[str, Any],
     records: list[dict[str, Any]],
     proc_root: str,
@@ -416,7 +365,7 @@ def _remote_control_equals_argv(argv: list[str]) -> bool:
 def _remote_control_children_busy(
     record: dict[str, Any],
     assoc_procs: list[dict[str, Any]],
-    graph: _ProcGraph,
+    graph: ProcessTree,
     proc_root: str,
     btime: int | None,
 ) -> bool:
@@ -427,7 +376,7 @@ def _remote_control_children_busy(
     if not rc_hosts and is_remote_control_argv(list(record.get("argv") or [])):
         pid = record.get("pid")
         if pid is not None:
-            for proc in graph.procs:
+            for proc in graph.by_host.values():
                 if proc["pid"] == pid:
                     rc_hosts.add(proc["host_pid"])
     for host in rc_hosts:
@@ -444,7 +393,7 @@ def _remote_control_children_busy(
 
 
 def _launch_procs_for_record(
-    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     pid = record.get("pid")
     paths = record.get("paths") or set()
@@ -474,7 +423,7 @@ def _hc_busy(
     items: list[str] = []
     if procs is None:
         procs = _load_procs()
-    graph = _ProcGraph(procs)
+    graph = ProcessTree(procs)
     proc_root = _proc_root()
     btime = _read_btime(proc_root)
     now_ms = int(time.time() * 1000)
@@ -567,7 +516,7 @@ def _top_chain_busy(
     items: list[str] = []
     if not procs:
         return items
-    graph = _ProcGraph(procs)
+    graph = ProcessTree(procs)
     proc_root = _proc_root()
     btime = _read_btime(proc_root)
     now_ms = int(time.time() * 1000)
