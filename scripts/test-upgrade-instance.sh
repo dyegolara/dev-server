@@ -3719,6 +3719,35 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "bare stage word in argv is free when old at 0 CPU" \
   || bad "bare stage argv free rc=$rc out=$out"
 
+echo "== busy check: an option value does not identify a stage =="
+if python3 - "$DIR" <<'EOPY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from upgrade_busy import _stage_from_argv
+
+cases = [
+    (["claude", "--name", "Run the babysit-pr skill"], None),
+    (["claude", "--append-system-prompt", "Run the babysit-pr skill"], None),
+    (["claude", "--name=Run the babysit-pr skill"], None),
+    (["claude", "--append-system-prompt=Run the babysit-pr skill"], None),
+    (["claude", "--resume", "sess", "Run the babysit-pr skill for this PR"], "babysit-pr"),
+    (["claude", "--resume", "sess", "--add-dir", "/skills/babysit-pr"], "babysit-pr"),
+    (["claude", "--resume", "sess", "--add-dir=/skills/grill-with-spec"], "grill-with-spec"),
+    (["claude", "--resume", "sess", "Do this work first. Later, Run the babysit-pr skill for the PR."], None),
+]
+mismatches = [
+    (argv, have, want)
+    for argv, want in cases
+    for have in [_stage_from_argv(argv)]
+    if have != want
+]
+if mismatches:
+    print("mismatches:", mismatches)
+    sys.exit(1)
+EOPY
+then ok "an option value does not identify a stage"; else bad "option value stage recognition"; fi
+
 echo "== busy check: empty status shell is free, agent and other foregrounds are busy =="
 init_fixtures
 write_hc_live_fixture t1
