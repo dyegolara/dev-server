@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.5
+
+The Settings API reference now documents both the admin and read tokens, the
+stateless MCP endpoint at `POST /mcp`, its tools and how to register the
+server in each agent's MCP client. The Chains reference states that ended
+Stages are ordered by start, the finish time never chooses the current Stage
+and the stalled marker is read for the reported Stage. Warnings are documented
+as recomputed by an options load that can verify them. The `dev-server-api`
+skill carries the same client registration commands.
+
 ## 2.6.4
 
 The upgrade busy check now reports only a turn that is being generated now.

@@ -1,6 +1,6 @@
 ---
 name: dev-server-api
-description: Use when reading or changing this dev-server's Settings or Chains through the Settings API or its MCP endpoint - what can be read, where the read token lives (/run/dev-server/api-read-token), a REST example, an MCP example, and how to register the MCP server in Claude Code or OpenCode. Settings change only when the user asks.
+description: Use when reading or changing this dev-server's Settings or Chains through the Settings API or its MCP endpoint - what can be read, where the read token lives (/run/dev-server/api-read-token), a REST example, an MCP example, and how to register the MCP server in Claude Code, OpenCode, GitHub Copilot CLI, pi or Grok Build. Settings change only when the user asks.
 ---
 
 # Settings API and MCP in this dev-server
@@ -31,7 +31,9 @@ token.
 
 MCP speaks protocol `2026-07-28` (stateless, single JSON responses, no SSE or
 server sessions) and the `initialize` handshake of `2025-11-25` and
-`2025-06-18` for older clients. `POST /mcp` refuses a request with an `Origin`
+`2025-06-18` for older clients; an `initialize` for another version negotiates
+down to `2025-11-25`, and another request with an unsupported version gets
+JSON-RPC error `-32022`. `POST /mcp` refuses a request with an `Origin`
 header with `403` after authentication; `GET /mcp` and `DELETE /mcp` answer
 `405` before authentication and before the `Origin` check.
 
@@ -90,6 +92,28 @@ OpenCode:
 ```bash
 opencode mcp add --global --url http://127.0.0.1:7322/mcp \
   --header "Authorization=Bearer $(cat /run/dev-server/api-read-token)" dev-server
+```
+
+GitHub Copilot CLI:
+
+```bash
+copilot mcp add --transport http \
+  --header "Authorization: Bearer $(cat /run/dev-server/api-read-token)" \
+  dev-server http://127.0.0.1:7322/mcp
+```
+
+pi:
+
+```bash
+pi mcp add dev-server --url http://127.0.0.1:7322/mcp \
+  --header "Authorization=Bearer $(cat /run/dev-server/api-read-token)"
+```
+
+Grok Build (when installed):
+
+```bash
+grok mcp add --transport http dev-server http://127.0.0.1:7322/mcp \
+  --header "Authorization: Bearer $(cat /run/dev-server/api-read-token)"
 ```
 
 Registration stores the read token in the client's config in the volume. That

@@ -9,15 +9,15 @@ local HTTP API; no client is built into the server. The design is recorded in
 
 ### Endpoints
 
-| Method and path | Purpose |
-|---|---|
-| `GET /v1/status` | Version, health, saved and published revisions, and the last hc refresh state |
-| `GET /v1/settings` | Current settings, warnings, and which providers have a key |
-| `PATCH /v1/settings` | Change slots, optionally with an optimistic `revision` |
-| `GET /v1/options` | Catalog: stages, slot positions, agents, providers, models, efforts and modes |
-| `GET /v1/chains` | State of the Chains on this dev-server: Stage, worktree, Slot and preset values |
-| `PUT /v1/keys/{provider}` | Save a provider key: `{"key": "..."}` |
-| `DELETE /v1/keys/{provider}` | Delete a provider key |
+| Method and path | Purpose | Token |
+|---|---|---|
+| `GET /v1/status` | Version, health, saved and published revisions, and the last hc refresh state | read or admin |
+| `GET /v1/settings` | Current settings, warnings, and which providers have a key | read or admin |
+| `PATCH /v1/settings` | Change slots, optionally with an optimistic `revision` | admin |
+| `GET /v1/options` | Catalog: stages, slot positions, agents, providers, models, efforts and modes (`?refresh=true`) | read or admin |
+| `GET /v1/chains` | State of the Chains on this dev-server: Stage, worktree, Slot and preset values (`?all=true`) | read or admin |
+| `PUT /v1/keys/{provider}` | Save a provider key: `{"key": "..."}` | admin |
+| `DELETE /v1/keys/{provider}` | Delete a provider key | admin |
 
 The API speaks in stages and slots, never in `DEV_ENV_*` names. Every stage
 (`GRILL`, `DEV_FLOW`, `IMPLEMENT_SPEC`, `CODE_REVIEW_LOOP`, `CREATE_PR`,
@@ -26,16 +26,30 @@ The API speaks in stages and slots, never in `DEV_ENV_*` names. Every stage
 
 ### Authentication and network
 
-Every request, on every path and method, needs
-`Authorization: Bearer <token>`. A missing or wrong token gets `401` with no
-detail.
+REST routes and `POST /mcp` need `Authorization: Bearer <token>`. A missing or
+wrong token gets `401` with no detail. `GET /mcp` and `DELETE /mcp` answer
+`405` before authentication and before the `Origin` check.
 
-- The token is `DEVSERVER_API_TOKEN` when set in the deploy env. Without it,
-  the first boot generates one and stores it root-only at
-  `/config/.dev-server/api/token` (directory `root:root 0700`, file `0600`),
-  readable over SSH with `sudo cat /config/.dev-server/api/token`. When both
-  exist, the deploy env wins, so rotate the token there.
-- The token never reaches the session env file, the logs or an API response.
+There are two token levels:
+
+- The admin token reads and changes everything. It is `DEVSERVER_API_TOKEN`
+  when set in the deploy env. Without it, the first boot generates one and
+  stores it root-only at `/config/.dev-server/api/token` (directory
+  `root:root 0700`, file `0600`), readable over SSH with
+  `sudo cat /config/.dev-server/api/token`. When both exist, the deploy env
+  wins, so rotate the token there. Its value, location and full access are
+  unchanged from earlier releases.
+- The read token reads every REST `GET` route and every read-only MCP tool. It
+  is `DEVSERVER_API_READ_TOKEN` when set in the deploy env; otherwise the first
+  boot generates one at `/config/.dev-server/api/read-token` (root-only, in the
+  same directory). Every start mirrors the active value to
+  `/run/dev-server/api-read-token`, which the dev user can read. With the read
+  token, changing REST routes answer `403`.
+- Neither token appears in the session env file, the logs or an API response.
+  Equal read and admin tokens are refused at start with a clear message. The
+  read token prevents accidents; it is not a security boundary inside the
+  container. The dev user has `sudo`, so an agent that sets out to read the
+  admin token can.
 - The API always listens on port `7322` inside the container.
   `deploy.sh` publishes it on the host only when `DEVSERVER_API_PORT` is set.
   `DEVSERVER_API_BIND` picks the host address and defaults to `127.0.0.1`;
@@ -51,7 +65,7 @@ real token or key belongs in a command history or a doc.
 
 ```bash
 export DEVSERVER_API=http://127.0.0.1:7322   # placeholder address, e.g. through an SSH tunnel
-export TOKEN=replace-with-your-api-token
+export TOKEN=replace-with-your-api-token     # the read token, or the admin token for changes
 curl -sS -H "Authorization: Bearer $TOKEN" "$DEVSERVER_API/v1/status"
 ```
 
@@ -167,9 +181,11 @@ warning what cannot be checked:
 
 Before refusing a model, the API refreshes the agent's list once so a new
 model is not refused from an old list. Warnings are persisted in the database
-and returned by `GET /v1/settings` until the field changes or is cleared. Any
-value the session env file cannot carry (line break, `#`, trailing backslash,
-or a line that is too long) is refused `422`.
+and returned by `GET /v1/settings` until the field changes, is cleared, or is
+recomputed by an options load that can verify them (`GET /v1/options`); a
+value the list proves wrong becomes a warning naming the problem, and the
+saved values stay. Any value the session env file cannot carry (line break,
+`#`, trailing backslash, or a line that is too long) is refused `422`.
 
 ### Options
 
@@ -294,6 +310,96 @@ curl -sS -X DELETE \
   line) is `422` naming `key`. Saving the same key or deleting a missing key
   keeps the revision.
 
+### MCP
+
+`POST /mcp` is served by the same process on port `7322`, built with Node
+built-ins only: no SDK and no new dependency. The tools call the same functions
+as the REST routes. It implements MCP 2026-07-28 with no sessions, single JSON
+responses and no SSE. It also answers the `initialize` handshake of 2025-11-25
+and 2025-06-18 without a session id; an `initialize` for another version
+negotiates down to `2025-11-25`, while another request with an unsupported
+protocol version gets JSON-RPC error `-32022` listing the supported versions.
+
+`GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the
+`Origin` check. `POST /mcp` authenticates first, then refuses a request
+carrying an `Origin` header with `403`: there is no browser client, and
+comparing `Origin` with `Host` does not stop DNS rebinding.
+
+| Tool | Same as | Token |
+| --- | --- | --- |
+| `get_status` | `GET /v1/status` | read or admin |
+| `list_chains` (`all`) | `GET /v1/chains` | read or admin |
+| `get_settings` | `GET /v1/settings` | read or admin |
+| `get_options` (`refresh`) | `GET /v1/options` | read or admin |
+| `update_settings` | `PATCH /v1/settings`, with optional `revision` | admin |
+
+Each tool has an input schema, a short description and the read-only or
+destructive hint that applies: the four read tools carry
+`annotations.readOnlyHint: true`, and `update_settings` carries
+`annotations.destructiveHint: true`. `list_chains` takes an optional boolean
+`all`; `get_options` takes an optional boolean `refresh`; `update_settings`
+takes an optional non-negative integer `revision` and `stages` with the same
+shape as `PATCH /v1/settings`. For the read token, `tools/list` leaves out
+`update_settings` and a call to it is refused. A refused change is a tool
+result with `isError: true` that names the field in `structuredContent.field`
+and in its text. Provider keys are not available through MCP: `get_settings`
+reports only whether each provider has a key, and keys stay on `PUT` and
+`DELETE /v1/keys/{provider}`. Logs never contain a token, a request body or a
+tool argument.
+
+```bash
+curl -sS -X POST http://127.0.0.1:7322/mcp \
+  -H "Authorization: Bearer $(cat /run/dev-server/api-read-token)" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}'
+```
+
+The image does not edit agent configs to register the server. Run the command
+for the client you use; it writes the server and its read-token header into
+that client's own config. Re-run the command if the read token changes.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user --transport http dev-server http://127.0.0.1:7322/mcp \
+  --header "Authorization: Bearer $(cat /run/dev-server/api-read-token)"
+```
+
+OpenCode:
+
+```bash
+opencode mcp add --global --url http://127.0.0.1:7322/mcp \
+  --header "Authorization=Bearer $(cat /run/dev-server/api-read-token)" dev-server
+```
+
+GitHub Copilot CLI:
+
+```bash
+copilot mcp add --transport http \
+  --header "Authorization: Bearer $(cat /run/dev-server/api-read-token)" \
+  dev-server http://127.0.0.1:7322/mcp
+```
+
+pi:
+
+```bash
+pi mcp add dev-server --url http://127.0.0.1:7322/mcp \
+  --header "Authorization=Bearer $(cat /run/dev-server/api-read-token)"
+```
+
+Grok Build (when installed):
+
+```bash
+grok mcp add --transport http dev-server http://127.0.0.1:7322/mcp \
+  --header "Authorization: Bearer $(cat /run/dev-server/api-read-token)"
+```
+
+The image ships the `dev-server-api` skill with the read token path, the REST
+and MCP examples, the registration commands and when changing settings is
+allowed (only when the user asks). Registration stores the read token in the
+client's config in the volume; that is expected because the read token
+prevents accidents only.
+
 ### Chains
 
 ```bash
@@ -366,14 +472,14 @@ are not reported.
   Chain's first Stage start. For a running Stage, `stageStartedAt` is the
   start time of its launch script process. For an ended Stage, it is the best
   hc timestamp known for that terminal: `created_ms`, or a later `status_ms`
-  when hc reports one. A finished terminal's `finished_ms` only orders ended Stages
-  when choosing the current Stage; it never replaces the Stage start. hc does
-  not record the exact launch time of an ended launch in a reused terminal;
-  when no later `status_ms` exists, `created_ms` is kept, so it can predate
-  that launch. The 7-day window, the newest-first order and the stalled-marker
-  freshness check all use this same corrected Stage start; a fresh marker on
-  a finished terminal still marks it `failed`, while a marker at or before
-  the Stage start is ignored.
+  when hc reports one. Ended Stages are ordered by start when choosing the
+  current Stage; the finish time never chooses the current Stage, and a
+  terminal's `finished_ms` never replaces the Stage start. The stalled marker is read for the reported Stage, so a `failed` Stage does not hide behind an older one.
+  hc does not record the exact launch time of an ended launch in a reused terminal; when no later `status_ms` exists, `created_ms` is kept, so it can predate that launch.
+  The 7-day window, the newest-first order and the stalled-marker freshness
+  check all use this same corrected Stage start; a fresh marker on a finished
+  terminal still marks it `failed`, while a marker at or before the Stage
+  start is ignored.
 - `state` is one of:
   - `working`: the Stage's launch script is running.
   - `waiting_limit`: it is running but waiting for a usage limit to reset;
@@ -443,7 +549,7 @@ are not reported.
 
 - Database: `/config/.dev-server/api/settings.db`. The directory is
   `root:root 0700` and its files (database, journal/side files, generated
-  token) are `0600`. Schema changes run as versioned migrations at start.
+  tokens) are `0600`. Schema changes run as versioned migrations at start.
 - Settings and keys survive a container recreate with the same volume.
 - **The database wins.** When no database exists, the first boot imports
   `DEV_ENV_*` chain variables and provider key variables from the deploy env
@@ -452,7 +558,7 @@ are not reported.
   deleted through the API. Unmanaged deploy values (`GH_TOKEN`,
   `GITHUB_TOKEN`, `GEMINI_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `COPILOT_PROVIDER_*`, `COPILOT_MODEL`, `PI_*`) keep following the deploy
-  env. `DEVSERVER_*` names and the API token never enter the session env
+  env. `DEVSERVER_*` names and the API tokens never enter the session env
   file.
 - **A volume backup now contains provider keys.** They are stored unencrypted
   in the root-only SQLite database because the agents need them in their
@@ -555,6 +661,8 @@ Tests pass these overrides as CLI flags on the process invocation:
   `--session-env-state` (default `/run/dev-server/dev-env-state.json`),
   `--hc-refresh-lock-file` (default `/config/.dev-server/hc-refresh-v2.lock`),
   `--status-file` (default `/run/dev-server/settings-api-status.json`),
+  `--read-token-mirror-file` (default `/run/dev-server/api-read-token`),
+  `--toolchain-file` (default `/etc/dev-server-toolchain`),
   `--models-dev-url` (default `https://models.dev/api.json`),
   `--cache-ttl-ms` (default 24h), `--cli-timeout-ms` (default 10000 ms),
   `--models-dev-timeout-ms` (default 15000 ms), `--max-line` (default 8191),

@@ -25,6 +25,7 @@ settings_test_cleanup_on_exit "$FIX"
 api="$DIR/docs/api.md"
 glossary="$DIR/GLOSSARY.md"
 changelog="$DIR/CHANGELOG.md"
+readme="$DIR/README.md"
 
 section_of() { # <file> <exact heading>
   awk -v heading="$2" '
@@ -48,6 +49,21 @@ if grep -qF '| `GET /v1/chains` |' "$api"; then
 else
   bad "docs/api.md endpoint table lacks GET /v1/chains"
 fi
+for route_line in \
+  '| `GET /v1/status` |' \
+  '| `GET /v1/settings` |' \
+  '| `GET /v1/options` |' \
+  '| `PATCH /v1/settings` |' \
+  '| `PUT /v1/keys/{provider}` |' \
+  '| `DELETE /v1/keys/{provider}` |'; do
+  if grep -qF -- "$route_line" "$api"; then
+    ok "docs/api.md endpoint table lists $route_line"
+  else
+    bad "docs/api.md endpoint table lacks $route_line"
+  fi
+done
+expect "docs/api.md endpoint table marks GET routes read or admin" "$(grep -F '| `GET /v1/status` |' "$api")" '| read or admin |'
+expect "docs/api.md endpoint table marks PATCH admin" "$(grep -F '| `PATCH /v1/settings` |' "$api")" '| admin |'
 
 chains="$(section_of "$api" '### Chains')"
 if [ -n "$chains" ]; then
@@ -95,12 +111,77 @@ expect "Chains section documents the launch script process start time" "$chains"
 expect "Chains section documents ended Stage hc timestamps and created_ms fallback" "$chains" 'created_ms'
 expect "Chains section documents status_ms" "$chains" 'status_ms'
 expect "Chains section documents finished_ms" "$chains" 'finished_ms'
-expect "Chains section says finished_ms only orders ended Stages" "$chains" 'only orders ended Stages'
+expect "Chains section says ended Stages are ordered by start" "$chains" 'Ended Stages are ordered by start'
+expect "Chains section says the finish time never chooses the current Stage" "$chains" 'the finish time never chooses the current Stage'
+expect "Chains section says finished_ms never replaces the Stage start" "$chains" 'never replaces the Stage start'
+expect "Chains section says the stalled marker is read for the reported Stage" "$chains" 'stalled marker is read for the reported Stage'
 expect "Chains section documents reused-terminal created_ms caveat" "$chains" 'reused terminal'
 expect "Chains section documents the first filled position rule" "$chains" 'first filled position'
 expect "Chains section documents hc get only for Stage terminals" "$chains" 'only for Stage terminals'
 expect "Chains section documents the hc refresh lock" "$chains" 'hc refresh lock'
 expect "Chains section documents the cached snapshot while locked" "$chains" 'cached snapshot'
+
+# ---- docs/api.md authentication, warnings, MCP and registration -----------
+auth="$(section_of "$api" '### Authentication and network')"
+flat_auth="$(printf '%s\n' "$auth" | tr '\n' ' ' | tr -s ' ')"
+if [ -n "$auth" ]; then
+  ok "docs/api.md has an Authentication and network section"
+else
+  bad "docs/api.md lacks an Authentication and network section"
+fi
+expect "Authentication section scopes the token rule to REST routes and POST /mcp" "$flat_auth" 'REST routes and `POST /mcp` need `Authorization: Bearer <token>`.'
+expect "Authentication section says GET/DELETE /mcp answer 405 before authentication and Origin" "$flat_auth" '`GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the `Origin` check.'
+expect "Authentication section documents the admin token env var" "$auth" 'DEVSERVER_API_TOKEN'
+expect "Authentication section documents the admin token path" "$auth" '/config/.dev-server/api/token'
+expect "Authentication section documents the read token env var" "$auth" 'DEVSERVER_API_READ_TOKEN'
+expect "Authentication section documents the read token path" "$auth" '/config/.dev-server/api/read-token'
+expect "Authentication section documents the read token mirror" "$auth" '/run/dev-server/api-read-token'
+expect "Authentication section says changing REST routes answer 403 with the read token" "$auth" 'changing REST routes answer `403`'
+expect "Authentication section says equal tokens are refused at start" "$auth" 'Equal read and admin tokens are refused at start'
+expect "Authentication section says tokens stay out of session env, logs and API responses" "$flat_auth" 'Neither token appears in the session env file, the logs or an API response.'
+expect "Authentication section says the read token is not a security boundary" "$auth" 'not a security boundary'
+expect "Authentication section names sudo as the boundary gap" "$auth" 'sudo'
+
+settings="$(section_of "$api" '### Settings')"
+flat_settings="$(printf '%s\n' "$settings" | tr '\n' ' ' | tr -s ' ')"
+expect "Settings section documents warning recompute on options load" "$flat_settings" 'until the field changes, is cleared, or is recomputed by an options load that can verify them'
+expect "Settings section names GET /v1/options as the recompute path" "$flat_settings" '(`GET /v1/options`)'
+
+mcp="$(section_of "$api" '### MCP')"
+flat_mcp="$(printf '%s\n' "$mcp" | tr '\n' ' ' | tr -s ' ')"
+if [ -n "$mcp" ]; then
+  ok "docs/api.md has an MCP section"
+else
+  bad "docs/api.md lacks an MCP section"
+fi
+for token in 'POST /mcp' 'GET /mcp' 'DELETE /mcp' '405' 'Origin' '403' '2026-07-28' '2025-11-25' '2025-06-18' '-32022'; do
+  expect "MCP section documents $token" "$mcp" "$token"
+done
+expect "MCP section says it is built with Node built-ins only" "$flat_mcp" 'built with Node built-ins only'
+expect "MCP section says there is no SDK or new dependency" "$flat_mcp" 'no SDK and no new dependency'
+expect "MCP section says stateless, single JSON responses and no SSE" "$flat_mcp" 'no sessions, single JSON responses and no SSE'
+expect "MCP section scopes GET/DELETE 405 before authentication and Origin" "$flat_mcp" '`GET /mcp` and `DELETE /mcp` answer `405` before authentication and before the `Origin` check.'
+expect "MCP section says POST authenticates then refuses Origin with 403" "$flat_mcp" '`POST /mcp` authenticates first, then refuses a request carrying an `Origin` header with `403`'
+for tool in get_status list_chains get_settings get_options update_settings; do
+  expect "MCP section documents tool $tool" "$mcp" "\`$tool\`"
+done
+expect "MCP section documents readOnlyHint" "$mcp" 'readOnlyHint'
+expect "MCP section documents destructiveHint" "$mcp" 'destructiveHint'
+expect "MCP section says tools/list filters update_settings for the read token" "$mcp" '`tools/list` leaves out'
+expect "MCP section says a refused change is a tool result with isError naming the field" "$flat_mcp" 'A refused change is a tool result with `isError: true` that names the field'
+expect "MCP section says provider keys are not available through MCP" "$mcp" 'Provider keys are not available through MCP'
+expect "MCP section says logs never contain a token, body or tool argument" "$flat_mcp" 'Logs never contain a token, a request body or a tool argument.'
+expect "MCP section gives the Claude Code registration command" "$mcp" 'claude mcp add --scope user --transport http dev-server http://127.0.0.1:7322/mcp'
+expect "MCP section gives the OpenCode registration command" "$mcp" 'opencode mcp add --global --url http://127.0.0.1:7322/mcp'
+expect "MCP section gives the GitHub Copilot CLI registration command" "$mcp" 'copilot mcp add --transport http'
+expect "MCP section gives the pi registration command" "$mcp" 'pi mcp add dev-server --url http://127.0.0.1:7322/mcp'
+expect "MCP section gives the Grok Build registration command" "$mcp" 'grok mcp add --transport http dev-server http://127.0.0.1:7322/mcp'
+expect "MCP section says settings change only when the user asks" "$mcp" 'only when the user asks'
+if grep -qF 'docs/api.md#mcp' "$readme"; then
+  ok "README links to the MCP section"
+else
+  bad "README lacks a link to the MCP section"
+fi
 
 # ---- docs/api.md internal/test overrides chain flags -----------------------
 overrides="$(awk '/^### Internal and test overrides/{inside=1; next} /^##/{inside=0} inside' "$api")"
@@ -179,6 +260,9 @@ expect "CHANGELOG describes GET /v1/chains" "$(cat "$changelog")" 'GET /v1/chain
 # ---- No real fixture secrets, ids or live-instance paths in new docs ------
 license_holder="$(sed -n 's/^Copyright (c) [0-9][0-9][0-9][0-9] //p' "$DIR/LICENSE" | head -n 1)"
 new_docs="$chains
+$auth
+$settings
+$mcp
 $overrides
 $chain_term
 $preset_term
