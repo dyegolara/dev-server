@@ -35,7 +35,7 @@ FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
 THIRTY_MIN_MS = 30 * 60 * 1000
 MS_THRESHOLD = 1e11  # epoch values above this are milliseconds, not seconds
 CPU_SAMPLE_SEC = 0.05
-STAGE_PROMPT_RE = re.compile(r"^Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
+STAGE_PROMPT_RE = re.compile(r"(?:^|\s)Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
 STAGE_TOKEN_RE = re.compile(r"(?:^|[/\\])(babysit-pr|grill-with-spec)(?:[/\\]|$)")
 CHAIN_STAGE_TITLE_RE = re.compile(r"^chain #\d+: (\S+)$")
 CHAIN_STAGE_NAME_RE = re.compile(r"^chain-\d+-(.+)$")
@@ -96,20 +96,9 @@ def _stage_from_argv(argv: list[str]) -> str | None:
     if not argv:
         return None
     args = [str(a) for a in argv[1:]]
-    for arg in args:
-        text = arg.strip().strip("\"'")
-        m = STAGE_PROMPT_RE.match(text)
-        if m:
-            return m.group(1).lower()
-    for i in range(len(args) - 3):
-        toks = [args[i + j].strip("\"'") for j in range(4)]
-        if (
-            toks[0] == "Run"
-            and toks[1] == "the"
-            and toks[3].lower().startswith("skill")
-            and re.fullmatch(r"[A-Za-z0-9_-]+", toks[2])
-        ):
-            return toks[2].lower()
+    m = STAGE_PROMPT_RE.search(" ".join(a.strip().strip("\"'") for a in args))
+    if m:
+        return m.group(1).lower()
     for arg in args:
         texts = [arg]
         if arg.startswith("-") and "=" in arg:
