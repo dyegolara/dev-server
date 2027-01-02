@@ -132,6 +132,13 @@ def _stage_from_argv(argv: list[str]) -> str | None:
     return None
 
 
+def _consensus_stage(stages: set[str]) -> Stage:
+    """The single agreed stage, or no stage when none or conflicting."""
+    if len(stages) == 1:
+        return Stage(next(iter(stages)))
+    return Stage()
+
+
 def _record_stage(
     record: dict[str, Any], assoc_procs: list[dict[str, Any]]
 ) -> Stage:
@@ -147,9 +154,7 @@ def _record_stage(
         stage = _stage_from_argv(argv)
         if stage:
             stages.add(stage)
-    if len(stages) == 1:
-        return Stage(next(iter(stages)))
-    return Stage()
+    return _consensus_stage(stages)
 
 
 def _neighborhood_stage(ctx: ProcessContext, host_pid: int) -> Stage:
@@ -161,9 +166,7 @@ def _neighborhood_stage(ctx: ProcessContext, host_pid: int) -> Stage:
         stage = _stage_from_argv(list(proc.get("argv") or []))
         if stage:
             stages.add(stage)
-    if len(stages) == 1:
-        return Stage(next(iter(stages)))
-    return Stage()
+    return _consensus_stage(stages)
 
 
 def _chain_stage(
@@ -172,11 +175,9 @@ def _chain_stage(
     records: list[dict[str, Any]],
 ) -> Stage:
     """One stage classifier for a chain launch tree: hc records first, else argv."""
-    stages = {r["stage"] for r in records if r["stage"].name}
-    if len(stages) == 1:
-        return next(iter(stages))
+    stages = {r["stage"].name for r in records if r["stage"].name}
     if stages:
-        return Stage()
+        return _consensus_stage(stages)
     for proc in launch_procs:
         stage = _neighborhood_stage(ctx, proc["host_pid"])
         if stage.name:
