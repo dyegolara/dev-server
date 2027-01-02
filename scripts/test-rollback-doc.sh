@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-rollback-doc.sh - exercises the README manual way back.
+# test-rollback-doc.sh - exercises the docs/updating.md manual way back.
 # Runs the documented snippet with fake docker/hc in a temp repo dir.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,11 +15,11 @@ ok()  { echo "PASS: $1"; pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; fail=$((fail+1)); }
 
 section="$(awk '
-  /^\*\*Rollback:\*\*/ { p=1 }
-  p && /^\*\*Never resume/ { exit }
+  /^## Go back to the previous image$/ { p=1 }
+  p && /^## / && !/^## Go back to the previous image$/ { exit }
   p { print }
-' "$DIR/README.md")"
-[ -n "$section" ] && ok "README has a Rollback section" || bad "README has no Rollback section"
+' "$DIR/docs/updating.md")"
+[ -n "$section" ] && ok "docs/updating.md has a Rollback section" || bad "docs/updating.md has no Rollback section"
 printf '%s\n' "$section" | grep -q 'DEVSERVER_IMAGE' && ok "way back names DEVSERVER_IMAGE" \
   || bad "way back does not name DEVSERVER_IMAGE"
 printf '%s\n' "$section" | grep -q 'Settings database' \
@@ -54,8 +54,8 @@ printf '%s' "$flat_section" | grep -q 'DEVSERVER_ACK_UNREVIVABLE' \
   && ok "way back text no longer names WAIT_MAX=0 or exit 10" \
   || bad "way back still names WAIT_MAX=0 or exit 10"
 ! printf '%s\n' "$section" | grep -qi 'after every good build\|after every successful deploy' \
-  && ok "README no longer describes the old per-build prune" \
-  || bad "README still describes the old behavior"
+  && ok "docs/updating.md no longer describes the old per-build prune" \
+  || bad "docs/updating.md still describes the old behavior"
 
 block="$(printf '%s\n' "$section" | awk '
   /^```bash$/ { p=1; next }
@@ -494,7 +494,7 @@ grep -q '^| 2 |' "$adr" \
   && ok "ADR-0021 documents exit 2 and 13, the ack rule, order and exit 40 rule" \
   || bad "ADR-0021 lacks part of the approved-plan contract"
 
-echo "== README and CHANGELOG document the current release and the approved-plan flow =="
+echo "== docs/upgrade-reference.md and CHANGELOG document the current release and the approved-plan flow =="
 version="$(tr -d '[:space:]' < "$DIR/VERSION")"
 if printf '2.4.0\n%s\n' "$version" | sort -V -C; then
   ok "VERSION is 2.4.0 or later"
@@ -509,10 +509,10 @@ release_notes="$(awk -v heading="## $version" '
 ' "$DIR/CHANGELOG.md")"
 [ "$top_heading" = "## $version" ] \
   && [ -n "$(printf '%s\n' "$release_notes" | tr -d '[:space:]')" ] \
-  && grep -q -- '--approved-plan' "$DIR/README.md" \
-  && grep -q 'approved losses' "$DIR/README.md" \
-  && grep -q 'exit 13' "$DIR/README.md" \
-  && ok "VERSION matches the top CHANGELOG section and README documents the approved plan" \
+  && grep -q -- '--approved-plan' "$DIR/docs/upgrade-reference.md" \
+  && grep -q 'approved losses' "$DIR/docs/upgrade-reference.md" \
+  && grep -q 'exit 13' "$DIR/docs/upgrade-reference.md" \
+  && ok "VERSION matches the top CHANGELOG section and docs/upgrade-reference.md documents the approved plan" \
   || bad "current release docs missing (version=$version, top='$top_heading')"
 
 echo

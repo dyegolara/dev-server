@@ -3,7 +3,7 @@
 # Fixtures never touch the real daemon: every case builds a fake bin dir.
 # Skips the Makefile build and version-guard cases when make is not installed.
 # That skip is accepted on purpose: the repo checks must also
-# run inside the image, which has no make, so reverting it would break them.
+# run on a host without make, so reverting it would break them there.
 # ADR-0013 records the suite's shape: the runner, this skip and the helpers.
 set -u
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -712,13 +712,13 @@ grep -q 'DEVSERVER_DNS' "$DIR/.env.example" \
   && grep -q 'docker-compose.yml' "$DIR/.env.example" \
   && ok ".env.example says which DNS variable deploy.sh and compose read" \
   || bad ".env.example does not document the deploy/compose DNS variables"
-grep -q 'DEVSERVER_DNS' "$DIR/README.md" \
-  && grep -q 'DEVSERVER_DNS_PRIMARY' "$DIR/README.md" \
-  && grep -q 'DEVSERVER_DNS_SECONDARY' "$DIR/README.md" \
-  && grep -q 'deploy.sh' "$DIR/README.md" \
-  && grep -q 'docker-compose.yml' "$DIR/README.md" \
-  && ok "README says which DNS variable deploy.sh and compose read" \
-  || bad "README does not document the deploy/compose DNS variables"
+grep -q 'DEVSERVER_DNS' "$DIR/docs/install.md" \
+  && grep -q 'DEVSERVER_DNS_PRIMARY' "$DIR/docs/install.md" \
+  && grep -q 'DEVSERVER_DNS_SECONDARY' "$DIR/docs/install.md" \
+  && grep -q 'deploy.sh' "$DIR/docs/install.md" \
+  && grep -q 'docker-compose.yml' "$DIR/docs/install.md" \
+  && ok "docs/install.md says which DNS variable deploy.sh and compose read" \
+  || bad "docs/install.md does not document the deploy/compose DNS variables"
 
 [ ! -e "$DIR/docker/dev-env-sync.sh" ] \
   && ok "docker/dev-env-sync.sh is deleted" \

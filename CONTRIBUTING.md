@@ -1,0 +1,43 @@
+# Contribute to dev-server
+
+## Run local checks
+
+Run the checks for your change from the repository root:
+
+```bash
+./scripts/check-consistency.sh   # copied lists and runtime paths still agree
+./scripts/test-all.sh            # every shell and unit check (no Docker daemon)
+make test                        # same as test-all, on a host with make
+```
+
+`scripts/test-all.sh` runs every top-level `scripts/test-*.sh` script in sorted order, then `scripts/check-consistency.sh`. It exits non-zero when a check fails. Each script still runs alone. The suite needs no Docker daemon and no image build. [ADR-0013](docs/adr/0013-shell-check-suite-shape.md) records the suite's shape: the runner, the make-less skip and the per-script helpers.
+
+Local checks use `make`, `node`, `jq`, `python3` and PostgreSQL binaries when those tools are installed. A check that needs a missing host tool prints a named `SKIP` line. On a host without `make`, the Makefile build and version-guard cases skip. A host without PostgreSQL skips the cluster-lifecycle cases. A host with port 5432 already occupied skips the four lifecycle groups that name "host 5432 is occupied". Without `node` or `jq`, the node-backed checks skip. Without `python3`, the documentation link and script check skips. Without passwordless `sudo`, the update-continuity root cases skip. Without a Docker daemon, the hc doctor Docker build case skips. Each skip names what is missing.
+
+CI runs the full suite and the other required jobs. See [Pass CI checks](#pass-ci-checks).
+
+## Pass CI checks
+
+CI runs on GitHub-hosted runners. Every pull request must pass three jobs:
+
+- `test-all` builds the image with `make build IMAGE_TAG="$(cat VERSION)"` and runs `scripts/test-all.sh` with Docker available. A full run takes about 35 to 45 minutes, mostly the image build.
+- `version-bumped` fails when `VERSION` did not change against the base commit or `CHANGELOG.md` has no `## <new-version>` section.
+- `leak-check` runs the `scripts/leak-check.sh` checker from the base commit against the repository.
+
+The `leak-check` workflow also runs on pushes to `main`.
+
+## Bump the version
+
+Every pull request must bump `VERSION` with semver and add a matching `## <new-version>` section at the top of `CHANGELOG.md`. A bug fix bumps the patch version, a new feature bumps the minor version, and a breaking change bumps the major version. The `version-bumped` job enforces both files. Follow [docs/VERSIONING.md](docs/VERSIONING.md) for the full policy and the release tag step.
+
+## Open an outside pull request
+
+Outside contributions are welcome as pull requests. The repository is configured to wait for the maintainer's approval before a workflow run from an outside contributor starts. After approval, the `test-all`, `version-bumped` and `leak-check` jobs run on the pull request. Every pull request must pass all three and include the `VERSION` and `CHANGELOG.md` update described in [Bump the version](#bump-the-version).
+
+## Keep public text clean
+
+Issues, pull requests, comments, commit messages and CI logs are public. Do not include house data, host names, private IPs, home paths, tokens or session IDs in them. The same applies to repository files. The leak check covers repository files. Keep the same rule in every public message. Keep `.env*` files and `secrets/` out of git. `.gitignore` excludes both.
+
+## Use internal test overrides
+
+The settings API, its boot writer and its supervisor have no test-only environment seams. Tests pass overrides as CLI flags or fixture paths instead. See [Internal and test overrides](docs/api.md#internal-and-test-overrides).

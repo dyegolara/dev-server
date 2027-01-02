@@ -68,7 +68,7 @@ fi
 # internal test-seam names: the seam registry's TEST_SEAM_ENV_KEYS is the single
 # source and docker/seam-clearing.sh is the generated boot-clearing artifact.
 # Regenerate and compare (lockfile-style freshness); nothing parses entrypoint
-# bash or README (ADR-0022 decision 2).
+# bash or docs/api.md (ADR-0022 decision 2).
 seam_pin_skipped=0
 if command -v node >/dev/null 2>&1; then
   generated_seams="$(mktemp)"
@@ -107,11 +107,11 @@ require_code_named() { # <label> <function name> <file...>: non-comment calls
   done
 }
 
-# the headless-chromium command is mirrored by the README, the browser skill
+# the headless-chromium command is mirrored by docs/tools.md, the browser skill
 # and the payload's smoke; a comment cannot hold three copies in sync
 chromium_cmd='chromium --headless --no-sandbox --disable-gpu --dump-dom about:blank'
 require_named "chromium smoke command" "$chromium_cmd" \
-  README.md docker/skill-packs/dev-server-browsers/SKILL.md docker/doctor.sh
+  docs/tools.md docker/skill-packs/dev-server-browsers/SKILL.md docker/doctor.sh
 
 # agent-browser's executable path is named by the login profile (producer) and
 # the browser skill (what agents are told); a rename would leave the skill
@@ -162,8 +162,8 @@ require_named "postgres data path" '.dev-server/postgres' \
   entrypoint.sh docker/doctor.sh docker/skill-packs/dev-server-environment/SKILL.md
 
 # the documented pg_ctl start/status/stop block is copied into the three
-# agent-facing documents on purpose (each must be usable on its own); keep the
-# copies in sync so a port or log-path change cannot land in only one of them
+# documents on purpose (each must be usable on its own); keep the copies in
+# sync so a port or log-path change cannot land in only one of them
 postgres_cmds=(
   'PGDATA=/config/.dev-server/postgres'
   '/usr/lib/postgresql/*/bin/pg_ctl -D "$PGDATA" -l /config/.dev-server/logs/postgres.log start'
@@ -172,7 +172,7 @@ postgres_cmds=(
 )
 for cmd in "${postgres_cmds[@]}"; do
   require_named "postgres pg_ctl command '$cmd'" "$cmd" \
-    README.md docker/environment-AGENTS.md docker/skill-packs/dev-server-environment/SKILL.md
+    docs/tools.md docker/environment-AGENTS.md docker/skill-packs/dev-server-environment/SKILL.md
 done
 
 # the versioned-bin resolution is copied into the image build's pg_bin
@@ -186,14 +186,14 @@ require_named "postgres versioned-bin resolution (build)" \
 require_named "postgres versioned-bin resolution (postgres library)" \
   'ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1 || true' docker/postgres.sh
 
-# doctor's check list is stated in three facing documents (README, GLOSSARY,
-# environment skill). The glossary heads its run with the defined term
+# doctor's check list is stated in three facing documents (docs/tools.md,
+# GLOSSARY, environment skill). The glossary heads its run with the defined term
 # "Kepler-for-dev-server install", so pin the shared run from the permissions
 # check onward: from there the checks are one list, and a check added, removed
 # or renamed in one copy alone must fail here instead of drifting silently
 doctor_checks='install/update/run/read permissions, npm prefix, managed keys, browser stack, UI tooling, local Postgres, environment `AGENTS.md` delivery, skill commands, injected keys, git tuning, hc on PATH, settings database, inherited-fd refresh lock'
 require_named "doctor check list" "$doctor_checks" \
-  README.md GLOSSARY.md docker/skill-packs/dev-server-environment/SKILL.md
+  docs/tools.md GLOSSARY.md docker/skill-packs/dev-server-environment/SKILL.md
 
 # the skill-command registry path is named by the build (producer) and the
 # entrypoint (consumer); a rename on one side silently drops the ACP bridge
@@ -203,7 +203,7 @@ require_named "skill-command registry path" '/opt/dev-server-skill-commands.json
 # the command-shaped id rule is hand-copied into four facing documents;
 # pin the case-insensitive half so no copy can drop it
 require_named "skill-command eligibility case-insensitive qualifier" 'case-insensitive' \
-  README.md GLOSSARY.md docker/environment-AGENTS.md \
+  docs/tools.md GLOSSARY.md docker/environment-AGENTS.md \
   docker/skill-packs/dev-server-environment/SKILL.md
 
 # the environment AGENTS.md is named by the writer (entrypoint), the reader
@@ -445,5 +445,5 @@ seam_pin_summary="internal test seams in sync (seams registry, generated clearin
 if [ "$seam_pin_skipped" -eq 1 ]; then
   seam_pin_summary="internal test-seam clearing artifact freshness skipped (node not installed)"
 fi
-[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (README, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); api skill and settings API paths in sync (build, doctor, environment skill, runtime, skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, README, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (README, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (README, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
+[ "$status" -eq 0 ] && echo "check-consistency: injected-key whitelist in sync (entrypoint, compose, env example); chromium smoke command in sync (docs/tools.md, skill, payload); agent-browser executable path in sync (profile, browser skill); maestro skill in sync (build, doctor, environment skill); api skill and settings API paths in sync (build, doctor, environment skill, runtime, skill); chromium container flags path in sync (build, pitfalls); path-mirror record in sync (payload, entrypoint, skill); postgres data path and pg_ctl commands in sync (entrypoint, doctor, skill, docs/tools.md, environment AGENTS.md); postgres versioned-bin resolution in sync (build, postgres library); doctor check-list shared run in sync (docs/tools.md, glossary, skill); environment AGENTS.md runtime path and source path in sync (entrypoint, doctor, skill, build); skill-pack walk library in sync (build, entrypoint, doctor); environment-contract library in sync (build, entrypoint, doctor); postgres library in sync (build, entrypoint, doctor, hc core snapshot refresh, revive launch); skill-command merge library in sync (build, entrypoint); skill-command registry and record in sync (build, entrypoint, doctor, skill); skill-command eligibility case-insensitive qualifier in sync (docs/tools.md, glossary, environment AGENTS.md, skill); session-env validation copy removed with the deploy-only writer; agent install converged (deploy == Kepler); $provider_pin_summary; $seam_pin_summary"
 exit $status
