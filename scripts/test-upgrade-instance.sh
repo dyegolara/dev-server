@@ -4196,6 +4196,82 @@ if mismatches:
 EOPY
 then ok "numeric and ISO timestamps parse to the same ms"; else bad "timestamp parsing"; fi
 
+echo "== busy check: process context reads the graph, proc root and boot time once =="
+if python3 - "$DIR" <<'EOPY'
+import os
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+import upgrade_busy
+import upgrade_plan
+
+with tempfile.TemporaryDirectory() as tmp:
+    proc = os.path.join(tmp, "proc")
+    os.makedirs(proc)
+    with open(os.path.join(proc, "stat"), "w", encoding="utf-8") as f:
+        f.write("btime 1000000000\n")
+    top = os.path.join(tmp, "top")
+    with open(top, "w", encoding="utf-8") as f:
+        f.write("PID PPID ARGS\n1 0 /sbin/init\n")
+    gets = os.path.join(tmp, "gets.json")
+    with open(gets, "w", encoding="utf-8") as f:
+        f.write("{}")
+    os.environ.update(
+        UPGRADE_HOST_PROC=proc,
+        UPGRADE_DOCKER_TOP_FILE=top,
+        UPGRADE_HC_GETS_FILE=gets,
+        UPGRADE_KEPLER_FILE="",
+        UPGRADE_BUSY_HC_ERROR="",
+        UPGRADE_BUSY_TOP_ERROR="",
+        UPGRADE_BUSY_KEPLER="none",
+        UPGRADE_BUSY_KEPLER_ERROR="",
+    )
+
+    counts = {"procs": 0, "graph": 0, "proc_root": 0, "btime": 0}
+    real_top = upgrade_busy.docker_top_processes
+    real_tree = upgrade_busy.ProcessTree
+    real_root = upgrade_busy._proc_root
+    real_btime = upgrade_busy._read_btime
+
+    def counting_top():
+        counts["procs"] += 1
+        return real_top()
+
+    def counting_tree(procs):
+        counts["graph"] += 1
+        return real_tree(procs)
+
+    def counting_root():
+        counts["proc_root"] += 1
+        return real_root()
+
+    def counting_btime(root):
+        counts["btime"] += 1
+        return real_btime(root)
+
+    upgrade_busy.docker_top_processes = counting_top
+    upgrade_plan.docker_top_processes = counting_top
+    upgrade_busy.ProcessTree = counting_tree
+    upgrade_busy._proc_root = counting_root
+    upgrade_busy._read_btime = counting_btime
+
+    def check(label, run):
+        for key in counts:
+            counts[key] = 0
+        if run():
+            print(label, "check unexpectedly busy")
+            sys.exit(1)
+        if any(count != 1 for count in counts.values()):
+            print(label, "reads not once per check:", counts)
+            sys.exit(1)
+
+    check("main", upgrade_busy.main)
+    check("plan", lambda: upgrade_plan._busy_lines([]))
+EOPY
+then ok "process context reads the graph, proc root and boot time once per check"; else bad "process context read once"; fi
+
 echo "== busy check: an unresponsive running kepler-server is busy =="
 for body in '' '{"error":"not a list"}' 'not json'; do
   init_fixtures
