@@ -31,6 +31,8 @@ from upgrade_contract import (  # noqa: E402
 from upgrade_busy import (  # noqa: E402
     _hc_busy,
     _kepler_busy,
+    _process_context,
+    _read_docker_top,
     _top_chain_busy,
 )
 from upgrade_hc_shared import (  # noqa: E402
@@ -201,6 +203,9 @@ def _parse_unknown(path: str) -> list[dict[str, str]]:
 
 def _busy_lines(unknown: list[dict[str, str]]) -> list[str]:
     items: list[str] = []
+    procs, top_failure = _read_docker_top()
+    top_failed = top_failure is not None
+    ctx = _process_context(procs)
     hc_unknown = [u for u in unknown if u["part"] == SOURCE_HC]
     for u in hc_unknown:
         if u["cause"] == "hc core down":
@@ -223,18 +228,18 @@ def _busy_lines(unknown: list[dict[str, str]]) -> list[str]:
             if not (isinstance(t, dict) and t.get("state") == "finished")
         }
         try:
-            hc_items, chain_terminals = _hc_busy(gets)
+            hc_items, chain_terminals = _hc_busy(gets, ctx)
             items.extend(hc_items)
         except Exception:  # noqa: BLE001 - unreadable state is busy
             chain_terminals = []
             items.append("busy: hc read failed")
     else:
         chain_terminals = []
-    if any(u["part"] == "docker top" for u in unknown):
+    if any(u["part"] == "docker top" for u in unknown) or top_failed:
         items.append("busy: docker top failed")
     else:
         try:
-            items.extend(_top_chain_busy(docker_top_processes(), chain_terminals))
+            items.extend(_top_chain_busy(ctx, chain_terminals))
         except Exception:  # noqa: BLE001 - unreadable top is busy
             items.append("busy: docker top failed")
     kepler_unknown = [u for u in unknown if u["part"] == SOURCE_KEPLER]
