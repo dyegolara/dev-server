@@ -117,6 +117,14 @@ if [ -f "$SKILL" ]; then
     "OpenCode registration carries the read token header"
   has "$SKILL" '--header "Authorization: Bearer $(cat /run/dev-server/api-read-token)"' \
     "Claude Code registration carries the read token header"
+  has "$SKILL" 'copilot mcp add --transport http' \
+    "skill gives the GitHub Copilot CLI registration command"
+  has "$SKILL" 'pi mcp add dev-server --url http://127.0.0.1:7322/mcp' \
+    "skill gives the pi registration command"
+  has "$SKILL" 'grok mcp add --transport http dev-server http://127.0.0.1:7322/mcp' \
+    "skill gives the Grok Build registration command"
+  has "$SKILL" 'negotiates' \
+    "skill documents legacy initialize version negotiation"
 fi
 
 echo "== build, doctor, consistency and command checks cover the skill =="

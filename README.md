@@ -2,7 +2,7 @@
 
 # dev-server
 
-[![test-all workflow status](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version 2.6.3](https://img.shields.io/badge/version-2.6.3-blue.svg)](VERSION) [![MIT license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
+[![test-all workflow status](https://img.shields.io/github/actions/workflow/status/dyegolara/dev-server/test.yml?label=test-all)](https://github.com/dyegolara/dev-server/actions/workflows/test.yml) [![version 2.6.5](https://img.shields.io/badge/version-2.6.5-blue.svg)](VERSION) [![MIT license](https://img.shields.io/github/license/dyegolara/dev-server?label=license)](LICENSE)
 
 A remote development machine for coding agents, in one Docker container.
 
@@ -103,6 +103,7 @@ An update ends the running processes. `scripts/upgrade-instance.sh` first lists 
 ## Settings API
 
 Each dev-server has an HTTP API that stores which agent and model runs each step of an automated workflow, together with the provider keys. It also reports the state of those workflows. You do not need it to use the machine over SSH. See the [API reference](docs/api.md).
+It also serves [MCP](docs/api.md#mcp) at `POST /mcp` with a read token.
 
 ## Documentation
 
