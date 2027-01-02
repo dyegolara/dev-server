@@ -995,6 +995,65 @@ while IFS='|' read -r what agent mode argv launch; do
     || bad "snapshot mode $what want=$mode got=$got: $j"
 done < <(hc_print_job_cases)
 
+echo "== option-table walk: remote-control and print-job argv shapes =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import upgrade_hc_shared as h
+
+remote_control = [
+    (["claude", "remote-control"], True),
+    (["claude", "--model", "opus", "remote-control"], True),
+    (["claude", "--model=opus", "remote-control"], True),
+    (["claude", "--debug", "remote-control"], False),
+    (["claude", "--debug", "x", "remote-control"], True),
+    (["claude", "--add-dir", "/a", "/b", "--model", "opus", "remote-control"], True),
+    (["claude", "--add-dir", "remote-control"], False),
+    (["claude", "--resume", "id", "remote-control"], True),
+    (["claude", "--", "remote-control"], False),
+    (["claude", "--unknown", "remote-control"], False),
+    (["claude", "--model", "remote-control"], False),
+    (["claude", "--model"], False),
+    (["grok", "remote-control"], False),
+]
+for argv, want in remote_control:
+    got = h.is_remote_control_argv(argv)
+    assert got is want, ("remote-control", argv, got, want)
+
+print_job = [
+    (["claude", "-p", "hi"], True),
+    (["claude", "--", "-p"], False),
+    (["claude", "--model", "-p", "hi"], False),
+    (["claude", "--model=-p"], False),
+    (["claude", "--add-dir", "-p", "hi"], True),
+    (["grok", "--prompt-file=/p"], True),
+    (["grok", "--rules", "--single", "fix"], False),
+    (["opencode", "--standalone", "run", "hi"], True),
+    (["opencode", "--server", "run", "hi"], False),
+    (["opencode", "--", "run", "hi"], False),
+    (["pi", "--model", "-p", "hi"], False),
+    (["pi", "-p", "hi"], True),
+]
+for argv, want in print_job:
+    got = h.is_print_job(argv)
+    assert got is want, ("print job", argv, got, want)
+
+resume = [
+    (["claude", "--session-id", "-r", "abc"], "abc"),
+    (["claude", "--model", "--resume", "s1"], None),
+    (["grok", "--prompt-file", "--resume", "s1"], None),
+    (["claude", "--resume", "s1", "--", "--session-id", "abc"], "s1"),
+]
+for argv, want in resume:
+    got = h.parse_resume(argv)
+    assert got == want, ("resume", argv, got, want)
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "option-table walk keeps remote-control, print-job and resume parsing" \
+  || bad "option-table walk: $got"
+
 echo "== hc agent with a different host pid is counted once =="
 init_fixtures
 printf '%s\n' 'PID ARGS' '4123456 claude --resume sess-abc-1' >"$FIX/fixtures/docker-top.txt"
