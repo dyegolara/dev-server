@@ -585,29 +585,22 @@ map_pid() {
   printf 'Name:\tagent\nPid:\t%s\nNSpid:\t%s\t%s\n' "$1" "$1" "$2" >"$FIX/proc/$1/status"
 }
 
+# proc_stat_line HOST STATE CPU_TICKS START_TICKS: one /proc/HOST/stat line.
+proc_stat_line() {
+  printf '%s (fixture) %s 1 1 1 1 0 -1 0 0 0 0 %s 0 0 0 20 0 0 0 %s 0\n' \
+    "$1" "$2" "$3" "$4"
+}
+
 # write_proc_stat HOST CPU_TICKS AGE_SECONDS [STATE]: fake /proc/HOST/stat
 # with process STATE (default S), utime CPU_TICKS, a start time AGE_SECONDS
 # ago, and the shared /proc/stat btime.
 write_proc_stat() {
-  python3 - "$FIX/proc" "$1" "$2" "$3" "${4:-S}" <<'PY'
-import pathlib
-import sys
-import time
-
-root, host, cpu, age, state = sys.argv[1:]
-btime = 1000000000
-ticks = (int(time.time()) - int(age) - btime) * 100
-if ticks < 0:
-    ticks = 0
-rest = [
-    state, "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
-    str(int(cpu)), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
-]
-p = pathlib.Path(root, host)
-p.mkdir(parents=True, exist_ok=True)
-(p / "stat").write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
-pathlib.Path(root, "stat").write_text(f"btime {btime}\n")
-PY
+  local host="$1" cpu="$2" age="$3" state="${4:-S}" btime=1000000000
+  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
+  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  mkdir -p "$FIX/proc/$host"
+  proc_stat_line "$host" "$state" "$cpu" "$ticks" >"$FIX/proc/$host/stat"
+  printf 'btime %s\n' "$btime" >"$FIX/proc/stat"
 }
 
 # start_proc_stat_growth HOST CPU_TICKS AGE_SECONDS: keep increasing utime in
@@ -615,26 +608,17 @@ PY
 PROC_GROWTH_PIDS=""
 start_proc_stat_growth() {
   write_proc_stat "$1" "$2" "$3"
-  python3 - "$FIX/proc/$1/stat" "$FIX/proc/$1/stat.stop" "$1" "$2" "$3" <<'PY' &
-import pathlib
-import sys
-import time
-
-stat_path, stop_path, host, cpu, age = sys.argv[1:]
-btime = 1000000000
-ticks = max(0, (int(time.time()) - int(age) - btime) * 100)
-cpu = int(cpu)
-p = pathlib.Path(stat_path)
-stop = pathlib.Path(stop_path)
-while not stop.exists():
-    rest = [
-        "S", "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
-        str(cpu), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
-    ]
-    p.write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
-    cpu += 1
-    time.sleep(0.005)
-PY
+  local host="$1" cpu="$2" age="$3" btime=1000000000
+  local ticks=$(( ($(date +%s) - age - btime) * 100 ))
+  if [ "$ticks" -lt 0 ]; then ticks=0; fi
+  (
+    local stop="$FIX/proc/$host/stat.stop"
+    while [ ! -e "$stop" ]; do
+      proc_stat_line "$host" S "$cpu" "$ticks" >"$FIX/proc/$host/stat"
+      cpu=$((cpu + 1))
+      sleep 0.005
+    done
+  ) &
   PROC_GROWTH_PIDS="$PROC_GROWTH_PIDS $!"
 }
 
@@ -994,6 +978,65 @@ while IFS='|' read -r what agent mode argv launch; do
     && ok "snapshot mode $mode: $what" \
     || bad "snapshot mode $what want=$mode got=$got: $j"
 done < <(hc_print_job_cases)
+
+echo "== option-table walk: remote-control and print-job argv shapes =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import upgrade_hc_shared as h
+
+remote_control = [
+    (["claude", "remote-control"], True),
+    (["claude", "--model", "opus", "remote-control"], True),
+    (["claude", "--model=opus", "remote-control"], True),
+    (["claude", "--debug", "remote-control"], False),
+    (["claude", "--debug", "x", "remote-control"], True),
+    (["claude", "--add-dir", "/a", "/b", "--model", "opus", "remote-control"], True),
+    (["claude", "--add-dir", "remote-control"], False),
+    (["claude", "--resume", "id", "remote-control"], True),
+    (["claude", "--", "remote-control"], False),
+    (["claude", "--unknown", "remote-control"], False),
+    (["claude", "--model", "remote-control"], False),
+    (["claude", "--model"], False),
+    (["grok", "remote-control"], False),
+]
+for argv, want in remote_control:
+    got = h.is_remote_control_argv(argv)
+    assert got is want, ("remote-control", argv, got, want)
+
+print_job = [
+    (["claude", "-p", "hi"], True),
+    (["claude", "--", "-p"], False),
+    (["claude", "--model", "-p", "hi"], False),
+    (["claude", "--model=-p"], False),
+    (["claude", "--add-dir", "-p", "hi"], True),
+    (["grok", "--prompt-file=/p"], True),
+    (["grok", "--rules", "--single", "fix"], False),
+    (["opencode", "--standalone", "run", "hi"], True),
+    (["opencode", "--server", "run", "hi"], False),
+    (["opencode", "--", "run", "hi"], False),
+    (["pi", "--model", "-p", "hi"], False),
+    (["pi", "-p", "hi"], True),
+]
+for argv, want in print_job:
+    got = h.is_print_job(argv)
+    assert got is want, ("print job", argv, got, want)
+
+resume = [
+    (["claude", "--session-id", "-r", "abc"], "abc"),
+    (["claude", "--model", "--resume", "s1"], None),
+    (["grok", "--prompt-file", "--resume", "s1"], None),
+    (["claude", "--resume", "s1", "--", "--session-id", "abc"], "s1"),
+]
+for argv, want in resume:
+    got = h.parse_resume(argv)
+    assert got == want, ("resume", argv, got, want)
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "option-table walk keeps remote-control, print-job and resume parsing" \
+  || bad "option-table walk: $got"
 
 echo "== hc agent with a different host pid is counted once =="
 init_fixtures
@@ -3439,6 +3482,68 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "babysit-pr launcher prompt under launch.sh is not busy" \
   || bad "babysit prompt rc=$rc out=$out"
 
+echo "== busy check: babysit-pr started from Kepler with an explicit skill path is not busy =="
+for bs_path_argv in "--add-dir /skills/babysit-pr" "--add-dir=/skills/babysit-pr"; do
+  init_fixtures
+  write_hc_live_fixture
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100300 4100001 501
+    hc_descendant_top_row 4100301 4100300 claude --resume sess-kbs $bs_path_argv
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100300 300; map_pid 4100301 301
+  write_proc_stat 4100301 7 300
+  write_record_deploy
+  rc=0
+  out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+    run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && ok "babysit-pr started from Kepler with an explicit skill path is not busy ($bs_path_argv)" \
+    || bad "kepler babysit path $bs_path_argv rc=$rc out=$out"
+done
+
+echo "== busy check: a bare stage word in argv does not identify a stage =="
+for stage_argv in \
+  "claude --resume s do this - babysit-pr later" \
+  "claude --name babysit-pr" \
+  "claude --name=babysit-pr" \
+  "claude --add-dir babysit-pr"; do
+  init_fixtures
+  write_hc_live_fixture
+  {
+    hc_top_header
+    hc_chain_launch_top_row 4100100 4100001 501
+    hc_descendant_top_row 4100101 4100100 $stage_argv
+  } >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100100 100; map_pid 4100101 101
+  write_proc_stat 4100101 0 60
+  write_record_deploy
+  rc=0
+  out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+  [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+    && echo "$out" | grep -q 'busy: process 100: chain stage running' \
+    && ok "bare stage word in argv stays busy under the launch.sh rule ($stage_argv)" \
+    || bad "bare stage argv $stage_argv rc=$rc out=$out"
+done
+
+echo "== busy check: a bare stage word in argv follows the launch.sh free rule =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100100 4100001 501
+  hc_descendant_top_row 4100101 4100100 claude --name babysit-pr
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100100 100; map_pid 4100101 101
+write_proc_stat 4100101 0 2400
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "bare stage word in argv is free when old at 0 CPU" \
+  || bad "bare stage argv free rc=$rc out=$out"
+
 echo "== busy check: empty status shell is free, agent and other foregrounds are busy =="
 init_fixtures
 write_hc_live_fixture t1
@@ -3679,6 +3784,35 @@ while IFS='|' read -r what agent mode argv launch; do
     && ok "print-looking TUI row is not busy as a print job: $what" \
     || bad "tui busy $what rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
 done < <(hc_print_job_cases)
+
+echo "== busy check: shared process tree walks keep neighborhood semantics =="
+got="$(python3 - "$DIR/scripts/lib" <<'PY' 2>&1
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from upgrade_snapshot import ProcessTree
+
+tree = ProcessTree([
+    {"host_pid": 10, "pid": 1, "host_ppid": 5},
+    {"host_pid": 11, "pid": 2, "host_ppid": 10},
+    {"host_pid": 12, "pid": 3, "host_ppid": 11},
+    {"host_pid": 20, "pid": 4, "host_ppid": 21},
+    {"host_pid": 21, "pid": 5, "host_ppid": 20},
+])
+assert tree.ancestors_host(12) == [12, 11, 10]
+assert tree.ancestors_host(10) == [10]
+assert set(tree.descendants_host(10)) == {10, 11, 12}
+assert tree.descendants_host(99) == []
+assert tree.neighborhood_host(11) == {10, 11, 12}
+assert tree.neighborhood_pids(11) == {1, 2, 3}
+assert tree.ancestors_host(20) == [20, 21]
+assert tree.descendants_host(20) == [20, 21]
+assert tree.neighborhood_host(99) == set()
+print("ok")
+PY
+)" && [ "$got" = "ok" ] \
+  && ok "shared process tree walks keep neighborhood semantics" \
+  || bad "process tree walks: $got"
 
 echo "== busy check: chain stage in hc is busy =="
 init_fixtures
@@ -3966,6 +4100,45 @@ for kcase in busy sent-later free received-later free-old-active busy-recent-act
       ;;
   esac
 done
+
+echo "== busy check: numeric and ISO timestamps share one parsing path =="
+if python3 - "$DIR" <<'EOPY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from upgrade_busy import _parse_time_ms as p
+
+iso_ms = 1767312000000
+cases = [
+    (p(1767312000), iso_ms),
+    (p(1767312000000), iso_ms),
+    (p(1767312000.5), 1767312000500),
+    (p(1767312000000.0), iso_ms),
+    (p("1767312000"), iso_ms),
+    (p("1767312000000"), iso_ms),
+    (p(" 1767312000 "), iso_ms),
+    (p(100_000_000_000), 100_000_000_000_000),
+    (p(100_000_000_001), 100_000_000_001),
+    (p("100000000000"), 100_000_000_000_000),
+    (p("100000000001"), 100_000_000_001),
+    (p(float("nan")), None),
+    (p("nan"), None),
+    (p(True), None),
+    (p(False), None),
+    (p(None), None),
+    (p(""), None),
+    (p("  "), None),
+    (p([]), None),
+    (p("2026-01-02T00:00:00+00:00"), iso_ms),
+    (p("2026-01-02T00:00:00Z"), iso_ms),
+    (p("2026-01-02T00:00:00"), iso_ms),
+    (p("not a time"), None),
+]
+mismatches = [(got, want) for got, want in cases if got != want]
+if mismatches:
+    print("mismatches:", mismatches)
+    sys.exit(1)
+EOPY
+then ok "numeric and ISO timestamps parse to the same ms"; else bad "timestamp parsing"; fi
 
 echo "== busy check: an unresponsive running kepler-server is busy =="
 for body in '' '{"error":"not a list"}' 'not json'; do

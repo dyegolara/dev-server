@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import time
-from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,11 +28,12 @@ from upgrade_hc_shared import (  # noqa: E402
     status_state,
     terminal_argv,
 )
-from upgrade_snapshot import _pid_int, docker_top_processes  # noqa: E402
+from upgrade_snapshot import ProcessTree, _pid_int, docker_top_processes  # noqa: E402
 
 FREE_HC_STATES = frozenset({"idle", "done"})
 FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
 THIRTY_MIN_MS = 30 * 60 * 1000
+MS_THRESHOLD = 1e11  # epoch values above this are milliseconds, not seconds
 CPU_SAMPLE_SEC = 0.05
 STAGE_PROMPT_RE = re.compile(r"^Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
 STAGE_TOKEN_RE = re.compile(r"(?:^|[/\\])(babysit-pr|grill-with-spec)(?:[/\\]|$)")
@@ -49,8 +50,16 @@ def _terminal_status_state(t: dict[str, Any]) -> str:
     return status_state(raw).strip()
 
 
-def _terminal_stage(entry: dict[str, Any]) -> str | None:
-    """The stage named by title label and name, or '__conflict__' when they differ."""
+@dataclass(frozen=True)
+class Stage:
+    """A stage identified by name, a title/name conflict, or no stage."""
+
+    name: str | None = None
+    conflict: bool = False
+
+
+def _terminal_stage(entry: dict[str, Any]) -> Stage:
+    """The stage named by title label and name, or a conflict when they differ."""
     labels = labels_from_terminal(entry)
     title = labels.get("title")
     if isinstance(title, str):
@@ -70,15 +79,10 @@ def _terminal_stage(entry: dict[str, Any]) -> str | None:
         if m:
             stages.add(m.group(1).lower())
     if len(stages) == 1:
-        return next(iter(stages))
+        return Stage(next(iter(stages)))
     if len(stages) > 1:
-        return "__conflict__"
-    return None
-
-
-def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
-    """True only when title label and name don't conflict on the stage."""
-    return _terminal_stage(entry) == stage
+        return Stage(conflict=True)
+    return Stage()
 
 
 def _stage_from_argv(argv: list[str]) -> str | None:
@@ -106,36 +110,29 @@ def _stage_from_argv(argv: list[str]) -> str | None:
             and re.fullmatch(r"[A-Za-z0-9_-]+", toks[2])
         ):
             return toks[2].lower()
-    for idx, arg in enumerate(args):
-        text = arg.strip().strip("\"'")
-        if not text or any(ch.isspace() for ch in text):
-            continue
-        candidates = [text]
-        if text.startswith("-") and "=" in text:
-            candidates.append(text.split("=", 1)[1])
-        for candidate in candidates:
-            candidate = candidate.strip().strip("\"'")
-            if not candidate or any(ch.isspace() for ch in candidate):
+    for arg in args:
+        texts = [arg]
+        if arg.startswith("-") and "=" in arg:
+            texts.append(arg.split("=", 1)[1])
+        for text in texts:
+            text = text.strip().strip("\"'")
+            if not text or any(ch.isspace() for ch in text):
                 continue
-            m = STAGE_TOKEN_RE.search(candidate)
-            if not m:
+            if "/" not in text and "\\" not in text:
                 continue
-            if "/" in candidate or "\\" in candidate:
-                return m.group(1)
-            if text.startswith("-") and "=" in text:
-                return m.group(1)
-            if idx > 0 and args[idx - 1].startswith("-") and "=" not in args[idx - 1]:
+            m = STAGE_TOKEN_RE.search(text)
+            if m:
                 return m.group(1)
     return None
 
 
 def _record_stage(
     record: dict[str, Any], assoc_procs: list[dict[str, Any]]
-) -> str | None:
-    term_stage = record.get("terminal_stage")
-    if term_stage == "__conflict__":
-        return None
-    if isinstance(term_stage, str) and term_stage:
+) -> Stage:
+    term_stage = record.get("terminal_stage") or Stage()
+    if term_stage.conflict:
+        return Stage()
+    if term_stage.name:
         return term_stage
     stages: set[str] = set()
     for argv in [record.get("argv") or []] + [
@@ -145,11 +142,11 @@ def _record_stage(
         if stage:
             stages.add(stage)
     if len(stages) == 1:
-        return next(iter(stages))
-    return None
+        return Stage(next(iter(stages)))
+    return Stage()
 
 
-def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
+def _neighborhood_stage(graph: ProcessTree, host_pid: int) -> Stage:
     stages: set[str] = set()
     for host in graph.neighborhood_host(host_pid):
         proc = graph.by_host.get(host)
@@ -159,8 +156,8 @@ def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
         if stage:
             stages.add(stage)
     if len(stages) == 1:
-        return next(iter(stages))
-    return None
+        return Stage(next(iter(stages)))
+    return Stage()
 
 
 def _is_agent_process(proc: dict[str, Any]) -> bool:
@@ -172,56 +169,6 @@ def _is_agent_process(proc: dict[str, Any]) -> bool:
     return any(
         basename_cmd([str(arg)]) in AGENTS for arg in argv[:3]
     )
-
-
-class _ProcGraph:
-    def __init__(self, procs: list[dict[str, Any]]):
-        self.procs = procs
-        self.by_host = {p["host_pid"]: p for p in procs}
-        self.children: dict[int, list[int]] = defaultdict(list)
-        for p in procs:
-            ppid = p.get("host_ppid")
-            if ppid is not None:
-                self.children[ppid].append(p["host_pid"])
-
-    def ancestors_host(self, host_pid: int) -> list[int]:
-        out: list[int] = []
-        seen: set[int] = set()
-        current: int | None = host_pid
-        while current is not None and current in self.by_host and current not in seen:
-            seen.add(current)
-            out.append(current)
-            current = self.by_host[current].get("host_ppid")
-        return out
-
-    def descendants_host(self, host_pid: int) -> list[int]:
-        out: list[int] = []
-        seen: set[int] = set()
-        stack = [host_pid]
-        while stack:
-            current = stack.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            if current in self.by_host:
-                out.append(current)
-            for child in self.children.get(current, []):
-                if child not in seen:
-                    stack.append(child)
-        return out
-
-    def neighborhood_host(self, host_pid: int) -> set[int]:
-        return set(self.ancestors_host(host_pid)) | set(self.descendants_host(host_pid))
-
-    def neighborhood_pids(self, host_pid: int) -> set[int]:
-        return {
-            self.by_host[host]["pid"]
-            for host in self.neighborhood_host(host_pid)
-            if host in self.by_host
-        }
-
-    def hosts_pids(self, hosts: set[int]) -> set[int]:
-        return {self.by_host[h]["pid"] for h in hosts if h in self.by_host}
 
 
 def _load_procs() -> list[dict[str, Any]]:
@@ -318,7 +265,7 @@ def _base_terminal_record(addr: str, t: dict[str, Any]) -> dict[str, Any]:
 
 
 def _associated_procs_for_record(
-    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     hosts: set[int] = set()
     pid = record.get("pid")
@@ -338,7 +285,7 @@ def _associated_procs_for_record(
 
 def _records_for_launch(
     records: list[dict[str, Any]],
-    graph: _ProcGraph,
+    graph: ProcessTree,
     host_pid: int,
     paths: set[str],
 ) -> list[dict[str, Any]]:
@@ -352,23 +299,8 @@ def _records_for_launch(
     return out
 
 
-def _record_is_babysit(record: dict[str, Any]) -> bool:
-    return bool(record.get("babysit"))
-
-
-def _record_is_grill(record: dict[str, Any]) -> bool:
-    return bool(record.get("grill"))
-
-
-def _record_is_chain_launch(record: dict[str, Any]) -> bool:
-    if "chain_launch" in record:
-        return bool(record.get("chain_launch"))
-    # Old callers only passed chain-stage records.
-    return True
-
-
 def _launch_rule_busy(
-    graph: _ProcGraph,
+    graph: ProcessTree,
     proc: dict[str, Any],
     records: list[dict[str, Any]],
     proc_root: str,
@@ -416,7 +348,7 @@ def _remote_control_equals_argv(argv: list[str]) -> bool:
 def _remote_control_children_busy(
     record: dict[str, Any],
     assoc_procs: list[dict[str, Any]],
-    graph: _ProcGraph,
+    graph: ProcessTree,
     proc_root: str,
     btime: int | None,
 ) -> bool:
@@ -427,7 +359,7 @@ def _remote_control_children_busy(
     if not rc_hosts and is_remote_control_argv(list(record.get("argv") or [])):
         pid = record.get("pid")
         if pid is not None:
-            for proc in graph.procs:
+            for proc in graph.by_host.values():
                 if proc["pid"] == pid:
                     rc_hosts.add(proc["host_pid"])
     for host in rc_hosts:
@@ -444,7 +376,7 @@ def _remote_control_children_busy(
 
 
 def _launch_procs_for_record(
-    record: dict[str, Any], graph: _ProcGraph, procs: list[dict[str, Any]]
+    record: dict[str, Any], graph: ProcessTree, procs: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     pid = record.get("pid")
     paths = record.get("paths") or set()
@@ -474,7 +406,7 @@ def _hc_busy(
     items: list[str] = []
     if procs is None:
         procs = _load_procs()
-    graph = _ProcGraph(procs)
+    graph = ProcessTree(procs)
     proc_root = _proc_root()
     btime = _read_btime(proc_root)
     now_ms = int(time.time() * 1000)
@@ -483,10 +415,7 @@ def _hc_busy(
     for addr, t in gets.items():
         record = _base_terminal_record(addr, t)
         assoc_procs = _associated_procs_for_record(record, graph, procs)
-        stage = _record_stage(record, assoc_procs)
-        record["stage"] = stage
-        record["babysit"] = stage == "babysit-pr"
-        record["grill"] = stage == "grill-with-spec"
+        record["stage"] = _record_stage(record, assoc_procs)
         record["assoc_procs"] = assoc_procs
         records.append(record)
 
@@ -494,7 +423,8 @@ def _hc_busy(
         addr = record["address"]
         argc = record["argv"]
         state = record["status"]
-        if _record_is_babysit(record):
+        stage = record["stage"]
+        if stage.name == "babysit-pr":
             continue
         if _remote_control_children_busy(
             record, record.get("assoc_procs") or [], graph, proc_root, btime
@@ -505,14 +435,14 @@ def _hc_busy(
             continue
         if record["chain_launch"]:
             launch_procs = _launch_procs_for_record(record, graph, procs)
-            if _record_is_grill(record):
+            if stage.name == "grill-with-spec":
                 working = state == "working" or any(
                     str(r.get("status") or "") == "working"
                     for lp in launch_procs
                     for r in _records_for_launch(
                         records, graph, lp["host_pid"], _chain_paths(lp["argv"])
                     )
-                    if _record_is_grill(r)
+                    if r["stage"].name == "grill-with-spec"
                 )
                 if working:
                     items.append(
@@ -535,7 +465,7 @@ def _hc_busy(
                     f"busy: hc terminal {addr}: chain stage running: {' '.join(argc)}"
                 )
             continue
-        if _record_is_grill(record):
+        if stage.name == "grill-with-spec":
             if state == "working":
                 items.append(f"busy: hc terminal {addr}: working")
             continue
@@ -569,7 +499,7 @@ def _top_chain_busy(
     items: list[str] = []
     if not procs:
         return items
-    graph = _ProcGraph(procs)
+    graph = ProcessTree(procs)
     proc_root = _proc_root()
     btime = _read_btime(proc_root)
     now_ms = int(time.time() * 1000)
@@ -579,25 +509,25 @@ def _top_chain_busy(
         host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
         records = _records_for_launch(chain_terminals, graph, host_pid, paths)
-        record_stages = {r.get("stage") for r in records if r.get("stage")}
-        stage = next(iter(record_stages)) if len(record_stages) == 1 else None
-        if not record_stages:
+        record_stages = {r["stage"] for r in records if r["stage"].name}
+        if len(record_stages) == 1:
+            stage = next(iter(record_stages))
+        elif not record_stages:
             stage = _neighborhood_stage(graph, host_pid)
-        babysit = (
-            stage == "babysit-pr"
-            or any(_record_is_babysit(r) for r in records)
-        )
-        if babysit:
+        else:
+            stage = Stage()
+        if stage.name == "babysit-pr" or any(
+            r["stage"].name == "babysit-pr" for r in records
+        ):
             continue
-        if any(_record_is_chain_launch(r) for r in records):
+        if any(r["chain_launch"] for r in records):
             continue
-        grill = (
-            stage == "grill-with-spec"
-            or any(_record_is_grill(r) for r in records)
-        )
-        if grill:
+        if stage.name == "grill-with-spec" or any(
+            r["stage"].name == "grill-with-spec" for r in records
+        ):
             if any(
-                _record_is_grill(r) and str(r.get("status") or "") == "working"
+                r["stage"].name == "grill-with-spec"
+                and str(r.get("status") or "") == "working"
                 for r in records
             ):
                 items.append(
@@ -612,25 +542,22 @@ def _top_chain_busy(
 def _parse_time_ms(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            value = float(text)
+        except ValueError:
+            value = text
     if isinstance(value, (int, float)):
         if value != value:  # NaN
             return None
-        seconds = value / 1000 if abs(value) > 1e11 else value
+        seconds = value / 1000 if abs(value) > MS_THRESHOLD else value
         return int(seconds * 1000)
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    if not text:
-        return None
-    try:
-        seconds = float(text)
-    except ValueError:
-        seconds = None
-    if seconds is not None:
-        if seconds != seconds:
-            return None
-        return int((seconds / 1000 if abs(seconds) > 1e11 else seconds) * 1000)
-    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    iso = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
         dt = datetime.fromisoformat(iso)
     except ValueError:
