@@ -397,6 +397,29 @@ def _launch_rule_busy(
     return False
 
 
+def _chain_print_busy(
+    ctx: ProcessContext,
+    launch_procs: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+) -> bool:
+    """A live print job in the chain launch tree keeps the stage busy."""
+    for record in records:
+        mode, _ = classify_argv(
+            list(record.get("argv") or []), record.get("program") or ""
+        )
+        if mode == "print":
+            return True
+    for proc in launch_procs:
+        for host in ctx.graph.descendants_host(proc["host_pid"]):
+            child = ctx.graph.by_host.get(host)
+            if child is None:
+                continue
+            mode, _ = classify_argv(list(child.get("argv") or []), None)
+            if mode == "print":
+                return True
+    return False
+
+
 def _chain_stage_busy(
     ctx: ProcessContext,
     stage: Stage,
@@ -408,6 +431,8 @@ def _chain_stage_busy(
         r["stage"].name == BABYSIT_PR_STAGE for r in records
     ):
         return False
+    if _chain_print_busy(ctx, launch_procs, records):
+        return True
     if stage.name == GRILL_WITH_SPEC_STAGE or any(
         r["stage"].name == GRILL_WITH_SPEC_STAGE for r in records
     ):
@@ -546,13 +571,13 @@ def _hc_busy(
                     f"busy: hc terminal {addr}: {_chain_stage_reason(argc)}"
                 )
             continue
-        if stage.name == GRILL_WITH_SPEC_STAGE:
-            if state == "working":
-                items.append(f"busy: hc terminal {addr}: working")
-            continue
         mode, _ = classify_argv(argc, record.get("program") or "")
         if mode == "print":
             items.append(f"busy: hc terminal {addr}: print job running: {' '.join(argc)}")
+            continue
+        if stage.name == GRILL_WITH_SPEC_STAGE:
+            if state == "working":
+                items.append(f"busy: hc terminal {addr}: working")
             continue
         if mode == "shell":
             continue
