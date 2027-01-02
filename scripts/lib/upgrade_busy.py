@@ -16,6 +16,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
+    OPTION_TABLES,
     LaunchArgvError,
     basename_cmd,
     chain_launch_paths as _chain_paths,
@@ -109,6 +110,10 @@ def _stage_from_argv(argv: list[str]) -> str | None:
     if start is not None and start < len(raw_args):
         prompt = " ".join(a.strip().strip("\"'") for a in raw_args[start:]).strip()
         m = STAGE_PROMPT_RE.match(prompt)
+        if m:
+            return m.group(1).lower()
+    if basename_cmd(raw_args) not in OPTION_TABLES:
+        m = STAGE_PROMPT_RE.match(" ".join(args))
         if m:
             return m.group(1).lower()
     for arg in args:
