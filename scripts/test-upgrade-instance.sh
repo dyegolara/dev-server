@@ -3657,6 +3657,42 @@ out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.
   && ok "babysit-pr launcher prompt under launch.sh is not busy" \
   || bad "babysit prompt rc=$rc out=$out"
 
+echo "== busy check: a no-table agent tokenized launcher prompt names its babysit-pr stage =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100100 4100001 501
+  hc_descendant_top_row 4100101 4100100 codex Run the babysit-pr skill for the pull request
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100100 100; map_pid 4100101 101
+write_proc_stat 4100101 7 60
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "codex tokenized babysit-pr launcher prompt under launch.sh is not busy" \
+  || bad "codex babysit prompt rc=$rc out=$out"
+
+echo "== busy check: a no-table agent tokenized grill-with-spec prompt follows the grill busy rule =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100300 4100001 501
+  hc_descendant_top_row 4100301 4100300 codex Run the grill-with-spec skill for spec #129
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100300 300; map_pid 4100301 301
+write_proc_stat 4100301 7 300
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "codex tokenized grill-with-spec prompt with no hc terminal is free" \
+  || bad "codex grill prompt rc=$rc out=$out"
+
 echo "== busy check: babysit-pr started from Kepler with an explicit skill path is not busy =="
 for bs_path_argv in "--add-dir /skills/babysit-pr" "--add-dir=/skills/babysit-pr"; do
   init_fixtures
@@ -3747,6 +3783,34 @@ if mismatches:
     sys.exit(1)
 EOPY
 then ok "an option value does not identify a stage"; else bad "option value stage recognition"; fi
+
+echo "== busy check: a tokenized launcher prompt identifies a stage for an agent without an option table =="
+if python3 - "$DIR" <<'EOPY'
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1] + "/scripts/lib")
+from upgrade_busy import _stage_from_argv
+
+cases = [
+    (["codex", "Run", "the", "babysit-pr", "skill"], "babysit-pr"),
+    (["codex", "Run", "the", "grill-with-spec", "skill", "for", "spec #129"], "grill-with-spec"),
+    (["codex", "Run the babysit-pr skill for this PR"], "babysit-pr"),
+    (["codex", "Please", "Run", "the", "babysit-pr", "skill"], None),
+    (["codex", "--name", "Run the babysit-pr skill"], None),
+    (["codex", "--name", "Run", "the", "babysit-pr", "skill"], None),
+    (["codex", "--add-dir", "/skills/babysit-pr"], "babysit-pr"),
+]
+mismatches = [
+    (argv, have, want)
+    for argv, want in cases
+    for have in [_stage_from_argv(argv)]
+    if have != want
+]
+if mismatches:
+    print("mismatches:", mismatches)
+    sys.exit(1)
+EOPY
+then ok "tokenized launcher prompt identifies a stage for a no-table agent"; else bad "no-table stage recognition"; fi
 
 echo "== busy check: empty status shell is free, agent and other foregrounds are busy =="
 init_fixtures
