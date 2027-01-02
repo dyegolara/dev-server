@@ -16,13 +16,15 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from upgrade_hc_shared import (  # noqa: E402
     AGENTS,
+    LaunchArgvError,
     basename_cmd,
     chain_launch_paths as _chain_paths,
     classify_argv,
     effective_agent_name,
-    is_babysit_pr_terminal,
     is_chain_launch_argv,
+    is_remote_control_argv,
     labels_from_terminal,
+    launch_argv_plan,
     status_state,
     terminal_argv,
 )
@@ -31,8 +33,11 @@ from upgrade_snapshot import _pid_int, docker_top_processes  # noqa: E402
 FREE_HC_STATES = frozenset({"idle", "done"})
 FREE_KEPLER_STATES = frozenset({"idle", "unread", "errored", "initialized"})
 THIRTY_MIN_MS = 30 * 60 * 1000
-CHAIN_TITLE_RE = re.compile(r"^chain #\d+: ")
-CHAIN_NAME_RE = re.compile(r"^chain-\d+-")
+CPU_SAMPLE_SEC = 0.05
+STAGE_PROMPT_RE = re.compile(r"^Run the ([A-Za-z0-9_-]+) skill\b", re.IGNORECASE)
+STAGE_TOKEN_RE = re.compile(r"(?:^|[/\\])(babysit-pr|grill-with-spec)(?:[/\\]|$)")
+CHAIN_STAGE_TITLE_RE = re.compile(r"^chain #\d+: (\S+)$")
+CHAIN_STAGE_NAME_RE = re.compile(r"^chain-\d+-(.+)$")
 
 
 def _terminal_status_state(t: dict[str, Any]) -> str:
@@ -44,8 +49,8 @@ def _terminal_status_state(t: dict[str, Any]) -> str:
     return status_state(raw).strip()
 
 
-def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
-    """True only when title label and name don't conflict on the stage."""
+def _terminal_stage(entry: dict[str, Any]) -> str | None:
+    """The stage named by title label and name, or '__conflict__' when they differ."""
     labels = labels_from_terminal(entry)
     title = labels.get("title")
     if isinstance(title, str):
@@ -55,37 +60,107 @@ def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
         title = raw.strip() if isinstance(raw, str) else ""
     name = entry.get("name")
     name = name.strip() if isinstance(name, str) else ""
-    title_stage = re.compile(rf"^chain #\d+: {re.escape(stage)}$")
-    name_stage = re.compile(rf"^chain-\d+-{re.escape(stage)}$")
-    yes = False
+    stages: set[str] = set()
     if title:
-        if title_stage.match(title):
-            yes = True
-        elif CHAIN_TITLE_RE.match(title):
-            return False
+        m = CHAIN_STAGE_TITLE_RE.match(title)
+        if m:
+            stages.add(m.group(1).lower())
     if name:
-        if name_stage.match(name):
-            yes = True
-        elif CHAIN_NAME_RE.match(name):
-            return False
-    return yes
+        m = CHAIN_STAGE_NAME_RE.match(name)
+        if m:
+            stages.add(m.group(1).lower())
+    if len(stages) == 1:
+        return next(iter(stages))
+    if len(stages) > 1:
+        return "__conflict__"
+    return None
 
 
-def _is_grill_with_spec_terminal(entry: dict[str, Any]) -> bool:
-    return _stage_terminal(entry, "grill-with-spec")
+def _stage_terminal(entry: dict[str, Any], stage: str) -> bool:
+    """True only when title label and name don't conflict on the stage."""
+    return _terminal_stage(entry) == stage
 
 
-def _argv_has_skill(argv: list[str], skill: str) -> bool:
-    needle = skill.lower()
-    return any(needle in str(arg).lower() for arg in argv)
+def _stage_from_argv(argv: list[str]) -> str | None:
+    """The stage an agent argv names, ignoring prompts that only mention one.
+
+    The launcher's prompt starts with `Run the <stage> skill`; an entry stage
+    may be free text and names no stage. An explicit skill path token such as
+    `--add-dir /skills/babysit-pr` also names the stage. A mention elsewhere
+    in a prompt names nothing.
+    """
+    if not argv:
+        return None
+    args = [str(a) for a in argv[1:]]
+    for arg in args:
+        text = arg.strip().strip("\"'")
+        m = STAGE_PROMPT_RE.match(text)
+        if m:
+            return m.group(1).lower()
+    for i in range(len(args) - 3):
+        toks = [args[i + j].strip("\"'") for j in range(4)]
+        if (
+            toks[0] == "Run"
+            and toks[1] == "the"
+            and toks[3].lower().startswith("skill")
+            and re.fullmatch(r"[A-Za-z0-9_-]+", toks[2])
+        ):
+            return toks[2].lower()
+    for idx, arg in enumerate(args):
+        text = arg.strip().strip("\"'")
+        if not text or any(ch.isspace() for ch in text):
+            continue
+        candidates = [text]
+        if text.startswith("-") and "=" in text:
+            candidates.append(text.split("=", 1)[1])
+        for candidate in candidates:
+            candidate = candidate.strip().strip("\"'")
+            if not candidate or any(ch.isspace() for ch in candidate):
+                continue
+            m = STAGE_TOKEN_RE.search(candidate)
+            if not m:
+                continue
+            if "/" in candidate or "\\" in candidate:
+                return m.group(1)
+            if text.startswith("-") and "=" in text:
+                return m.group(1)
+            if idx > 0 and args[idx - 1].startswith("-") and "=" not in args[idx - 1]:
+                return m.group(1)
+    return None
 
 
-def _names_babysit_argv(argv: list[str]) -> bool:
-    return _argv_has_skill(argv, "babysit-pr")
+def _record_stage(
+    record: dict[str, Any], assoc_procs: list[dict[str, Any]]
+) -> str | None:
+    term_stage = record.get("terminal_stage")
+    if term_stage == "__conflict__":
+        return None
+    if isinstance(term_stage, str) and term_stage:
+        return term_stage
+    stages: set[str] = set()
+    for argv in [record.get("argv") or []] + [
+        list(p.get("argv") or []) for p in assoc_procs
+    ]:
+        stage = _stage_from_argv(argv)
+        if stage:
+            stages.add(stage)
+    if len(stages) == 1:
+        return next(iter(stages))
+    return None
 
 
-def _names_grill_argv(argv: list[str]) -> bool:
-    return _argv_has_skill(argv, "grill-with-spec")
+def _neighborhood_stage(graph: "_ProcGraph", host_pid: int) -> str | None:
+    stages: set[str] = set()
+    for host in graph.neighborhood_host(host_pid):
+        proc = graph.by_host.get(host)
+        if proc is None:
+            continue
+        stage = _stage_from_argv(list(proc.get("argv") or []))
+        if stage:
+            stages.add(stage)
+    if len(stages) == 1:
+        return next(iter(stages))
+    return None
 
 
 def _is_agent_process(proc: dict[str, Any]) -> bool:
@@ -175,7 +250,9 @@ def _read_btime(proc_root: str) -> int | None:
     return None
 
 
-def _read_proc_metrics(host_pid: int, proc_root: str, btime: int | None) -> tuple[int, int | None] | None:
+def _read_proc_metrics(
+    host_pid: int, proc_root: str, btime: int | None
+) -> tuple[str, int, int | None] | None:
     try:
         text = Path(proc_root, str(host_pid), "stat").read_text(encoding="utf-8")
     except OSError:
@@ -187,6 +264,7 @@ def _read_proc_metrics(host_pid: int, proc_root: str, btime: int | None) -> tupl
     if len(rest) < 20:
         return None
     try:
+        state = rest[0]
         utime = int(rest[11])
         stime = int(rest[12])
         start_ticks = int(rest[19])
@@ -195,7 +273,28 @@ def _read_proc_metrics(host_pid: int, proc_root: str, btime: int | None) -> tupl
     start_ms = None
     if btime is not None:
         start_ms = btime * 1000 + start_ticks * 10
-    return utime + stime, start_ms
+    return state, utime + stime, start_ms
+
+
+def _cpu_active_now(host_pid: int, proc_root: str, btime: int | None) -> bool | None:
+    """Whether the process is using CPU now, None when unreadable.
+
+    Compare two readings over a short interval; process state T is 0%.
+    """
+    first = _read_proc_metrics(host_pid, proc_root, btime)
+    if first is None:
+        return None
+    state, cpu, _start = first
+    if state in ("T", "t"):
+        return False
+    time.sleep(CPU_SAMPLE_SEC)
+    second = _read_proc_metrics(host_pid, proc_root, btime)
+    if second is None:
+        return None
+    state2, cpu2, _start2 = second
+    if state2 in ("T", "t"):
+        return False
+    return cpu2 > cpu
 
 
 def _terminal_pid(t: dict[str, Any]) -> int | None:
@@ -213,8 +312,7 @@ def _base_terminal_record(addr: str, t: dict[str, Any]) -> dict[str, Any]:
         "argv": list(argc),
         "program": (t.get("foreground") or {}).get("name") or "",
         "status": _terminal_status_state(t),
-        "babysit": is_babysit_pr_terminal(t) or _names_babysit_argv(argc),
-        "grill": _is_grill_with_spec_terminal(t) or _names_grill_argv(argc),
+        "terminal_stage": _terminal_stage(t),
         "chain_launch": is_chain_launch_argv(argc),
     }
 
@@ -269,16 +367,6 @@ def _record_is_chain_launch(record: dict[str, Any]) -> bool:
     return True
 
 
-def _neighborhood_has_skill(
-    graph: _ProcGraph, host_pid: int, matcher
-) -> bool:
-    for host in graph.neighborhood_host(host_pid):
-        proc = graph.by_host.get(host)
-        if proc is not None and matcher(list(proc.get("argv") or [])):
-            return True
-    return False
-
-
 def _launch_rule_busy(
     graph: _ProcGraph,
     proc: dict[str, Any],
@@ -302,13 +390,56 @@ def _launch_rule_busy(
         metrics = _read_proc_metrics(agent["host_pid"], proc_root, btime)
         if metrics is None:
             return True
-        cpu_ticks, start_ms = metrics
-        if cpu_ticks > 0:
-            return True
+        _state, _cpu, start_ms = metrics
         if start_ms is None:
             return True
         if now_ms - start_ms < THIRTY_MIN_MS:
             return True
+        active = _cpu_active_now(agent["host_pid"], proc_root, btime)
+        if active is None or active:
+            return True
+    return False
+
+
+def _remote_control_equals_argv(argv: list[str]) -> bool:
+    try:
+        plan = launch_argv_plan({"argv": list(argv)})
+    except LaunchArgvError:
+        return False
+    return (
+        plan.argv == list(argv)
+        and not plan.had_prompt
+        and not plan.uses_continue
+    )
+
+
+def _remote_control_children_busy(
+    record: dict[str, Any],
+    assoc_procs: list[dict[str, Any]],
+    graph: _ProcGraph,
+    proc_root: str,
+    btime: int | None,
+) -> bool:
+    rc_hosts: set[int] = set()
+    for proc in assoc_procs:
+        if is_remote_control_argv(list(proc.get("argv") or [])):
+            rc_hosts.add(proc["host_pid"])
+    if not rc_hosts and is_remote_control_argv(list(record.get("argv") or [])):
+        pid = record.get("pid")
+        if pid is not None:
+            for proc in graph.procs:
+                if proc["pid"] == pid:
+                    rc_hosts.add(proc["host_pid"])
+    for host in rc_hosts:
+        for child_host in graph.descendants_host(host):
+            if child_host == host:
+                continue
+            child = graph.by_host.get(child_host)
+            if child is None or not _is_agent_process(child):
+                continue
+            active = _cpu_active_now(child_host, proc_root, btime)
+            if active is None or active:
+                return True
     return False
 
 
@@ -352,10 +483,11 @@ def _hc_busy(
     for addr, t in gets.items():
         record = _base_terminal_record(addr, t)
         assoc_procs = _associated_procs_for_record(record, graph, procs)
-        if any(_names_babysit_argv(list(p.get("argv") or [])) for p in assoc_procs):
-            record["babysit"] = True
-        if any(_names_grill_argv(list(p.get("argv") or [])) for p in assoc_procs):
-            record["grill"] = True
+        stage = _record_stage(record, assoc_procs)
+        record["stage"] = stage
+        record["babysit"] = stage == "babysit-pr"
+        record["grill"] = stage == "grill-with-spec"
+        record["assoc_procs"] = assoc_procs
         records.append(record)
 
     for record in records:
@@ -363,6 +495,13 @@ def _hc_busy(
         argc = record["argv"]
         state = record["status"]
         if _record_is_babysit(record):
+            continue
+        if _remote_control_children_busy(
+            record, record.get("assoc_procs") or [], graph, proc_root, btime
+        ):
+            items.append(f"busy: hc terminal {addr}: remote-control child running")
+            continue
+        if is_remote_control_argv(argc) and _remote_control_equals_argv(argc):
             continue
         if record["chain_launch"]:
             launch_procs = _launch_procs_for_record(record, graph, procs)
@@ -438,15 +577,21 @@ def _top_chain_busy(
         host_pid = proc["host_pid"]
         paths = _chain_paths(proc["argv"])
         records = _records_for_launch(chain_terminals, graph, host_pid, paths)
-        babysit = any(_record_is_babysit(r) for r in records) or _neighborhood_has_skill(
-            graph, host_pid, _names_babysit_argv
+        record_stages = {r.get("stage") for r in records if r.get("stage")}
+        stage = next(iter(record_stages)) if len(record_stages) == 1 else None
+        if not record_stages:
+            stage = _neighborhood_stage(graph, host_pid)
+        babysit = (
+            stage == "babysit-pr"
+            or any(_record_is_babysit(r) for r in records)
         )
         if babysit:
             continue
         if any(_record_is_chain_launch(r) for r in records):
             continue
-        grill = any(_record_is_grill(r) for r in records) or _neighborhood_has_skill(
-            graph, host_pid, _names_grill_argv
+        grill = (
+            stage == "grill-with-spec"
+            or any(_record_is_grill(r) for r in records)
         )
         if grill:
             if any(

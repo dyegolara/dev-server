@@ -5,13 +5,20 @@
 The upgrade busy check now reports only a turn that is being generated now.
 A babysit-pr stage is never busy across its launch script, shell parents and
 agent child, whether its terminal carries the stage title or name or its agent
-argv names the skill. A grill-with-spec stage is busy only while its hc status
-is `working`. A running Kepler session is busy only when `lastSentAt` is later
-than `lastReceivedAt`, or, with a turn timestamp missing, when `lastActiveAt`
-is recent. An hc terminal with an empty status is busy only for an agent
-foreground, not a shell. Any other `launch.sh` stays busy while its agent is
-under 30 minutes old, uses CPU, or has a matching hc terminal that is
-`working`; an older agent at 0 CPU without that is free.
+argv names the stage from the launcher prompt or a skill path; a prompt that
+only mentions another stage does not identify it, and a Kepler-started stage
+with no hc terminal is recognized the same way. A grill-with-spec stage is busy
+only while its hc status is `working`. A running Kepler session is busy only
+when `lastSentAt` is later than `lastReceivedAt`, or, with a turn timestamp
+missing, when `lastActiveAt` is recent. An hc terminal with an empty status is
+busy only for an agent foreground, not a shell. Any other `launch.sh` stays
+busy while its agent is under 30 minutes old, uses CPU now (two readings over a
+short interval; state `T` counts as 0%), or has a matching hc terminal that is
+`working`; an older agent at 0% CPU without that is free, and an unreadable
+process stays busy. `claude remote-control` is relaunched with its argv
+unchanged by the revive and the boot-time watcher, and is busy only when that
+relaunch is not possible or one of its child sessions is using CPU; its child
+print sessions are listed in the plan as sessions that stop.
 
 ## 2.6.2
 

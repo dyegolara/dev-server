@@ -432,10 +432,48 @@ def _print_flag_in_argv(
     return False
 
 
+def is_remote_control_argv(argv: list[str]) -> bool:
+    """True for the `claude remote-control ...` subcommand.
+
+    The subcommand is relaunched with its argv unchanged, before the option
+    table: its options (for example `--spawn`) are not table entries and
+    `remote-control` is not a prompt word.
+    """
+    if not argv or basename_cmd(argv) != "claude":
+        return False
+    table = CLAUDE_OPTIONS
+    i, n = 1, len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            return False
+        if not _is_option_token(tok):
+            return tok == "remote-control"
+        name, eq_value = _split_opt_value(tok)
+        kind = table.get(name)
+        if kind is None:
+            return False
+        if kind == _FLAG or eq_value is not None:
+            i += 1
+        elif kind in (_VALUE, _PROMPT):
+            if i + 1 >= n or argv[i + 1] == "--":
+                return False
+            i += 2
+        elif kind == _OPTIONAL:
+            i += 1 if i + 1 >= n or _is_option_token(argv[i + 1]) else 2
+        else:
+            i += 1
+            while i < n and argv[i] != "--" and not _is_option_token(argv[i]):
+                i += 1
+    return False
+
+
 def is_print_job(argv: list[str]) -> bool:
     if not argv:
         return False
     base = basename_cmd(argv)
+    if base == "claude" and is_remote_control_argv(argv):
+        return False
     if base == "opencode":
         return _opencode_runs(argv)
     names = _PRINT_FLAGS.get(base)
@@ -758,6 +796,8 @@ def launch_argv_plan(agent: dict[str, Any]) -> LaunchArgv:
     if resume_wrapper_argv(argv) is not None:
         return LaunchArgv(argv, False, False)
     base = basename_cmd(argv)
+    if is_remote_control_argv(argv):
+        return LaunchArgv(argv, False, False)
     if is_print_job(argv):
         return LaunchArgv(argv, False, False)
     table = OPTION_TABLES.get(base)

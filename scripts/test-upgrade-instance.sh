@@ -585,21 +585,22 @@ map_pid() {
   printf 'Name:\tagent\nPid:\t%s\nNSpid:\t%s\t%s\n' "$1" "$1" "$2" >"$FIX/proc/$1/status"
 }
 
-# write_proc_stat HOST CPU_TICKS AGE_SECONDS: fake /proc/HOST/stat with utime
-# CPU_TICKS, a start time AGE_SECONDS ago, and the shared /proc/stat btime.
+# write_proc_stat HOST CPU_TICKS AGE_SECONDS [STATE]: fake /proc/HOST/stat
+# with process STATE (default S), utime CPU_TICKS, a start time AGE_SECONDS
+# ago, and the shared /proc/stat btime.
 write_proc_stat() {
-  python3 - "$FIX/proc" "$1" "$2" "$3" <<'PY'
+  python3 - "$FIX/proc" "$1" "$2" "$3" "${4:-S}" <<'PY'
 import pathlib
 import sys
 import time
 
-root, host, cpu, age = sys.argv[1:]
+root, host, cpu, age, state = sys.argv[1:]
 btime = 1000000000
 ticks = (int(time.time()) - int(age) - btime) * 100
 if ticks < 0:
     ticks = 0
 rest = [
-    "S", "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
+    state, "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
     str(int(cpu)), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
 ]
 p = pathlib.Path(root, host)
@@ -607,6 +608,51 @@ p.mkdir(parents=True, exist_ok=True)
 (p / "stat").write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
 pathlib.Path(root, "stat").write_text(f"btime {btime}\n")
 PY
+}
+
+# start_proc_stat_growth HOST CPU_TICKS AGE_SECONDS: keep increasing utime in
+# /proc/HOST/stat until stop_proc_stat_growth, so two readings see CPU use now.
+PROC_GROWTH_PIDS=""
+start_proc_stat_growth() {
+  write_proc_stat "$1" "$2" "$3"
+  python3 - "$FIX/proc/$1/stat" "$FIX/proc/$1/stat.stop" "$1" "$2" "$3" <<'PY' &
+import pathlib
+import sys
+import time
+
+stat_path, stop_path, host, cpu, age = sys.argv[1:]
+btime = 1000000000
+ticks = max(0, (int(time.time()) - int(age) - btime) * 100)
+cpu = int(cpu)
+p = pathlib.Path(stat_path)
+stop = pathlib.Path(stop_path)
+while not stop.exists():
+    rest = [
+        "S", "1", "1", "1", "1", "0", "-1", "0", "0", "0", "0",
+        str(cpu), "0", "0", "0", "20", "0", "0", "0", str(ticks), "0",
+    ]
+    p.write_text(f"{host} (fixture) " + " ".join(rest) + "\n")
+    cpu += 1
+    time.sleep(0.005)
+PY
+  PROC_GROWTH_PIDS="$PROC_GROWTH_PIDS $!"
+}
+
+stop_proc_stat_growth() {
+  local host
+  for host in "$@"; do
+    mkdir -p "$FIX/proc/$host"
+    : >"$FIX/proc/$host/stat.stop"
+  done
+  local pid
+  for pid in $PROC_GROWTH_PIDS; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  PROC_GROWTH_PIDS=""
+  for host in "$@"; do
+    rm -f "$FIX/proc/$host/stat.stop"
+  done
 }
 
 init_fixtures() {
@@ -3327,6 +3373,72 @@ out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
   && ok "grill-with-spec working is busy" \
   || bad "grill working rc=$rc out=$out"
 
+echo "== busy check: babysit-pr started from Kepler under launch.sh is not busy =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100300 4100001 501
+  hc_descendant_top_row 4100301 4100300 claude --resume sess-kbs "Run the babysit-pr skill for this PR"
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100300 300; map_pid 4100301 301
+write_proc_stat 4100301 7 300
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "babysit-pr started from Kepler under launch.sh is not busy" \
+  || bad "kepler babysit rc=$rc out=$out"
+
+echo "== busy check: a stage prompt mentioning another stage does not free it =="
+for stage_prompt in \
+  "Run the implement-spec skill in this worktree. create-pr opens babysit-pr later" \
+  "Run the implement-spec skill in this worktree. grill-with-spec did not run" \
+  "create-pr opens babysit-pr later"; do
+  for with_hc in no yes; do
+    init_fixtures
+    write_record_deploy
+    if [ "$with_hc" = yes ]; then
+      hc_chain_stage_get_body t1 /config/wt 501 implement-spec 100 >"$FIX/fixtures/hc/get/t1.json"
+      write_hc_live_fixture t1
+    else
+      write_hc_live_fixture
+    fi
+    {
+      hc_top_header
+      hc_chain_launch_top_row 4100100 4100001 501
+      hc_descendant_top_row 4100101 4100100 claude --resume sess-flow "$stage_prompt"
+    } >"$FIX/fixtures/docker-top.txt"
+    map_pid 4100100 100; map_pid 4100101 101
+    write_proc_stat 4100101 7 60
+    rc=0
+    out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+    [ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+      && echo "$out" | grep -q 'busy: .*chain stage running' \
+      && ok "implement-spec stays busy ($with_hc hc): $stage_prompt" \
+      || bad "stage mention $with_hc rc=$rc out=$out"
+  done
+done
+
+echo "== busy check: a stage prompt names its own babysit-pr stage under launch.sh =="
+init_fixtures
+write_hc_live_fixture
+{
+  hc_top_header
+  hc_chain_launch_top_row 4100100 4100001 501
+  hc_descendant_top_row 4100101 4100100 claude --resume sess-bs "Run the babysit-pr skill for the pull request"
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100100 100; map_pid 4100101 101
+write_proc_stat 4100101 7 60
+write_record_deploy
+rc=0
+out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
+  run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && ok "babysit-pr launcher prompt under launch.sh is not busy" \
+  || bad "babysit prompt rc=$rc out=$out"
+
 echo "== busy check: empty status shell is free, empty status agent is busy =="
 init_fixtures
 write_hc_live_fixture t1
@@ -3349,9 +3461,10 @@ out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
   || bad "empty agent rc=$rc out=$out"
 
 echo "== busy check: launch.sh busy by agent age, CPU and matching hc working =="
-for launch_case in old-idle young old-cpu working outside-old-idle; do
+for launch_case in old-idle old-unchanged young old-growth working suspended-old suspended-young outside-old-idle; do
   init_fixtures
   write_record_deploy
+  grow_host=""
   if [ "$launch_case" = outside-old-idle ]; then
     write_hc_live_fixture
     {
@@ -3373,15 +3486,19 @@ for launch_case in old-idle young old-cpu working outside-old-idle; do
     map_pid 4100100 100; map_pid 4100101 101
     case "$launch_case" in
       old-idle|working) write_proc_stat 4100101 0 2400 ;;
+      old-unchanged) write_proc_stat 4100101 50 2400 ;;
       young) write_proc_stat 4100101 0 300 ;;
-      old-cpu) write_proc_stat 4100101 7 2400 ;;
+      old-growth) start_proc_stat_growth 4100101 50 2400; grow_host=4100101 ;;
+      suspended-old) write_proc_stat 4100101 50 2400 T ;;
+      suspended-young) write_proc_stat 4100101 50 300 T ;;
     esac
   fi
   case "$launch_case" in
-    old-idle|outside-old-idle)
+    old-idle|old-unchanged|suspended-old|outside-old-idle)
       rc=0
       out="$(DEVSERVER_ACK_UNREVIVABLE=dev-box UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
         run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+      [ -n "$grow_host" ] && stop_proc_stat_growth "$grow_host"
       [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
         && ok "launch.sh is free when old at 0 CPU ($launch_case)" \
         || bad "launch free $launch_case rc=$rc out=$out"
@@ -3390,12 +3507,89 @@ for launch_case in old-idle young old-cpu working outside-old-idle; do
       rc=0
       out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" \
         run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+      [ -n "$grow_host" ] && stop_proc_stat_growth "$grow_host"
       [ "$rc" -eq 10 ] && echo "$out" | grep -q 'busy: hc terminal t1: chain stage running' \
         && ok "launch.sh is busy ($launch_case)" \
         || bad "launch busy $launch_case rc=$rc out=$out"
       ;;
   esac
 done
+
+echo "== busy check: claude remote-control is free and relaunches with the same argv =="
+sp="sp55555555555555555555555555555555"; tb="tb55555555"
+rc_argv='["claude","remote-control","--name","rc-1","--spawn","worktree"]'
+for rc_program in claude bash; do
+  init_fixtures
+  write_hc_term t1 /config/wt remote "$sp" "$tb" "$rc_argv" 99 none
+  if [ "$rc_program" = bash ]; then
+    jq '.foreground.name = "bash"' "$FIX/fixtures/hc/get/t1.json" >"$FIX/t1.tmp" \
+      && mv "$FIX/t1.tmp" "$FIX/fixtures/hc/get/t1.json"
+  fi
+  printf '%s\n' 'PID ARGS' '4100099 claude remote-control --name rc-1 --spawn worktree' >"$FIX/fixtures/docker-top.txt"
+  map_pid 4100099 99
+  write_record_deploy
+  rc=0
+  out="$(UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+  runs="$(grep '^run ' "$FIX/fixtures/hc/calls.log" || true)"
+  [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q 'busy:' \
+    && [ "$(grep -c . <<<"$runs")" -eq 1 ] \
+    && grep -qF -- "--name remote --cwd /config/wt -- claude remote-control --name rc-1 --spawn worktree" <<<"$runs" \
+    && ! grep -q -- '--continue' "$FIX/fixtures/hc/calls.log" \
+    && ! printf '%s\n' "$out" | grep -q 'MISSING:' \
+    && ok "remote-control is free, relaunches with the same argv, and N/N counts it ($rc_program)" \
+    || bad "remote-control $rc_program rc=$rc runs=$(tr '\n' '|' <<<"$runs") out=$out"
+done
+watcher_row='{"address":"t1","agent":"claude","cwd":"/config/wt","labels":{"herdr.space":"sp1","herdr.tab":"tb1"},"argv":["claude","remote-control","--name","rc-1","--spawn","worktree"]}'
+printf '%s' "[$watcher_row]" >"$FIX/watcher-rc-rows.json"
+watch_argv="$(printf '%s' "$watcher_row" | HC_RESUME_ALL_ROWS_FILE="$FIX/watcher-rc-rows.json" \
+  python3 "$DIR/scripts/lib/hc_resume_watcher.py" hc-run-parts - \
+  | jq -r '.argv | .[(index("--")+1):] | join(" ")')"
+watch_typed="$(printf '%s' "$watcher_row" | HC_RESUME_ALL_ROWS_FILE="$FIX/watcher-rc-rows.json" \
+  python3 "$DIR/scripts/lib/hc_resume_watcher.py" typed-command)"
+want_rc="claude remote-control --name rc-1 --spawn worktree"
+[ "$watch_argv" = "$want_rc" ] && [ "$watch_typed" = "$want_rc" ] \
+  && ok "watcher relaunches remote-control with the same argv and no --continue" \
+  || bad "watcher remote-control argv=[$watch_argv] typed=[$watch_typed]"
+
+echo "== busy check: remote-control child using CPU is busy, idle child is free and listed in the plan =="
+init_fixtures
+write_hc_term t1 /config/wt remote "$sp" "$tb" "$rc_argv" 99 none
+{
+  hc_top_header
+  hc_descendant_top_row 4100099 4100001 claude remote-control --name rc-1 --spawn worktree
+  hc_descendant_top_row 4100100 4100099 claude --print --sdk-url wss://example.invalid/session
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100099 99; map_pid 4100100 100
+start_proc_stat_growth 4100100 50 2400
+write_record_deploy
+rc=0
+out="$(WAIT_MAX=0 UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade .env.fake dev-box dev 2>&1)" || rc=$?
+stop_proc_stat_growth 4100100
+[ "$rc" -eq 10 ] && [ ! -s "$FIX/deploy.record" ] \
+  && echo "$out" | grep -q 'busy: hc terminal t1: remote-control child running' \
+  && ok "remote-control with a child using CPU is busy" \
+  || bad "remote-control child busy rc=$rc deploy=$(cat "$FIX/deploy.record" 2>/dev/null) out=$out"
+init_fixtures
+write_hc_term t1 /config/wt remote "$sp" "$tb" "$rc_argv" 99 none
+{
+  hc_top_header
+  hc_descendant_top_row 4100099 4100001 claude remote-control --name rc-1 --spawn worktree
+  hc_descendant_top_row 4100100 4100099 claude --print --sdk-url wss://example.invalid/session
+} >"$FIX/fixtures/docker-top.txt"
+map_pid 4100099 99; map_pid 4100100 100
+write_proc_stat 4100100 50 2400
+write_record_deploy
+rc=0
+out="$(UPGRADE_DEPLOY_CMD="$FIX/record-deploy.sh" run_upgrade --dry-run .env.fake dev-box dev 2>&1)" || rc=$?
+plan="$(printf '%s\n' "$out" | sed -n 's/^plan: //p' | tail -n1)"
+[ "$rc" -eq 30 ] && [ ! -s "$FIX/deploy.record" ] \
+  && ! printf '%s\n' "$out" | grep -q 'busy:' \
+  && jq -e '.busy == false and (.busy_reasons | length) == 0
+    and (.stops | any(.kind == "agent process" and .agent == "claude"))
+    and (.cannot_come_back | any(.kind == "agent process"
+      and ((.reasons | join(" ")) | contains("print job"))))' <<<"$plan" >/dev/null \
+  && ok "remote-control with an idle child is free and the child is listed in the plan" \
+  || bad "remote-control idle child rc=$rc plan=$plan out=$out"
 
 echo "== busy check: one busy poll still leaves Kepler sessions JSON intact =="
 init_fixtures
