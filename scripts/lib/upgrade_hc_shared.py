@@ -752,17 +752,24 @@ def prompt_start_index(argv: list[str]) -> int | None:
     """Index in argv where the first prompt token starts, or None when absent.
 
     Uses the known option table so option values are not taken for prompt
-    tokens; for agents without a table the first argument that starts with a
-    non-option token counts only in callers' per-argument checks.
+    tokens; a bare unknown option conservatively consumes the next token, as
+    the no-table stage scan does.
     """
     table = OPTION_TABLES.get(basename_cmd(argv))
     if table is None or len(argv) < 2:
         return None
+    skip_value = False
     for step in _walk_option_table(argv, table):
+        if skip_value:
+            skip_value = False
+            continue
         if step.token == "--":
             return step.index + 1 if step.index + 1 < len(argv) else None
         if step.name is None:
             return step.index
+        if step.kind is None:
+            skip_value = step.inline_value is None
+            continue
         if step.kind == _PROMPT:
             if step.inline_value is None:
                 return step.index + 1 if step.index + 1 < len(argv) else None
